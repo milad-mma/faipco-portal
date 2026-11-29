@@ -329,7 +329,7 @@ checkout_channel_target() {
   fi
   local refspec="$remote_ref"
   if [[ "$UPDATE_CHANNEL" == tag ]]; then refspec="$remote_ref:$remote_ref"; fi
-  git -C "$INSTALL_DIR" fetch "${depth_args[@]}" origin "$refspec"
+  git -C "$INSTALL_DIR" fetch --tags "${depth_args[@]}" origin "$refspec"
   fetched="$(git -C "$INSTALL_DIR" rev-parse 'FETCH_HEAD^{commit}')"
   if [[ "$UPDATE_CHANNEL" == tag ]]; then
     [[ "$fetched" == "$TARGET_SHA" ]] || { err "Published tag moved"; return 1; }
@@ -366,17 +366,19 @@ generate_env() {
   # قدیمی یا یک Commit ساده)، به هش کوتاه Commit برمی‌گردد.
   local app_version
   app_version="$TARGET_REF"
-  if [[ "$UPDATE_CHANNEL" == branch ]]; then app_version="${TARGET_SHA:0:12}"; fi
+  if [[ "$UPDATE_CHANNEL" == branch ]]; then
+    app_version="$(git -C "$INSTALL_DIR" describe --tags --abbrev=0 --match 'v[0-9]*' --match '[0-9]*' "$TARGET_SHA" 2>/dev/null || true)"
+    app_version="${app_version:-untagged}"
+  fi
 
   if [[ -f "$INSTALL_DIR/backend/.env" ]]; then
     log "Existing .env found — keeping current settings (secrets, DB password, VAPID keys unchanged)."
     # نسخه برنامه استثناست: این یکی هر بار (حتی روی نصب موجود) باید
     # به‌روزرسانی شود، چون کل هدفش نشان‌دادن آخرین Deploy واقعی است.
     if grep -q "^APP_VERSION=" "$INSTALL_DIR/backend/.env"; then
-      sed -i "s/^APP_VERSION=.*/APP_VERSION=${app_version}/" "$INSTALL_DIR/backend/.env"
-    else
-      echo "APP_VERSION=${app_version}" >> "$INSTALL_DIR/backend/.env"
+      sed -i '/^APP_VERSION=/d' "$INSTALL_DIR/backend/.env"
     fi
+    printf 'APP_VERSION=%s\n' "$app_version" >> "$INSTALL_DIR/backend/.env"
     sed -i '/^APP_COMMIT=/d; /^UPDATE_BRANCH=/d' "$INSTALL_DIR/backend/.env"
     printf 'APP_COMMIT=%s\nUPDATE_BRANCH=%s\n' "$TARGET_SHA" "$REPO_BRANCH" >> "$INSTALL_DIR/backend/.env"
     # کانال آپدیت هم چسبنده است — مقدار مؤثر همین اجرا ذخیره می‌شود تا

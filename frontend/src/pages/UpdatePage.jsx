@@ -27,6 +27,17 @@ const CONFIRM_PHRASE = "UPDATE";  // عبارتی که کاربر باید بر�
 const POLL_INTERVAL_MS = 3000;  // فاصله‌ی پرسیدن وضعیت آپدیت از سرور
 const MAX_POLL_ATTEMPTS = 120; // حداکثر تعداد پرسش وضعیت (حدود ۶ دقیقه، چون Build فرانت‌اند زمان‌بر است)
 
+function InstalledVersion({ result }) {
+  if (!result) return null;
+  const commit = result.current_commit?.slice(0, 12);
+  const version = result.current_version;
+  const label = version === "untagged" ? "بدون تگ نسخه" : version;
+  return <>
+    {label && <bdi style={monoFontSx}>{label}</bdi>}
+    {commit && <> · کامیت <bdi dir="ltr" style={monoFontSx}>{commit}</bdi></>}
+  </>;
+}
+
 // کامپوننت صفحه‌ی آپدیت؛ ورودی ندارد.
 // هنگام بارگذاری وجود آپدیت را بررسی می‌کند و فرم اعمال آپدیت را فقط در صورت وجود نسخه‌ی جدید نشان می‌دهد.
 // ادمین کل: آپدیت + کش + اعلان تغییرات + بررسی‌ها؛ دارنده‌ی فقط system.cache_bust: تنها کارت پاک‌کردن کش.
@@ -188,7 +199,7 @@ function UpdateAdminPage() {
           <Stack spacing={1.5}>
             <Alert severity="warning">
               {checkResult?.error || "امکان بررسی آپدیت نبود."} نسخهٔ فعال:{" "}
-              <span style={monoFontSx}>{checkResult?.current_version}</span>
+              <InstalledVersion result={checkResult} />
             </Alert>
             <Box>
               <Button size="small" startIcon={<RefreshOutlinedIcon />} onClick={runCheck}>
@@ -200,7 +211,7 @@ function UpdateAdminPage() {
           <Stack spacing={1.5}>
             <Alert severity="info" icon={<SystemUpdateAltOutlinedIcon />}>
               نسخهٔ قابل نصب <strong style={monoFontSx}>{checkResult.latest_version}</strong> در دسترس است — نسخه فعلی
-              شما: <span style={monoFontSx}>{checkResult.current_version}</span>
+              شما: <InstalledVersion result={checkResult} />
             </Alert>
             <Typography variant="caption">کامیت نسخهٔ قابل نصب: <code>{checkResult.target_commit}</code></Typography>
             {checkResult.release_url && (
@@ -215,7 +226,7 @@ function UpdateAdminPage() {
           <Stack direction="row" spacing={1.5} alignItems="center">
             <CheckCircleOutlineIcon color="success" />
             <Typography variant="body2">
-              شما آخرین نسخه را دارید (<span style={monoFontSx}>{checkResult.current_version}</span>)
+              شما آخرین نسخه را دارید (<InstalledVersion result={checkResult} />)
             </Typography>
           </Stack>
         )}
