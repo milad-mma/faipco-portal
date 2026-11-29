@@ -575,6 +575,9 @@ async def process_geofence_events(
     رویدادها را به ترتیب زمان پردازش می‌کند؛ خروجی برای هر رویداد: id، status، پیام کوتاه برای اعلان اپ.
     زمان هر رویداد با resolve_event_time (کرنومتر گوشی + ساعت سرور) حساب می‌شود.
     """
+    # Keep this device's event batches in order across workers. A retry waits for
+    # the first transaction, then reads its committed status before any GPS writes.
+    await db.execute(select(MobileDevice.id).where(MobileDevice.id == device.id).with_for_update())
     received = _now()
     if isinstance(events, GeofenceEventsIn):
         now_elapsed, now_boot, now_wall = events.now_elapsed_ms, events.boot_count, events.now_wall_ms
