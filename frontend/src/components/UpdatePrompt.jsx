@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { listenForForcedRefresh } from "../utils/forcedRefresh";
 import { Box, Button, CircularProgress, Snackbar, Typography } from "@mui/material";
 import SystemUpdateAltOutlinedIcon from "@mui/icons-material/SystemUpdateAltOutlined";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
@@ -14,6 +15,11 @@ import {
 /** Unified PWA/TWA prompt: visible feedback on tap, then one-time success
  * confirmation on the reloaded page. Never remove authentication data. */
 export default function UpdatePrompt() {
+  const [deferred, setDeferred] = useState(false);
+  useEffect(() => listenForForcedRefresh(() => {
+    setIsOpen(false);
+    setDeferred(true);
+  }), []);
   const [isOpen, setIsOpen] = useState(false);
   const [phase, setPhase] = useState("idle");
   const [error, setError] = useState(null);
@@ -74,6 +80,10 @@ export default function UpdatePrompt() {
         </Typography>
       </Box>;
 
+  if (deferred) return (
+    <Snackbar open message="نسخهٔ تازه آماده است. پس از ذخیرهٔ تغییرات، همین صفحه را تازه کنید."
+      action={<Button color="inherit" onClick={() => window.location.reload()}>تازه‌سازی صفحه</Button>} />
+  );
   return (
     <Snackbar
       open={isOpen || showingCompletion}

@@ -15,14 +15,15 @@
  *    هر ۱۵ ثانیه و با هر برگشت به اپ دوباره بررسی می‌شود.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, Stack, Typography } from "@mui/material";
 import PhoneAndroidOutlinedIcon from "@mui/icons-material/PhoneAndroidOutlined";
 import LocationOffOutlinedIcon from "@mui/icons-material/LocationOffOutlined";
 import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
 import OpenInNewOutlinedIcon from "@mui/icons-material/OpenInNewOutlined";
-import { fetchMyMobileStatus } from "../api/mobile";
+import { APK_DOWNLOAD_PATH, fetchMyMobileStatus } from "../api/mobile";
 import { useAuth } from "../context/AuthContext";
 import { isAndroidApp, isAndroidBrowser, openNativeSetup, portalAppHref } from "../utils/androidApp";
+import { androidUpdateMode } from "../utils/androidRelease";
 import { useLocation } from "react-router-dom";
 
 const RECHECK_LOCKED_MS = 15_000;
@@ -66,7 +67,7 @@ export default function MobileAppGate({ user }) {
   const inApp = isAndroidApp();
   const inAndroidBrowser = isAndroidBrowser();
   const { pathname } = useLocation();
-  const active = (inApp || pathname !== "/app-permissions") && featureOn && isEmployee && (inApp || inAndroidBrowser);
+  const active = (inApp || pathname !== "/app-permissions") && featureOn && (inApp || (isEmployee && inAndroidBrowser));
 
   const [launchAttempted, setLaunchAttempted] = useState(() => {
     try { return sessionStorage.getItem("faipco_open_attempt") === window.location.href; }
@@ -108,6 +109,30 @@ export default function MobileAppGate({ user }) {
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [check]);
 
+  // Publication and the minimum are independent. Only enforce an update that
+  // is actually available for download on this portal.
+  const installed = status?.current_device?.app_version_code;
+  const latest = status?.latest_release;
+  const updateMode = inApp && androidUpdateMode(installed, latest?.version_code, status?.min_version_code);
+  const mandatory = updateMode === "required";
+  const dismissalKey = `faipco-apk-later-${status?.current_device?.id}`;
+  const [dismissed, setDismissed] = useState("");
+  const versionKey = `${dismissalKey}:${latest?.version_code}`;
+  let alreadyDismissed = dismissed === versionKey;
+  try { alreadyDismissed ||= localStorage.getItem(dismissalKey) === String(latest?.version_code); } catch { /* private mode */ }
+  function dismiss() {
+    if (mandatory) return;
+    setDismissed(versionKey);
+    try { localStorage.setItem(dismissalKey, String(latest.version_code)); } catch { /* memory fallback */ }
+  }
+  useEffect(() => {
+    if (!inApp || !active) return;
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") check();
+    }, status?.current_device ? 120000 : 15000);
+    return () => clearInterval(id);
+  }, [active, inApp, check, status?.current_device?.id]);
+
   const required = Boolean(status?.required) && !status?.exempt;
   const serverIssues =
     inApp && required
@@ -128,6 +153,20 @@ export default function MobileAppGate({ user }) {
 
   if (!active) return null;
 
+  if (updateMode && (mandatory || !alreadyDismissed)) return (
+    <Dialog open onClose={dismiss} disableEscapeKeyDown={mandatory} fullWidth maxWidth="xs">
+      <DialogTitle>نسخهٔ جدید اپلیکیشن منتشر شد</DialogTitle>
+      <DialogContent>
+        <Typography>{mandatory
+          ? "برای ادامه استفاده از خدمات، لازم است اپلیکیشن را از طریق لینک زیر به آخرین نسخه به‌روزرسانی کنید."
+          : "لطفاً از طریق لینک زیر برنامه را به‌روزرسانی کنید."}</Typography>
+      </DialogContent>
+      <DialogActions>
+        <Button href={APK_DOWNLOAD_PATH} variant="contained">دریافت نسخهٔ {latest.version_name}</Button>
+        {!mandatory && <Button onClick={dismiss}>بعداً</Button>}
+      </DialogActions>
+    </Dialog>
+  );
   if (browserLocked) {
     return (
       <FullScreen>

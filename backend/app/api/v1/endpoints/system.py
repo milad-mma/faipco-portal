@@ -305,6 +305,7 @@ async def update_status(
 
 @router.post("/cache-bust")
 async def cache_bust(
+    force: bool = False,
     _user=Depends(require_permission("system.cache_bust")),
 ):
     """
@@ -312,7 +313,7 @@ async def cache_bust(
     خروجی: نسخه جدید cache-bust. خطا: 500 اگر sw.js پیدا نشود یا خطای دیگری رخ دهد.
     """
     try:
-        new_version = bump_app_cache_version()
+        new_version = bump_app_cache_version(force=force)
     except CacheBustError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     except PermissionError:
@@ -338,7 +339,9 @@ async def cache_bust(
     except Exception:
         logger.exception("رویداد نوسازی کش به WebSocket منتشر نشد؛ بررسی هنگام بازگشت همچنان فعال است")
 
-    if realtime_sent:
+    if force:
+        message = "تازه‌سازی یک‌باره برای ۳۰ دقیقه فعال شد." + ("" if realtime_sent else " پیام آنی ارسال نشد؛ مرورگر هنگام بازگشت بررسی می‌کند.")
+    elif realtime_sent:
         message = (
             "درخواست تازه‌سازی پرتال ثبت و پیام اطلاع‌رسانی ارسال شد. "
             "پس از آماده‌شدن فایل‌ها، کاربران آنلاین اعلان «سامانه آماده به روزرسانی است» را می‌بینند. "

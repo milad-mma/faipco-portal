@@ -75,3 +75,19 @@ def test_media_type():
     assert R.image_media_type(b"\xff\xd8\xff\xe0x") == "image/jpeg"
     assert R.image_media_type(b"\x89PNG\r\n\x1a\nxx") == "image/png"
     assert R.image_media_type(b"GIF89a") == "image/gif"
+
+
+def test_rotated_jpeg_with_broken_exif_rational():
+    import struct
+
+    # Hand-build the EXIF bytes so Pillow need never serialize the broken fraction.
+    tiff = b"II" + struct.pack("<HIH", 42, 8, 2)
+    tiff += struct.pack("<HHIH", 274, 3, 1, 6) + b"\0\0"
+    tiff += struct.pack("<HHII", 282, 5, 1, 38)
+    tiff += struct.pack("<III", 0, 1, 0)
+    exif = b"Exif\0\0" + tiff
+    jpeg = _img((120, 200), "JPEG")
+    raw = jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + jpeg[2:]
+    main, thumb = R.prepare_upload(raw)
+    assert Image.open(io.BytesIO(main)).size == (200, 120)
+    assert Image.open(io.BytesIO(thumb)).size == R.THUMB_SIZE

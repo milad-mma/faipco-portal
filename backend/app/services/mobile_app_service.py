@@ -988,6 +988,7 @@ async def user_devices_health(db: AsyncSession, user: User) -> tuple[bool, list[
                            "battery_unrestricted": d.battery_unrestricted},
                 "model": " ".join(x for x in (d.manufacturer, d.model) if x) or "گوشی اندروید",
                 "app_version_name": d.app_version_name,
+                "app_version_code": d.app_version_code,
                 "healthy": ok,
                 "issues": [{"code": i, "label": ISSUE_LABELS[i], "blocking": i in BLOCKING_ISSUES} for i in issues],
                 "status_reported_at": d.status_reported_at,
@@ -1038,6 +1039,10 @@ async def my_status(db: AsyncSession, user: User, installation: str | None = Non
     sid = current_session_sid.get()
     current = next((d for d in devices if d["installation"] == installation
                     and (not sid or d["_session_sid"] == sid)), None)
+    if not installation and sid:
+        bound = [d for d in devices if d["_session_sid"] == sid]
+        if len(bound) == 1:
+            current = bound[0]
     for d in devices:
         d.pop("_session_sid")
         d.pop("installation")
@@ -1052,6 +1057,7 @@ async def my_status(db: AsyncSession, user: User, installation: str | None = Non
         if not any(issue["code"] == "stale" for issue in current["issues"]):
             permission_issues = [i for i in current["issues"] if flags.get(mapping.get(i["code"]))]
     return {
+        "min_version_code": (await get_mobile_settings(db)).min_version_code,
         "current_device": current,
         "permission_policy": policy,
         "required": required,

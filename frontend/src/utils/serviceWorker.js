@@ -84,7 +84,7 @@ function observeRegistration(registration) {
 }
 
 async function checkForInstalledUpdate(kind = "release") {
-  if (checking || announced || !("serviceWorker" in navigator)) return;
+  if (checking || (announced && kind !== "cache_refresh") || !("serviceWorker" in navigator)) return;
   pendingKind = kind;
   checking = true;
   try {
@@ -92,7 +92,7 @@ async function checkForInstalledUpdate(kind = "release") {
     if (!registration) return;
     swRegistration = registration;
     observeRegistration(registration);
-    if (registration.waiting) {
+    if (registration.waiting && kind !== "cache_refresh") {
       notifyUpdateReady(registration);
       return;
     }

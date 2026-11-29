@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import io
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 
 KARA_MAX_BYTES = 100_000  # «حجم عکس باید کمتر از 100 کیلوبایت باشد» (پیام کاراوب)
 MAX_INPUT_BYTES = 15 * 1024 * 1024  # فایل ورودی پرسنل (قبل از کوچک‌سازی)
@@ -63,7 +63,16 @@ def _open(raw: bytes) -> Image.Image:
 
 def _to_rgb(image: Image.Image) -> Image.Image:
     """چرخش EXIF اعمال و پس‌زمینه‌ی شفاف سفید می‌شود."""
-    image = ImageOps.exif_transpose(image)
+    # Only pixels are needed. exif_transpose also reserializes unrelated EXIF
+    # fields, including malformed camera rationals with zero denominators.
+    operation = {
+        2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180,
+        4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
+        6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
+        8: Image.Transpose.ROTATE_90,
+    }.get(_orientation(image))
+    if operation is not None:
+        image = image.transpose(operation)
     if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
         rgba = image.convert("RGBA")
         canvas = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -72,11 +81,11 @@ def _to_rgb(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
-def _needs_rotation(image: Image.Image) -> bool:
+def _orientation(image: Image.Image) -> int:
     try:
-        return int(image.getexif().get(0x0112, 1) or 1) != 1
+        return int(image.getexif().get(0x0112, 1) or 1)
     except Exception:  # noqa: BLE001
-        return False
+        return 1
 
 
 def _encode_jpeg(rgb: Image.Image) -> bytes:
@@ -117,7 +126,7 @@ def make_thumbnail(rgb: Image.Image) -> bytes:
 def prepare_upload(raw: bytes) -> tuple[bytes, bytes]:
     """ورودی: فایل خام پرسنل. خروجی: (بایت‌های Img برای کاراوب، بایت‌های ThumbnailImg)."""
     image = _open(raw)
-    keep_raw = image.format in _KEEP_AS_IS_FORMATS and len(raw) < KARA_MAX_BYTES and not _needs_rotation(image)
+    keep_raw = image.format in _KEEP_AS_IS_FORMATS and len(raw) < KARA_MAX_BYTES and _orientation(image) == 1
     rgb = _to_rgb(image)
     main = raw if keep_raw else _encode_jpeg(rgb)
     return main, make_thumbnail(rgb)

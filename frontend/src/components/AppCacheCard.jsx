@@ -10,11 +10,11 @@ export default function AppCacheCard() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null); // { success, message } | null
 
-  async function handleClick() {
+  async function handleClick(force = false) {
     setResult(null);
     setBusy(true);
     try {
-      const data = await bustAppCache();
+      const data = await bustAppCache(force);
       setResult({ success: true, realtimeSent: data.realtime_sent !== false, message: data.message });
     } catch (err) {
       setResult({ success: false, message: err.response?.data?.detail || "درخواست تازه‌سازی پرتال انجام نشد. دوباره تلاش کنید." });
@@ -42,11 +42,17 @@ export default function AppCacheCard() {
       <Button
         variant="outlined"
         startIcon={busy ? <CircularProgress size={18} /> : <CachedOutlinedIcon />}
-        onClick={handleClick}
+        onClick={() => handleClick()}
         disabled={busy}
       >
         {busy ? "در حال ثبت درخواست..." : "اعلان تازه‌سازی به کاربران"}
       </Button>
+      <Button variant="outlined" sx={{ m: 1 }} onClick={() => handleClick(true)} disabled={busy}>
+        تازه‌سازی خودکار یک‌باره
+      </Button>
+      <Typography variant="body2" color="text.secondary">
+        تا ۳۰ دقیقه، یک صفحه از هر مرورگر یا اپ در همان نشانی تازه می‌شود. برای صفحهٔ در حال ویرایش، زمان تازه‌سازی را کاربر انتخاب می‌کند.
+      </Typography>
     </>
   );
 }

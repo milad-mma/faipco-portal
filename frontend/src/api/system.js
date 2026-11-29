@@ -135,8 +135,8 @@ export async function fetchProjectCheckStatus() {
 }
 
 // POST /system/cache-bust؛ نوسازی SW و ارسال رویداد آنی؛ نتیجه شامل موفقیت ارسال رویداد است.
-export async function bustAppCache() {
-  const { data } = await apiClient.post("/system/cache-bust");
+export async function bustAppCache(force = false) {
+  const { data } = await apiClient.post("/system/cache-bust", null, { params: { force } });
   return data; // { success, version, realtime_sent, message }
 }
 
