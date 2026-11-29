@@ -156,6 +156,15 @@ class ExemptionIn(BaseModel):
     reason: str | None = Field(default=None, max_length=200)
 
 
+class UnlinkedEmployeeOut(BaseModel):
+    id: None = None
+    employee_id: int
+    employee_name: str
+    personnel_code: str
+    site_name: str | None
+    healthy: bool = False
+
+
 class DeviceOut(BaseModel):
     """ردیف فهرست دستگاه‌ها در پنل."""
 
@@ -172,6 +181,8 @@ class DeviceOut(BaseModel):
     app_version_code: int | None
     has_gms: bool | None
     geofence_engine: str | None
+    perm_coarse_location: bool | None = None
+    keep_permissions: bool | None = None
     perm_fine_location: bool
     perm_background_location: bool
     perm_notifications: bool

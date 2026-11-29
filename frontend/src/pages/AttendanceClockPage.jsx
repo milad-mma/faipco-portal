@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Alert, Box, Button, Card, Chip, CircularProgress, Divider, Stack, Typography } from "@mui/material";
 import LoginOutlinedIcon from "@mui/icons-material/LoginOutlined";
 import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
-import ScienceOutlinedIcon from "@mui/icons-material/ScienceOutlined";
 import { clockIn, clockOut, fetchMyAttendanceLogs } from "../api/attendance";
 import { getCurrentPosition } from "../utils/geolocation";
 import JalaliMonthYearFilter from "../components/JalaliMonthYearFilter";
@@ -63,12 +62,7 @@ export default function AttendanceClockPage() {
         ثبت ورود و خروج
       </Typography>
 
-      {/* هشدار آزمایشی بودن ثبت مبتنی بر GPS */}
-      <Alert severity="warning" icon={<ScienceOutlinedIcon />} sx={{ mb: 3 }}>
-        <strong>این قابلیت آزمایشی است.</strong> ثبت ورود/خروج رسمی همچنان باید از طریق دستگاه‌های
-        تعبیه‌شده در کارخانه انجام شود — این فقط یک ثبت مکمل و آزمایشی مبتنی بر موقعیت GPS گوشی شماست
-        و جایگزین سامانه رسمی حضور و غیاب نیست.
-      </Alert>
+
 
       {/* کارت ثبت: توضیح، پیام نتیجه و دکمه‌های ورود/خروج */}
       <Card variant="outlined" sx={{ p: 3, borderRadius: 3, mb: 3 }}>

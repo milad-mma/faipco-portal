@@ -789,25 +789,6 @@ async def _exited_between(db: AsyncSession, employee_id: int, site_id: int, star
     return row.first() is not None
 
 
-async def _portal_gps_live(db: AsyncSession, employee_id: int, site_id: int) -> bool:
-    """نشست «آنلاین در محیط کار» با منبع پرتال (پرتال باز داخل اپ) برای این سایت همین الان زنده است؟"""
-    from app.services.gps_attendance_service import presence_alive_since
-
-    row = await db.execute(
-        select(PresenceSession.id)
-        .where(
-            PresenceSession.employee_id == employee_id,
-            PresenceSession.matched_site_id == site_id,
-            PresenceSession.kind == "gps",
-            PresenceSession.source == "portal",
-            PresenceSession.disconnected_at.is_(None),
-            func.coalesce(PresenceSession.last_seen_at, PresenceSession.connected_at) >= presence_alive_since("portal"),
-        )
-        .limit(1)
-    )
-    return row.first() is not None
-
-
 # رویداد ورود/خروجی که نشان می‌دهد پرسنل واقعاً آن‌جا بوده (نه جعلی یا خارج از بازه)
 PRESENCE_OK_STATUSES = ("logged", "already_in", "already_out", "duplicate", "disabled")
 NATIVE_INSIDE_MAX_AGE = timedelta(hours=16)
@@ -866,9 +847,6 @@ async def process_connectivity_events(db: AsyncSession, device: MobileDevice, pa
     applied = 0
     for at, uncertain, ev in resolved:
         site = sites[ev.site_id]
-        # پرتال همین الان داخل اپ باز است و نشست «پرتال باز» همین سایت زنده است: دوباره شمرده نمی‌شود
-        if await _portal_gps_live(db, device.employee_id, site.id):
-            continue
         session = (
             await db.execute(
                 select(PresenceSession)
@@ -1105,20 +1083,43 @@ async def latest_release_info(db: AsyncSession) -> dict | None:
     }
 
 
+def linked_device_ids():
+    from app.models.user_session import UserSession
+
+    cutoff = _now() - timedelta(days=get_settings().REFRESH_TOKEN_EXPIRE_DAYS)
+    valid_session = select(UserSession.id).where(
+        UserSession.sid == MobileDevice.session_sid,
+        UserSession.user_id == MobileDevice.user_id,
+        UserSession.revoked_at.is_(None), UserSession.last_seen_at >= cutoff,
+    ).exists()
+    # Legacy device tokens without a SID follow the same rule as get_device_by_token.
+    return select(MobileDevice.id).join(User, User.id == MobileDevice.user_id).where(
+        MobileDevice.revoked_at.is_(None), User.is_active.is_(True),
+        User.employee_id.is_not_distinct_from(MobileDevice.employee_id),
+        MobileDevice.session_sid.is_(None) | valid_session,
+    ).correlate(None)
+
+
+
+def admin_device_rows(site_ids):
+    stmt = select(Employee, MobileDevice, Site.name).select_from(Employee).outerjoin(
+        MobileDevice, (MobileDevice.employee_id == Employee.id) & MobileDevice.id.in_(linked_device_ids())
+    ).outerjoin(Site, Site.id == Employee.site_id).where(
+        Employee.is_active.is_(True), Employee.is_enabled.is_(True)
+    )
+    if site_ids is not None:
+        stmt = stmt.where(Employee.site_id.in_(site_ids))
+    return stmt
+
+
 async def count_devices_by_health(db: AsyncSession, site_ids: set[int] | None) -> dict:
-    """شمارش گوشی‌های فعال سالم/ناسالم (برای کارت‌های خلاصه‌ی پنل)."""
-    cfg = await get_mobile_settings(db)
-    has_sites = bool(await configured_sites(db))
-    stmt = select(MobileDevice).where(MobileDevice.revoked_at.is_(None))
-    if site_ids is not None:
-        stmt = stmt.join(Employee, Employee.id == MobileDevice.employee_id).where(Employee.site_id.in_(site_ids))
-    healthy = unhealthy = 0
-    for d in (await db.execute(stmt)).scalars().all():
-        if is_healthy(device_issues(d, cfg, has_sites)):
-            healthy += 1
-        else:
-            unhealthy += 1
-    total_emp_stmt = select(func.count(Employee.id)).where(Employee.is_active.is_(True), Employee.is_enabled.is_(True))
-    if site_ids is not None:
-        total_emp_stmt = total_emp_stmt.where(Employee.site_id.in_(site_ids))
-    return {"healthy": healthy, "unhealthy": unhealthy, "active_employees": int((await db.execute(total_emp_stmt)).scalar_one())}
+    stmt = admin_device_rows(site_ids).with_only_columns(
+        func.count(func.distinct(Employee.id)), func.count(MobileDevice.id),
+        func.count(Employee.id).filter(MobileDevice.id.is_(None)),
+    )
+    employees, linked, missing = (await db.execute(stmt)).one()
+    if site_ids is None:
+        linked += await db.scalar(select(func.count(MobileDevice.id)).where(
+            MobileDevice.employee_id.is_(None), MobileDevice.id.in_(linked_device_ids())
+        ))
+    return {"healthy": linked, "unhealthy": missing, "active_employees": employees}

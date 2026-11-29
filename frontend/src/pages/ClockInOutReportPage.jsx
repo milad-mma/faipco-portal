@@ -25,7 +25,6 @@ import {
 } from "@mui/material";
 import LoginOutlinedIcon from "@mui/icons-material/LoginOutlined";
 import LogoutOutlinedIcon from "@mui/icons-material/LogoutOutlined";
-import ScienceOutlinedIcon from "@mui/icons-material/ScienceOutlined";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutline";
 import AddCircleOutlineIcon from "@mui/icons-material/AddCircleOutline";
 import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
@@ -458,19 +457,7 @@ export default function ClockInOutReportPage() {
           </Button>
         )}
       </Stack>
-      {/* هشدار آزمایشی بودن سیستم GPS */}
-      <Alert
-        severity="warning"
-        icon={<ScienceOutlinedIcon />}
-        sx={{ mb: 3, mt: 1 }}
-      >
-        این قابلیت آزمایشی است. ثبت ورود/خروج رسمی همچنان باید از طریق
-        دستگاه‌های تعبیه‌شده در کارخانه انجام شود.
-        {canManage &&
-          " رکوردهایی که دستی ثبت/ویرایش شده‌اند با یک ⭐ کنار ساعت مشخص می‌شوند."}{" "}
-        رکوردی که علامت ؟ دارد «زمان نامطمئن» است (گوشی بین ثبت و ارسال خاموش و
-        روشن شده است).
-      </Alert>
+
 
       {/* فیلترها: سایت، پرسنل و ماه/سال؛ هر تغییر صفحه را به ۱ برمی‌گرداند */}
       <Stack

@@ -201,6 +201,8 @@ class GpsAttendanceService:
             filters.append(PresenceSession.employee_id == employee_id)
         if kind:
             filters.append(PresenceSession.kind == kind)
+        if kind == "gps":
+            filters.append(PresenceSession.source == "background")
         if only_online:
             # نشست باز و زنده: بدون زمان قطع و با Heartbeat اخیر (نشست رهاشده‌ای که هنوز Job نبسته، آنلاین نیست)
             filters.append(PresenceSession.disconnected_at.is_(None))

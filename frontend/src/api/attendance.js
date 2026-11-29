@@ -22,7 +22,7 @@ export async function fetchAllAttendanceLogs({ page = 1, pageSize = 50, employee
 }
 
 // جلسات حضور (جفت ورود-خروج) را با فیلتر پرسنل/فقط حاضرین/سایت و صفحه‌بندی برمی‌گرداند
-// kind: "app" = باز بودن پرتال (همه‌ی پرسنل)، "gps" = «آنلاین در محیط کار» (پرتال باز یا اپ در پس‌زمینه)
+// kind: "app" = باز بودن پرتال (همه‌ی پرسنل)، "gps" = «آنلاین در محیط کار» (گزارش پس‌زمینهٔ اپ)
 export async function fetchPresenceSessions({ page = 1, pageSize = 50, employeeId, onlyOnline, siteId, kind = "app" } = {}) {
   const { data } = await apiClient.get("/attendance/presence-sessions", {
     params: {

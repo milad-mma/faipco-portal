@@ -108,10 +108,6 @@ export default function MobileDevicesPage() {
       <Typography variant="h5" fontWeight={700} sx={{ mb: 0.5 }}>
         اپ اندروید
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        گوشی‌های متصل، وضعیت دسترسی موقعیت، ورود و خروج خودکار (Geofencing) و
-        انتشار نسخه‌ی اپ.
-      </Typography>
       <Tabs
         value={Math.min(tab, tabs.length - 1)}
         onChange={(_, v) => setTab(v)}
@@ -122,7 +118,7 @@ export default function MobileDevicesPage() {
           <Tab key={t.key} label={t.label} />
         ))}
       </Tabs>
-      {current === "devices" && <DevicesTab labels={labels} />}
+      {current === "devices" && <DevicesTab />}
       {current === "events" && <EventsTab labels={labels} />}
       {current === "exemptions" && <ExemptionsTab />}
       {current === "settings" && <SettingsTab />}
@@ -149,7 +145,7 @@ function StatTile({ label, value, tone }) {
   );
 }
 
-function DevicesTab({ labels }) {
+function DevicesTab() {
   const [siteId, setSiteId] = useState(null);
   const [searchInput, setSearchInput] = useState("");
   const search = useDebounced(searchInput.trim());
@@ -194,7 +190,7 @@ function DevicesTab({ labels }) {
     }
   }
 
-  const blocking = new Set(labels.blocking || []);
+
   const rowsPerPage = 50;
 
   return (
@@ -205,14 +201,14 @@ function DevicesTab({ labels }) {
         </Grid>
         <Grid item xs={6} md={3}>
           <StatTile
-            label="گوشی فعال و سالم"
+            label="گوشی متصل به حساب"
             value={summary?.healthy}
             tone="success"
           />
         </Grid>
         <Grid item xs={6} md={3}>
           <StatTile
-            label="گوشی نیازمند بررسی"
+            label="پرسنل بدون گوشی متصل"
             value={summary?.unhealthy}
             tone="warning"
           />
@@ -264,8 +260,8 @@ function DevicesTab({ labels }) {
           sx={{ minWidth: 160 }}
         >
           <MenuItem value="">همه</MenuItem>
-          <MenuItem value="healthy">سالم</MenuItem>
-          <MenuItem value="unhealthy">نیازمند بررسی</MenuItem>
+          <MenuItem value="healthy">متصل به حساب</MenuItem>
+          <MenuItem value="unhealthy">نیازمند بررسی (بدون اتصال)</MenuItem>
         </TextField>
         <FormControlLabel
           control={
@@ -300,7 +296,8 @@ function DevicesTab({ labels }) {
                     <TableCell>پرسنل</TableCell>
                     <TableCell>سایت</TableCell>
                     <TableCell>گوشی</TableCell>
-                    <TableCell>وضعیت</TableCell>
+                    <TableCell>اتصال به حساب</TableCell>
+                    <TableCell>دسترسی‌های گزارش‌شده</TableCell>
                     <TableCell>موتور</TableCell>
                     <TableCell>آخرین گزارش</TableCell>
                     <TableCell />
@@ -309,9 +306,9 @@ function DevicesTab({ labels }) {
                 <TableBody>
                   {devices.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={7}>
+                      <TableCell colSpan={8}>
                         <Typography variant="body2" color="text.secondary">
-                          گوشی‌ای پیدا نشد.
+                          موردی پیدا نشد.
                         </Typography>
                       </TableCell>
                     </TableRow>
@@ -320,7 +317,7 @@ function DevicesTab({ labels }) {
                     .slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
                     .map((d) => (
                       <TableRow
-                        key={d.id}
+                        key={d.id ?? `employee-${d.employee_id}`}
                         sx={d.revoked_at ? { opacity: 0.55 } : undefined}
                       >
                         <TableCell>
@@ -343,38 +340,44 @@ function DevicesTab({ labels }) {
                               .join(" ") || "—"}
                           </Typography>
                           <Typography variant="caption" color="text.secondary">
-                            اندروید {d.os_version || "?"} · اپ{" "}
-                            {d.app_version_name || "?"}
+                            {d.id != null && `اندروید ${d.os_version || "؟"} · اپ ${d.app_version_name || "؟"}`}
                           </Typography>
                         </TableCell>
                         <TableCell sx={{ maxWidth: 320 }}>
                           {d.revoked_at ? (
                             <Chip size="small" label="باطل‌شده" />
-                          ) : d.issues.length === 0 ? (
-                            <Chip size="small" color="success" label="سالم" />
+                          ) : d.healthy ? (
+                            <Chip size="small" color="success" label="متصل" />
                           ) : (
-                            <Stack
-                              direction="row"
-                              spacing={0.5}
-                              flexWrap="wrap"
-                              useFlexGap
-                            >
-                              {d.issues.map((i) => (
-                                <Chip
-                                  key={i}
-                                  size="small"
-                                  variant="outlined"
-                                  color={blocking.has(i) ? "error" : "warning"}
-                                  label={labels.issues?.[i] || i}
-                                />
-                              ))}
+                            <Chip size="small" color="warning" label="بدون اتصال" />
+                          )}
+                        </TableCell>
+                        <TableCell sx={{ minWidth: 180, maxWidth: 320 }}>
+                          {d.id == null ? "—" : !d.status_reported_at ? "هنوز گزارشی نرسیده" : (
+                            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                              {Object.entries({
+                                perm_notifications: "اعلان",
+                                perm_coarse_location: "موقعیت تقریبی",
+                                perm_fine_location: "موقعیت دقیق",
+                                perm_background_location: "موقعیت پس‌زمینه",
+                                location_enabled: "مکان‌یابی گوشی",
+                                battery_unrestricted: "باتری بدون محدودیت",
+                                keep_permissions: "حفظ دسترسی‌ها",
+                              }).map(([key, label]) => {
+                                const required = summary?.permission_requirements?.[key.replace(/^perm_/, "")];
+                                return (
+                                <Chip key={key} size="small" variant="outlined"
+                                  color={d[key] === true ? "success" : required && d[key] === false ? "warning" : "default"}
+                                  label={`${label} · ${d[key] == null ? "نامشخص" : d[key] ? "فعال" : "غیرفعال"}`} />
+                                );
+                              })}
                             </Stack>
                           )}
                         </TableCell>
                         <TableCell>
                           <Tooltip
                             title={
-                              d.has_gms === false
+                              d.id == null ? "" : d.has_gms === false
                                 ? "بدون سرویس‌های گوگل (موتور داخلی اندروید)"
                                 : "سرویس‌های گوگل"
                             }
@@ -392,7 +395,7 @@ function DevicesTab({ labels }) {
                           {faDateTime(d.status_reported_at)}
                         </TableCell>
                         <TableCell>
-                          {!d.revoked_at && (
+                          {d.id != null && !d.revoked_at && (
                             <Button
                               size="small"
                               color="error"
@@ -744,7 +747,7 @@ const NUM_FIELDS = [
   [
     "status_stale_days",
     "بی‌خبری مجاز گوشی (روز)",
-    "گوشی‌ای که بیش از این گزارش نداده «نیازمند بررسی» می‌شود.",
+    "پس از این مدت، گزارش دسترسی‌های گوشی قدیمی محسوب می‌شود.",
   ],
   [
     "min_version_code",

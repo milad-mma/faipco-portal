@@ -39,6 +39,7 @@ from app.models.user import User
 from app.schemas.mobile import (
     DeviceLinkIn,
     DeviceOut,
+    UnlinkedEmployeeOut,
     DeviceRegisterIn,
     DeviceStatusIn,
     AppErrorsIn,
@@ -317,11 +318,12 @@ async def mobile_summary(
     """شمارش گوشی‌های سالم/ناسالم و پرسنل فعال، به‌علاوه‌ی آخرین نسخه."""
     sites = await _sites(db, user, site_id)
     data = await svc.count_devices_by_health(db, sites)
+    data["permission_requirements"] = (await svc.permission_policy(db))["required"]
     data["latest_release"] = await svc.latest_release_info(db)
     return data
 
 
-@router.get("/devices", response_model=list[DeviceOut])
+@router.get("/devices", response_model=list[DeviceOut | UnlinkedEmployeeOut])
 async def list_devices(
     site_id: int | None = Query(default=None),
     search: str | None = Query(default=None, max_length=100),
@@ -330,37 +332,41 @@ async def list_devices(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("mobile.devices")),
 ):
-    """گوشی‌های متصل با وضعیت و مشکلات (حداکثر ۱۰۰۰ ردیف، جدیدترین اول)."""
+    """اتصال دستگاه‌ها و پرسنل فعال بدون دستگاه متصل، در دامنهٔ سایت‌های مجاز."""
     sites = await _sites(db, user, site_id)
-    cfg = await svc.get_mobile_settings(db)
-    has_sites = bool(await svc.configured_sites(db))
-    stmt = (
-        select(MobileDevice, Employee, Site.name)
-        .outerjoin(Employee, Employee.id == MobileDevice.employee_id)
-        .outerjoin(Site, Site.id == Employee.site_id)
-        .order_by(MobileDevice.created_at.desc())
-        .limit(1000)
-    )
-    if not include_revoked:
-        stmt = stmt.where(MobileDevice.revoked_at.is_(None))
-    if sites is not None:
-        stmt = stmt.where(Employee.site_id.in_(sites))
+    stmt = svc.admin_device_rows(sites)
+    if health == "healthy":
+        stmt = stmt.where(MobileDevice.id.is_not(None))
+    elif health == "unhealthy":
+        stmt = stmt.where(MobileDevice.id.is_(None))
+    statements = [stmt]
+    if sites is None and health != "unhealthy":
+        statements.append(select(Employee, MobileDevice, Site.name).select_from(MobileDevice).outerjoin(
+            Employee, Employee.id == MobileDevice.employee_id
+        ).outerjoin(Site, Site.id == Employee.site_id).where(
+            MobileDevice.employee_id.is_(None), MobileDevice.id.in_(svc.linked_device_ids())
+        ))
+    if include_revoked and not health:
+        history = select(Employee, MobileDevice, Site.name).select_from(MobileDevice).outerjoin(
+            Employee, Employee.id == MobileDevice.employee_id
+        ).outerjoin(Site, Site.id == Employee.site_id).where(MobileDevice.revoked_at.is_not(None))
+        if sites is not None:
+            history = history.where(Employee.site_id.in_(sites))
+        statements.append(history)
+
     term = normalize_search_text(search)
-    if term:
-        pattern = f"%{term}%"
-        stmt = stmt.where(
-            or_(
-                Employee.first_name.ilike(pattern),
-                Employee.last_name.ilike(pattern),
-                Employee.personnel_code.ilike(pattern),
-                MobileDevice.model.ilike(pattern),
-            )
-        )
-    out: list[DeviceOut] = []
-    for device, emp, site_name in (await db.execute(stmt)).all():
-        issues = svc.device_issues(device, cfg, has_sites)
-        ok = svc.is_healthy(issues)
-        if health == "healthy" and not ok or health == "unhealthy" and ok:
+    rows = []
+    for query in statements:
+        if term:
+            pattern = f"%{term}%"
+            query = query.where(or_(Employee.first_name.ilike(pattern), Employee.last_name.ilike(pattern),
+                                    Employee.personnel_code.ilike(pattern), MobileDevice.model.ilike(pattern)))
+        rows.extend((await db.execute(query.order_by(MobileDevice.created_at.desc().nullslast(), Employee.id))).all())
+    out = []
+    for emp, device, site_name in rows:
+        if device is None:
+            out.append(UnlinkedEmployeeOut(employee_id=emp.id, employee_name=f"{emp.first_name} {emp.last_name}",
+                                          personnel_code=emp.personnel_code, site_name=site_name))
             continue
         out.append(
             DeviceOut(
@@ -388,8 +394,10 @@ async def list_devices(
                 status_reported_at=device.status_reported_at,
                 last_event_at=device.last_event_at,
                 revoked_at=device.revoked_at,
-                healthy=ok,
-                issues=issues,
+                healthy=device.revoked_at is None,
+                perm_coarse_location=device.perm_coarse_location,
+                keep_permissions=device.keep_permissions,
+                issues=[],
             )
         )
     return out
