@@ -29,9 +29,10 @@ const MAX_POLL_ATTEMPTS = 120; // حداکثر تعداد پرسش وضعیت (�
 
 function InstalledVersion({ result }) {
   if (!result) return null;
-  const commit = result.current_commit?.slice(0, 12);
   const version = result.current_version;
-  const label = version === "untagged" ? "بدون تگ نسخه" : version;
+  const hashVersion = /^[a-f0-9]{7,40}$/i.test(version || "");
+  const commit = (result.current_commit || (hashVersion ? version : "")).slice(0, 12);
+  const label = hashVersion || version === "untagged" ? "تگ نسخه مشخص نیست" : version;
   return <>
     {label && <bdi style={monoFontSx}>{label}</bdi>}
     {commit && <> · کامیت <bdi dir="ltr" style={monoFontSx}>{commit}</bdi></>}

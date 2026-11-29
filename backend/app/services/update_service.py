@@ -52,9 +52,28 @@ def active_release():
     settings = get_settings()
     try:
         data = json.loads((PROJECT / "frontend/dist/deployment.json").read_text())
-        return data["version"], data["commit"]
+        version, commit = data["version"], data["commit"]
     except (OSError, KeyError, ValueError, TypeError):
-        return (settings.APP_VERSION if not settings.APP_COMMIT else "unknown"), ""
+        if settings.APP_COMMIT:
+            return "unknown", ""  # Runtime settings alone cannot prove frontend activation.
+        version = settings.APP_VERSION
+        commit = _legacy_commit(version) if isinstance(version, str) else ""
+    if isinstance(version, str) and (
+        re.fullmatch(r"[a-fA-F0-9]{7,40}", version) or version == "untagged"
+    ):
+        if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit):
+            try:
+                version = subprocess.check_output(
+                    ["git", "-c", f"safe.directory={PROJECT}", "-C", str(PROJECT),
+                     "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*",
+                     "--match", "[0-9]*", commit],
+                    text=True, stderr=subprocess.DEVNULL, timeout=5,
+                ).strip()
+            except (OSError, subprocess.SubprocessError):
+                version = "untagged"
+        else:
+            version = "untagged"
+    return version, commit
 
 
 def _signature(channel, ref, sha):
@@ -101,7 +120,7 @@ def _legacy_commit(version: str) -> str:
 
 async def check_for_update() -> dict:
     settings = get_settings()
-    version, commit = active_release()
+    version, commit = await asyncio.to_thread(active_release)
     channel = settings.UPDATE_CHANNEL
     result = dict(checked=False, current_version=version, current_commit=commit,
                   update_channel=channel, latest_version=None, has_update=False, release_url=None)

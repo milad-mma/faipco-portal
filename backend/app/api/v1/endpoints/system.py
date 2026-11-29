@@ -99,7 +99,7 @@ async def get_app_version():
     """
     settings = get_settings()
     from app.services.update_service import active_release
-    version, commit = active_release()
+    version, commit = await asyncio.to_thread(active_release)
     return {"version": version, "commit": commit, "running_commit": settings.APP_COMMIT,
             "update_channel": settings.UPDATE_CHANNEL}
 
