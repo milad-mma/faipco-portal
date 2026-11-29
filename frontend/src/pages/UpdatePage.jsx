@@ -15,7 +15,7 @@ import {
 import SystemUpdateAltOutlinedIcon from "@mui/icons-material/SystemUpdateAltOutlined";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
-import { applyUpdate, checkForUpdate, fetchUpdateStatus } from "../api/system";
+import { applyUpdate, fetchDeploymentVersion, checkForUpdate, fetchUpdateStatus } from "../api/system";
 import { monoFontSx } from "../theme";
 import AnnouncementSettings from "../components/AnnouncementSettings";
 import ProjectChecksCard from "../components/ProjectChecksCard";
@@ -91,6 +91,12 @@ function UpdateAdminPage() {
       const status = await fetchUpdateStatus();
       setUpdateLog(status.log || "");
       if (status.is_finished) {
+        const active = await fetchDeploymentVersion();
+        if (active.commit !== checkResult.target_commit || active.running_commit !== checkResult.target_commit) {
+          setUpdateResult({ success: false, message: "نسخهٔ فعال سرور با کامیت تأییدشده تطبیق ندارد. لاگ نصب را بررسی کنید." });
+          setIsUpdating(false);
+          return;
+        }
         setUpdateResult({ success: true, message: "آپدیت با موفقیت انجام شد." });
         setIsUpdating(false);
         setTimeout(() => window.location.reload(), 2000);
@@ -104,7 +110,7 @@ function UpdateAdminPage() {
       if (status.is_unknown) {
         // فرآیند تمام شده و سرویس جواب می‌دهد، ولی پیام نهایی در لاگ ثبت نشده (نسخه‌ی قدیمی install.sh)
         setUpdateResult({
-          success: true,
+          success: false,
           message: "فرآیند آپدیت تمام شد و سرویس بالا است، ولی پیام نهایی در لاگ ثبت نشد. صفحه بازخوانی می‌شود؛ نسخه را بررسی کنید.",
         });
         setIsUpdating(false);
@@ -133,7 +139,7 @@ function UpdateAdminPage() {
     }
     setIsUpdating(true);
     try {
-      await applyUpdate(confirmText, password);
+      await applyUpdate(confirmText, password, checkResult);
       pollUpdateStatus(MAX_POLL_ATTEMPTS);
     } catch (err) {
       setUpdateResult({ success: false, message: err.response?.data?.detail || "آپدیت با خطا مواجه شد." });
@@ -157,8 +163,7 @@ function UpdateAdminPage() {
         <Alert severity={checkResult.update_channel === "tag" ? "info" : "warning"} sx={{ mb: 3 }}>
           {checkResult.update_channel === "tag" ? (
             <>
-              کانال آپدیت: <strong>ریلیز (تگ)</strong> — فقط آخرین تگ منتشرشده نصب می‌شود؛ commitهای بعد از تگ تا
-              انتشار تگ بعدی نصب نمی‌شوند.
+              کانال آپدیت: <strong>ریلیز (تگ)</strong> — آخرین انتشار پایدار گیت‌هاب برای نصب پیشنهاد می‌شود.
             </>
           ) : (
             <>
@@ -182,7 +187,7 @@ function UpdateAdminPage() {
         ) : !checkResult?.checked ? (
           <Stack spacing={1.5}>
             <Alert severity="warning">
-              امکان بررسی آپدیت نبود — اتصال اینترنت یا GitHub در دسترس نیست. نسخه فعلی:{" "}
+              {checkResult?.error || "امکان بررسی آپدیت نبود."} نسخهٔ فعال:{" "}
               <span style={monoFontSx}>{checkResult?.current_version}</span>
             </Alert>
             <Box>
@@ -194,9 +199,10 @@ function UpdateAdminPage() {
         ) : checkResult.has_update ? (
           <Stack spacing={1.5}>
             <Alert severity="info" icon={<SystemUpdateAltOutlinedIcon />}>
-              نسخه جدید <strong style={monoFontSx}>{checkResult.latest_version}</strong> در دسترس است — نسخه فعلی
+              نسخهٔ قابل نصب <strong style={monoFontSx}>{checkResult.latest_version}</strong> در دسترس است — نسخه فعلی
               شما: <span style={monoFontSx}>{checkResult.current_version}</span>
             </Alert>
+            <Typography variant="caption">کامیت نسخهٔ قابل نصب: <code>{checkResult.target_commit}</code></Typography>
             {checkResult.release_url && (
               <Typography variant="caption">
                 <a href={checkResult.release_url} target="_blank" rel="noopener noreferrer">

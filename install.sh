@@ -51,6 +51,7 @@ set -euo pipefail
 # ---------- Defaults ----------
 REPO_URL="${FAIPCO_REPO_URL:-https://github.com/milad-mma/faipco-portal.git}"
 REPO_BRANCH="${FAIPCO_BRANCH:-main}"
+BRANCH_EXPLICIT="${FAIPCO_BRANCH:-}"
 INSTALL_DIR="${FAIPCO_INSTALL_DIR:-/var/www/html}"
 # Update channel — "tag": deploy the latest Git tag (release) only; commits
 # pushed after the tag are NOT installed until the next tag.  "branch": deploy
@@ -74,6 +75,57 @@ warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
 err()   { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 stage() { echo -e "\n${CYAN}=== $1 ===${NC}"; }
 
+# Shared, read-only selector used by the panel and the installer. Optional
+# fourth argument validates a previously selected release by its own name.
+resolve_target() {
+  local channel="$1" remote="$2" branch="$3" pinned_ref="${4:-}" ref lines sha repo release
+  if [[ "$channel" == tag ]]; then
+    repo="${remote#https://github.com/}"; repo="${repo#git@github.com:}"; repo="${repo%.git}"
+    [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { err "Stable channel requires a GitHub repository"; return 1; }
+    local api="https://api.github.com/repos/${repo}/releases/latest"
+    if [[ -n "$pinned_ref" ]]; then
+      [[ "$pinned_ref" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+      api="https://api.github.com/repos/${repo}/releases/tags/${pinned_ref}"
+    fi
+    release="$(curl -fsSL --connect-timeout 5 --max-time 15 "$api")" || { err "Stable release unavailable"; return 1; }
+    ref="$(python3 -c 'import json,sys
+r=json.load(sys.stdin)
+if r.get("draft") is not False or r.get("prerelease") is not False or not r.get("published_at"):
+    sys.exit(1)
+print(r["tag_name"])' <<<"$release")" || return 1
+    [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ( -z "$pinned_ref" || "$ref" == "$pinned_ref" ) ]] || return 1
+    lines="$(GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --exit-code "$remote" "refs/tags/$ref" "refs/tags/$ref^{}")" || return 1
+    sha="$(awk -v t="refs/tags/$ref" '$2==t {base=$1} $2==t"^{}" {peeled=$1} END {print peeled ? peeled : base}' <<<"$lines")"
+  elif [[ "$channel" == branch ]]; then
+    ref="$branch"
+    git check-ref-format "refs/heads/$ref" || return 1
+    lines="$(GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --exit-code "$remote" "refs/heads/$ref")" || return 1
+    sha="$(awk -v t="refs/heads/$ref" '$2==t {print $1}' <<<"$lines")"
+  else
+    return 1
+  fi
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s %s\n' "$ref" "$sha"
+}
+
+if [[ "${1:-}" == --resolve-update ]]; then
+  [[ $# == 4 ]] || exit 2
+  resolve_target "$2" "$3" "$4"
+  exit
+fi
+
+PIN_CHANNEL=""
+PIN_REF=""
+PIN_SHA=""
+if [[ "${1:-}" == --panel-target ]]; then
+  # The sudoers grant passes exactly one validated tuple. Never parse these
+  # values as installer options, repository URLs, paths or shell fragments.
+  [[ $# == 4 && "$2" =~ ^(tag|branch)$ && "$3" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$4" =~ ^[0-9a-f]{40}$ ]] || exit 2
+  PIN_CHANNEL="$2"; PIN_REF="$3"; PIN_SHA="$4"
+  INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
+  shift 4
+fi
+
 # ---------- Parse arguments ----------
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -82,7 +134,7 @@ while [[ $# -gt 0 ]]; do
     --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
     --install-dir) INSTALL_DIR="$2"; shift 2 ;;
     --repo) REPO_URL="$2"; shift 2 ;;
-    --branch) REPO_BRANCH="$2"; shift 2 ;;
+    --branch) REPO_BRANCH="$2"; BRANCH_EXPLICIT="$2"; shift 2 ;;
     --reverse-proxy-ip) REVERSE_PROXY_IP="$2"; shift 2 ;;
     *) err "Unknown argument: $1"; exit 1 ;;
   esac
@@ -238,49 +290,24 @@ setup_database() {
 }
 
 fetch_source() {
-  if [[ -f "./backend/app/main.py" ]]; then
-    log "Running from inside the repository; using local source at $(pwd)."
-    INSTALL_DIR="$(pwd)"
-    return
-  fi
-
-  resolve_update_channel
-  log "Fetching source from ${REPO_URL} (branch: ${REPO_BRANCH}, channel: ${UPDATE_CHANNEL}) into ${INSTALL_DIR}..."
   mkdir -p "$INSTALL_DIR"
-
-  # از Git 2.35.2 به بعد، اگر مالک پوشه با کاربری که git را اجرا می‌کند
-  # (اینجا معمولاً root، چون این اسکریپت با sudo اجرا می‌شود) فرق داشته
-  # باشد، git با خطای "detected dubious ownership" کار را متوقف می‌کند —
-  # یک قابلیت امنیتی برای جلوگیری از سوءاستفاده در مسیرهای مشترک. چون این
-  # مسیر (${INSTALL_DIR}) کاملاً تحت مدیریت خودِ همین اسکریپت نصب است، اینجا
-  # این هشدار بی‌مورد است — صریحاً به‌عنوان مسیر امن معرفی می‌شود تا هرگز
-  # نیازی به دخالت دستی کاربر (git config --add safe.directory ...) نباشد.
   git config --global --add safe.directory "$INSTALL_DIR"
-
-  if [[ -d "$INSTALL_DIR/.git" ]]; then
-    log "Source already exists at ${INSTALL_DIR}. Updating..."
-    # --tags حیاتی است: بدون آن، تگ‌های Release (مثل v1.0.0-beta.1) اصلاً
-    # واکشی نمی‌شوند و git describe --tags (که برای نمایش نسخه در پنل
-    # استفاده می‌شود) چیزی پیدا نمی‌کند.
-    git -C "$INSTALL_DIR" fetch --tags --force origin "$REPO_BRANCH"
-    checkout_channel_target
-  else
-    if [[ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
-      warn "Directory ${INSTALL_DIR} already has content (e.g. Nginx's default page) — clearing it..."
-      find "$INSTALL_DIR" -mindepth 1 -delete
+  if [[ ! -d "$INSTALL_DIR/.git" ]]; then
+    if [[ -n "$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name index.nginx-debian.html -print -quit)" ]]; then
+      err "Install directory contains files but has no Git checkout; use an empty directory for a fresh install."
+      return 1
     fi
-    git clone --branch "$REPO_BRANCH" --depth 1 "$REPO_URL" "$INSTALL_DIR"
-    # همان دلیل بالا — Clone کم‌عمق به‌تنهایی معمولاً تگ‌ها را نمی‌آورد.
-    git -C "$INSTALL_DIR" fetch --tags --depth 1 origin >/dev/null 2>&1 || true
-    checkout_channel_target
+    git init -q "$INSTALL_DIR"
+    git -C "$INSTALL_DIR" remote add origin "$REPO_URL"
   fi
+  checkout_channel_target
   log "Source code ready at: ${INSTALL_DIR} ($(git -C "$INSTALL_DIR" describe --tags --always 2>/dev/null))"
 }
 
 resolve_update_channel() {
   # explicit env var > existing backend/.env > default "tag"
   if [[ -z "$UPDATE_CHANNEL" && -f "$INSTALL_DIR/backend/.env" ]]; then
-    UPDATE_CHANNEL="$(grep -E '^UPDATE_CHANNEL=' "$INSTALL_DIR/backend/.env" | head -1 | cut -d= -f2- | tr -d '"'"'"'' | tr -d '[:space:]')"
+    UPDATE_CHANNEL="$(sed -n 's/^UPDATE_CHANNEL=//p' "$INSTALL_DIR/backend/.env" | head -1 | tr -d '"'"'"'' | tr -d '[:space:]')"
   fi
   case "$UPDATE_CHANNEL" in
     tag|branch) ;;
@@ -290,35 +317,33 @@ resolve_update_channel() {
 }
 
 checkout_channel_target() {
-  # "tag": the highest version tag reachable on the remote (v1.2.0 > v1.10.0 sorted
-  # by version, not alphabetically).  "branch": tip of REPO_BRANCH.
-  local target
-  if [[ "$UPDATE_CHANNEL" == "tag" ]]; then
-    target="$(git -C "$INSTALL_DIR" tag --sort=-v:refname | head -1)"
-    if [[ -z "$target" ]]; then
-      warn "No Git tag found on the remote — deploying branch tip (origin/${REPO_BRANCH}) instead."
-      target="origin/${REPO_BRANCH}"
-    else
-      log "Deploying latest release tag: ${target}"
-    fi
+  local remote_ref head fetched
+  if [[ "$UPDATE_CHANNEL" == tag ]]; then
+    remote_ref="refs/tags/$TARGET_REF"
   else
-    target="origin/${REPO_BRANCH}"
-    log "Deploying branch tip: ${target}"
+    remote_ref="refs/heads/$TARGET_REF"
   fi
+  local depth_args=()
+  if [[ "$(git -C "$INSTALL_DIR" rev-parse --is-shallow-repository)" == true ]]; then
+    depth_args=(--unshallow)
+  fi
+  local refspec="$remote_ref"
+  if [[ "$UPDATE_CHANNEL" == tag ]]; then refspec="$remote_ref:$remote_ref"; fi
+  git -C "$INSTALL_DIR" fetch "${depth_args[@]}" origin "$refspec"
+  fetched="$(git -C "$INSTALL_DIR" rev-parse 'FETCH_HEAD^{commit}')"
+  if [[ "$UPDATE_CHANNEL" == tag ]]; then
+    [[ "$fetched" == "$TARGET_SHA" ]] || { err "Published tag moved"; return 1; }
+  else
+    git -C "$INSTALL_DIR" merge-base --is-ancestor "$TARGET_SHA" "$fetched" || { err "Pinned commit left branch"; return 1; }
+  fi
+  head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null || true)"
+  if [[ -n "$head" ]] && ! git -C "$INSTALL_DIR" merge-base --is-ancestor "$head" "$TARGET_SHA"; then
+    err "Target is older than or diverges from installed HEAD; stopping."
+    return 1
+  fi
+  log "Deploying approved ${UPDATE_CHANNEL}: ${TARGET_REF} (${TARGET_SHA})"
+  git -C "$INSTALL_DIR" checkout --detach --force "$TARGET_SHA"
 
-  # Downgrade guard: never move an existing checkout BACKWARDS.  A server that
-  # was updated on the "branch" channel is ahead of the latest tag; resetting it
-  # to that tag would deploy older code against a newer database (Alembic would
-  # then fail with an unknown revision).  Keep the current code and say so.
-  local current_head
-  current_head="$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
-  if [[ -n "$current_head" && "$(git -C "$INSTALL_DIR" rev-parse "${target}^{commit}" 2>/dev/null)" != "$current_head" ]] \
-     && git -C "$INSTALL_DIR" merge-base --is-ancestor "$target" "$current_head" 2>/dev/null; then
-    warn "Target ${target} is OLDER than the code currently installed ($(git -C "$INSTALL_DIR" describe --tags --always))."
-    warn "Refusing to downgrade — keeping the current code. Publish a newer tag (or set UPDATE_CHANNEL=branch) and update again."
-    return
-  fi
-  git -C "$INSTALL_DIR" reset --hard "$target"
 }
 
 setup_backend() {
@@ -340,7 +365,8 @@ generate_env() {
   # اجرا واقعاً از GitHub Checkout کرده. اگر هیچ تگی نبود (چک‌اوت خیلی
   # قدیمی یا یک Commit ساده)، به هش کوتاه Commit برمی‌گردد.
   local app_version
-  app_version="$(cd "$INSTALL_DIR" && git describe --tags --always 2>/dev/null || echo "unknown")"
+  app_version="$TARGET_REF"
+  if [[ "$UPDATE_CHANNEL" == branch ]]; then app_version="${TARGET_SHA:0:12}"; fi
 
   if [[ -f "$INSTALL_DIR/backend/.env" ]]; then
     log "Existing .env found — keeping current settings (secrets, DB password, VAPID keys unchanged)."
@@ -351,6 +377,8 @@ generate_env() {
     else
       echo "APP_VERSION=${app_version}" >> "$INSTALL_DIR/backend/.env"
     fi
+    sed -i '/^APP_COMMIT=/d; /^UPDATE_BRANCH=/d' "$INSTALL_DIR/backend/.env"
+    printf 'APP_COMMIT=%s\nUPDATE_BRANCH=%s\n' "$TARGET_SHA" "$REPO_BRANCH" >> "$INSTALL_DIR/backend/.env"
     # کانال آپدیت هم چسبنده است — مقدار مؤثر همین اجرا ذخیره می‌شود تا
     # آپدیت‌های بعدی از پنل همان را ادامه دهند.
     if grep -q "^UPDATE_CHANNEL=" "$INSTALL_DIR/backend/.env"; then
@@ -413,6 +441,8 @@ generate_env() {
   cat > "$INSTALL_DIR/backend/.env" <<EOF
 APP_NAME=FAIPCO Portal
 APP_VERSION=${app_version}
+APP_COMMIT=${TARGET_SHA}
+UPDATE_BRANCH=${REPO_BRANCH}
 UPDATE_CHANNEL=${UPDATE_CHANNEL}
 REVERSE_PROXY_IP=${REVERSE_PROXY_IP}
 APP_ENV=production
@@ -501,6 +531,11 @@ publish_frontend_release() {
     err "Frontend staging directory is missing; refusing to publish."
     return 1
   fi
+  curl -fsS --max-time 8 "http://127.0.0.1:${BACKEND_PORT}/api/v1/system/version" |
+    python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("running_commit") != sys.argv[1])' "$TARGET_SHA" ||
+    { err "Running backend commit does not match approved target"; return 1; }
+  python3 -c 'import json,sys; json.dump(dict(version=sys.argv[1],commit=sys.argv[2]),sys.stdout)'     "$(sed -n 's/^APP_VERSION=//p' "$INSTALL_DIR/backend/.env")" "$TARGET_SHA" > "$FRONTEND_STAGED_DIST/deployment.json"
+  chmod 644 "$FRONTEND_STAGED_DIST/deployment.json"
   log "Validating frontend and activating complete release..."
   "$INSTALL_DIR/backend/.venv/bin/python" \
     "$INSTALL_DIR/scripts/activate_frontend_release.py" "$INSTALL_DIR" "$FRONTEND_STAGED_DIST"
@@ -574,7 +609,7 @@ EOF
   # متوقف می‌شود.
   cat > /etc/sudoers.d/faipco-backend-restart <<EOF
 www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-restore --collect /bin/sh /tmp/faipco-restore-run.sh
-www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-update --collect --setenv=HOME=/root /bin/bash ${INSTALL_DIR}/install.sh
+www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-update --collect --setenv=HOME=/root /bin/bash ${INSTALL_DIR}/install.sh --panel-target *
 www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-check --collect --setenv=HOME=/root /bin/bash ${INSTALL_DIR}/scripts/check.sh --log
 www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-clamav --collect /bin/bash ${INSTALL_DIR}/scripts/clamav.sh install
 www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-clamav --collect /bin/bash ${INSTALL_DIR}/scripts/clamav.sh update-db
@@ -947,6 +982,33 @@ main() {
 
   log "Starting FAIPCO Portal installer... (full log saved to ${LOG_FILE})"
 
+  if [[ -z "$PIN_CHANNEL" && -d .git && -f backend/app/main.py && "$INSTALL_DIR" == "/var/www/html" ]]; then
+    INSTALL_DIR="$(pwd)"
+  fi
+  if [[ -d "$INSTALL_DIR/.git" ]]; then
+    REPO_URL="$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" remote get-url origin)"
+  fi
+  resolve_update_channel
+  if [[ -f "$INSTALL_DIR/backend/.env" && -z "$BRANCH_EXPLICIT" ]]; then
+    local stored_branch
+    stored_branch="$(sed -n 's/^UPDATE_BRANCH=//p' "$INSTALL_DIR/backend/.env" | head -1)"
+    REPO_BRANCH="${stored_branch:-$REPO_BRANCH}"
+  fi
+  [[ -z "$PIN_CHANNEL" || "$PIN_CHANNEL" == "$UPDATE_CHANNEL" ]] || { err "Update channel changed"; return 1; }
+  if ! command -v git >/dev/null || ! command -v curl >/dev/null || ! command -v python3 >/dev/null; then
+    apt-get update && apt-get install -y git curl python3
+  fi
+  local selected
+  selected="$(resolve_target "$UPDATE_CHANNEL" "$REPO_URL" "$REPO_BRANCH" "$PIN_REF")" || { err "Unable to verify published target"; return 1; }
+  read -r TARGET_REF TARGET_SHA <<<"$selected"
+  if [[ -n "$PIN_SHA" ]]; then
+    [[ "$PIN_REF" == "$TARGET_REF" && ( "$UPDATE_CHANNEL" == branch || "$PIN_SHA" == "$TARGET_SHA" ) ]] || { err "Approved target changed"; return 1; }
+    TARGET_SHA="$PIN_SHA"
+  fi
+
+  stage "Verifying and fetching the selected source"
+  fetch_source
+
   stage "Step 1 - Installing prerequisites"
   ensure_swap
   install_prerequisites
@@ -954,8 +1016,6 @@ main() {
   install_nodejs
   install_postgresql
 
-  stage "Step 2 - Fetching source code"
-  fetch_source
 
   if [[ -f "$INSTALL_DIR/backend/.env" ]]; then
     IS_UPDATE="true"
@@ -989,6 +1049,10 @@ main() {
 
   # Commit + notify only after ALL installer stages have succeeded.
   publish_frontend_release
+
+  curl -fsS --max-time 8 "http://127.0.0.1:${BACKEND_PORT}/api/v1/system/version" |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(d.get("running_commit") != sys.argv[1] or d.get("commit") != sys.argv[1])' "$TARGET_SHA" ||
+    { err "Active deployment does not match approved commit"; return 1; }
 
   print_summary
   # پیام نهایی مستقیم در لاگ (نه از طریق tee) تا پنل آپدیت حتماً پایان موفق را ببیند؛ و یک ثانیه فرصت به tee برای نوشتن

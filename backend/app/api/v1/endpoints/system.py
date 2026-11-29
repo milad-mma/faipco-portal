@@ -98,7 +98,10 @@ async def get_app_version():
     خروجی: version و update_channel.
     """
     settings = get_settings()
-    return {"version": settings.APP_VERSION, "update_channel": settings.UPDATE_CHANNEL}
+    from app.services.update_service import active_release
+    version, commit = active_release()
+    return {"version": version, "commit": commit, "running_commit": settings.APP_COMMIT,
+            "update_channel": settings.UPDATE_CHANNEL}
 
 
 @router.websocket("/release-ws")
@@ -227,6 +230,7 @@ async def check_update(
 
 @router.post("/apply-update")
 async def apply_update(
+    target_ref: str = Form(...), target_commit: str = Form(...), signature: str = Form(...),
     confirm: str = Form(..., description=f'برای تأیید باید دقیقاً "{UPDATE_CONFIRMATION_PHRASE}" ارسال شود'),
     password: str = Form(..., description="رمز عبور فعلی همین حساب — برای تأیید اضافی، مستقل از Session"),
     db: AsyncSession = Depends(get_db),
@@ -254,7 +258,7 @@ async def apply_update(
 
     # راه‌اندازی install.sh در پس‌زمینه
     try:
-        schedule_update(confirm_phrase=confirm)
+        schedule_update(confirm, target_ref, target_commit, signature)
     except UpdateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception:

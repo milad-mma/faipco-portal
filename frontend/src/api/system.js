@@ -81,9 +81,13 @@ export async function deleteLoginBackground() {
 }
 
 // GET /system/version؛ خروجی: رشته‌ی نسخه‌ی فعلی برنامه
-export async function fetchAppVersion() {
+export async function fetchDeploymentVersion() {
   const { data } = await apiClient.get("/system/version", { timeout: 5000 });
-  return data.version;
+  return data;
+}
+
+export async function fetchAppVersion() {
+  return (await fetchDeploymentVersion()).version;
 }
 
 // GET /system/usage-stats؛ خروجی: تعداد درخواست‌ها به تفکیک تاریخ و ساعت
@@ -105,8 +109,9 @@ export async function checkForUpdate() {
 }
 
 // POST /system/apply-update با عبارت تأیید و رمز عبور؛ شروع نصب به‌روزرسانی؛ خروجی: پاسخ سرور
-export async function applyUpdate(confirmPhrase, password) {
+export async function applyUpdate(confirmPhrase, password, target) {
   const formData = new FormData();
+  for (const field of ["target_ref", "target_commit", "signature"]) formData.append(field, target[field]);
   formData.append("confirm", confirmPhrase);
   formData.append("password", password);
   const { data } = await apiClient.post("/system/apply-update", formData, {

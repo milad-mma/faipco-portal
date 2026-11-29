@@ -22,11 +22,14 @@
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
+import json
 import re
 import subprocess
 from pathlib import Path
 
-import httpx
 
 from app.core.config import get_settings
 
@@ -42,74 +45,67 @@ _UPDATE_OFFSET_MARKER = Path("/tmp/faipco-update-log-offset")  # اندازه ل
 UPDATE_CONFIRMATION_PHRASE = "UPDATE"  # عبارتی که کاربر باید برای تأیید آپدیت بفرستد
 
 
-def _clean_tag(raw: str) -> str:
-    """از خروجی git describe (که ممکن است مثل v1.0.0-beta.1-1-g27d3737 باشد)
-    فقط قسمت تگ اصلی را جدا می‌کند — چون -N-gHASH یعنی «N کامیت بعد از این
-    تگ»، نه یک نسخه متفاوت."""
-    return re.sub(r"-\d+-g[0-9a-f]+$", "", raw.strip())
+PROJECT = Path(__file__).resolve().parents[3]
+
+
+def active_release():
+    settings = get_settings()
+    try:
+        data = json.loads((PROJECT / "frontend/dist/deployment.json").read_text())
+        return data["version"], data["commit"]
+    except (OSError, KeyError, ValueError, TypeError):
+        return (settings.APP_VERSION if not settings.APP_COMMIT else "unknown"), ""
+
+
+def _signature(channel, ref, sha):
+    data = json.dumps([channel, ref, sha]).encode()
+    return hmac.new(get_settings().SECRET_KEY.encode(), b"release-target-v1:" + data, hashlib.sha256).hexdigest()
+
+
+def _resolve():
+    settings = get_settings()
+    remote = f"https://github.com/{settings.GITHUB_REPO}.git"
+    if (PROJECT / ".git").exists():
+        remote = subprocess.check_output(["git", "-c", f"safe.directory={PROJECT}", "-C", str(PROJECT),
+                                          "remote", "get-url", "origin"], text=True, timeout=5).strip()
+    output = subprocess.check_output(["/bin/bash", str(PROJECT / "install.sh"), "--resolve-update",
+                                      settings.UPDATE_CHANNEL, remote, settings.UPDATE_BRANCH],
+                                     text=True, timeout=40, stderr=subprocess.DEVNULL)
+    ref, sha = output.strip().split()
+    return ref, sha
 
 
 async def check_for_update() -> dict:
-    """
-    آخرین تگ مخزن GitHub را با APP_VERSION فعلی مقایسه می‌کند (فقط خواندنی).
-    خروجی: dict با checked، current_version، update_channel، latest_version، has_update، release_url.
-    """
     settings = get_settings()
-    current = _clean_tag(settings.APP_VERSION)
-
-    # دریافت فهرست تگ‌های مخزن از GitHub API
+    version, commit = active_release()
+    channel = settings.UPDATE_CHANNEL
+    result = dict(checked=False, current_version=version, current_commit=commit,
+                  update_channel=channel, latest_version=None, has_update=False, release_url=None)
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{settings.GITHUB_REPO}/tags",
-                headers={"Accept": "application/vnd.github+json"},
-            )
-            response.raise_for_status()
-            tags = response.json()
-    except Exception:
-        # بدون خطا برمی‌گردد (checked=False) — اگر اینترنت یا GitHub در دسترس
-        # نباشد، کاربر فقط یک پیام مناسب می‌بیند، نه یک خطای بحرانی.
-        return {
-            "checked": False,
-            "current_version": settings.APP_VERSION,
-            "update_channel": settings.UPDATE_CHANNEL,
-            "latest_version": None,
-            "has_update": False,
-            "release_url": None,
-        }
-
-    # مخزن هیچ تگی ندارد
-    if not tags:
-        return {
-            "checked": True,
-            "current_version": settings.APP_VERSION,
-            "update_channel": settings.UPDATE_CHANNEL,
-            "latest_version": None,
-            "has_update": False,
-            "release_url": None,
-        }
-
-    latest = tags[0]["name"]  # GitHub تگ‌ها را جدیدترین اول برمی‌گرداند
-    # نسخه‌های dev/unknown (اجرای خارج از git) هرگز «آپدیت دارد» نشان داده نمی‌شوند
-    has_update = current != "dev" and current != "unknown" and _clean_tag(current) != latest
-
-    return {
-        "checked": True,
-        "current_version": settings.APP_VERSION,
-        "update_channel": settings.UPDATE_CHANNEL,
-        "latest_version": latest,
-        "has_update": has_update,
-        "release_url": f"https://github.com/{settings.GITHUB_REPO}/releases/tag/{latest}",
-    }
+        ref, sha = await asyncio.to_thread(_resolve)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {**result, "error": "دریافت یا تأیید نسخهٔ منتشرشده از مخزن ممکن نشد."}
+    changed = sha != commit if commit else version not in ("dev", "unknown", ref) or channel == "branch"
+    return {**result, "checked": True, "latest_version": ref if channel == "tag" else f"{ref} · {sha[:12]}",
+            "has_update": changed or (channel == "tag" and version != ref),
+            "release_url": f"https://github.com/{settings.GITHUB_REPO}/releases/tag/{ref}" if channel == "tag" else None,
+            "target_ref": ref, "target_commit": sha, "signature": _signature(channel, ref, sha)}
 
 
-def schedule_update(confirm_phrase: str) -> None:
+def schedule_update(confirm_phrase: str, target_ref: str, target_commit: str, signature: str) -> None:
     """
     ورودی: عبارت تأیید. اجرای install.sh را در پس‌زمینه (systemd-run، root) راه‌اندازی می‌کند و منتظر اتمام نمی‌ماند.
     خطا: UpdateError برای عبارت اشتباه، نبود install.sh یا شکست راه‌اندازی.
     """
     if confirm_phrase != UPDATE_CONFIRMATION_PHRASE:
         raise UpdateError(f'برای تأیید، باید دقیقاً عبارت «{UPDATE_CONFIRMATION_PHRASE}» ارسال شود.')
+
+    channel = get_settings().UPDATE_CHANNEL
+    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,254}", target_ref)
+            or not re.fullmatch("[0-9a-f]{40}", target_commit)
+            or not re.fullmatch("[0-9a-f]{64}", signature)
+            or not hmac.compare_digest(signature, _signature(channel, target_ref, target_commit))):
+        raise UpdateError("مقصد تأیید نشد. نسخه را دوباره بررسی کنید.")
 
     install_dir = Path(__file__).resolve().parent.parent.parent.parent  # ریشه پروژه
     install_script = install_dir / "install.sh"
@@ -137,6 +133,7 @@ def schedule_update(confirm_phrase: str) -> None:
             "--setenv=HOME=/root",
             "/bin/bash",
             str(install_script),
+            "--panel-target", channel, target_ref, target_commit,
         ],
         capture_output=True,
         timeout=15,

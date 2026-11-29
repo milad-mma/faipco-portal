@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     APP_NAME: str = "FAIPCO Portal"  # نام برنامه در عنوان API و خروجی‌ها
     # نسخه برنامه از تگ Git؛ install.sh هنگام نصب/آپدیت در .env می‌نویسد، در محیط توسعه "dev"
     APP_VERSION: str = "dev"
+    APP_COMMIT: str = ""
+    UPDATE_BRANCH: str = "main"
     # کانال آپدیت (install.sh می‌نویسد): "tag" = فقط آخرین تگ/ریلیز، "branch" = آخرین commit شاخه
     UPDATE_CHANNEL: str = "tag"
     # مخزن GitHub برای بررسی وجود نسخه جدید در پنل «بررسی آپدیت»؛ در نبود اینترنت
