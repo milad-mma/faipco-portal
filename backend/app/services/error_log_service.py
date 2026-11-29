@@ -301,6 +301,10 @@ def record_client_error(payload: dict, user: tuple[int, str] | None, ip: str | N
     page = (payload.get("page") or "")[:300]
     message = (payload.get("message") or "")[:2000]
     source = (payload.get("source") or page.split("?")[0] or "مرورگر")[:120]
+    if category == "network" and payload.get("api") in (
+        "GET /push/vapid-public-key", "POST /push/subscribe", "POST /push/unsubscribe",
+    ):
+        source = payload["api"]
     enqueue(
         "client",
         category,

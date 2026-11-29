@@ -62,3 +62,13 @@ def test_unhandled_server_error_is_portal_bug_and_unknown_falls_back():
 def test_hint_is_kept_in_action_text():
     d = _d(kind="error", category="server", source="app.x", message="weird", hint="راهنمای نمونه")
     assert d["action"].startswith("راهنمای نمونه") and "پشتیبانی" in d["action"]
+
+
+def test_push_registration_failure_and_status_deadlock_have_distinct_diagnoses():
+    for route in ("GET /push/vapid-public-key", "POST /push/subscribe"):
+        result = _d(kind="client", category="network", source=route,
+                    message="ERR_NETWORK", stats={"distinct_ips_window": 4})
+        assert result["key"] == "push_network" and needs_action(result)
+    result = _d(kind="error", source="faipco.http", last_request="POST /api/v1/mobile/device/status",
+                message="DeadlockDetectedError: deadlock detected")
+    assert result["key"] == "portal_bug" and "بن‌بست" in result["title"]

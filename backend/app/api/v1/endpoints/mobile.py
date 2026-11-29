@@ -18,6 +18,7 @@ Endpointهای اپ اندروید (docs/android-app.md).
      system.mobile_app (کل سیستم) → /settings، /app/releases
 """
 import hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -91,10 +92,14 @@ async def register_device(payload: DeviceRegisterIn, request: Request, db: Async
 async def device_status(
     payload: DeviceStatusIn,
     request: Request,
-    device: MobileDevice = Depends(current_device),
+    x_device_token: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """وضعیت دسترسی‌ها و Geofenceها؛ خروجی: {healthy, issues, latest_version_code, ...}."""
+    try:
+        device = await svc.get_device_by_token(db, x_device_token, lock_status=True)
+    except svc.DeviceAuthError as exc:
+        raise HTTPException(401, detail=str(exc)) from exc
     return await svc.update_device_status(db, device, payload, get_client_ip(request))
 
 
@@ -119,7 +124,7 @@ async def widget_summary(device: MobileDevice = Depends(current_device), db: Asy
 
 
 @router.get("/device/notifications")
-async def native_inbox(wait: bool = False, x_device_token: str | None = Header(default=None), device: MobileDevice = Depends(current_device), db: AsyncSession = Depends(get_db)):
+async def native_inbox(request: Request, wait: bool = False, x_device_token: str | None = Header(default=None), device: MobileDevice = Depends(current_device), db: AsyncSession = Depends(get_db)):
     from app.services.android_delivery import take
     session_id = await svc.active_device_session(db, device)
     if not session_id:
@@ -133,10 +138,13 @@ async def native_inbox(wait: bool = False, x_device_token: str | None = Header(d
     try:
         items = await take(db, device, session_id)
         if wait and not items:
+            started = time.perf_counter()
             try:
                 await asyncio.wait_for(signal.wait(), 45)
             except asyncio.TimeoutError:
                 return {"items": []}
+            finally:
+                request.state.inbox_wait_seconds = min(45.0, time.perf_counter() - started)
             await require_feature(db)
             device = await current_device(x_device_token, db)
             items = await take(db, device, await svc.active_device_session(db, device))

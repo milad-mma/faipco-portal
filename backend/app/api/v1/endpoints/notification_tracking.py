@@ -218,11 +218,17 @@ def safe_reason(value):
 
 async def add_transport(db, result, key):
     from app.models.push_dispatch import AndroidNotification as Inbox
-    rows = await db.execute(select(Inbox.subscription_id, Inbox.state).where(Inbox.event_key == key,
+    rows = await db.execute(select(Inbox.subscription_id, Inbox.state, Inbox.expires_at).where(Inbox.event_key == key,
         Inbox.subscription_id.in_([item["subscription_id"] for item in result["items"]])))
-    states = dict(rows.all())
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    states = {sid: (state, expiry) for sid, state, expiry in rows}
     for item in result["items"]:
-        state = states.get(item["subscription_id"])
+        state, expiry = states.get(item["subscription_id"], (None, None))
+        if state in ("pending", "offered") and item["status"] == "accepted":
+            item["display_status"] = "inbox_expired" if expiry <= now else "inbox_waiting"
+        elif state == "cancelled":
+            item["display_status"] = "cancelled"
         item["transport"] = ("اندروید" if state == "native" else "وب پشتیبان" if state in ("web", "web_showing", "web_seen")
                              else "در انتظار تأیید مسیر" if state else "وب")
 

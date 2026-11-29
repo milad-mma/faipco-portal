@@ -68,6 +68,14 @@ def diagnose(item: dict, stats: dict | None = None) -> dict:
     route = " ".join(str(item.get(k) or "") for k in ("source", "last_request"))
     user = item.get("last_user_label")
 
+    if kind == "client" and category == "network" and item.get("source") in (
+        "GET /push/vapid-public-key", "POST /push/subscribe", "POST /push/unsubscribe",
+    ):
+        return _out("push_network", "warn", "ارتباط مرورگر با بخش تنظیم اعلان",
+                    "درخواست تنظیم اعلان وب پاسخ قابل استفاده نگرفت. وضعیت ثبت اشتراک این مرورگر و لاگ ریورس‌پروکسی را در همان زمان بررسی کنید.", user)
+    if kind == "error" and "/mobile/device/status" in route and "deadlock detected" in message.lower():
+        return _out("portal_bug", "critical", "بن‌بست هنگام ثبت وضعیت گوشی",
+                    "زمان رخداد و کد پیگیری را با لاگ PostgreSQL تطبیق دهید. ثبت اشتراک اعلان و به‌روزرسانی دستگاه باید با ترتیب ثابت انجام شوند.")
     # ۱. قطعی شبکه‌ی مرورگر: یک نفر یا چند نفر؟
     if kind == "client" and category == "network":
         ips = int(stats.get("distinct_ips_window") or 0)
@@ -75,17 +83,15 @@ def diagnose(item: dict, stats: dict | None = None) -> dict:
             return _out(
                 "server_network",
                 "critical",
-                "سرور یا شبکه (چند کاربر)",
-                f"{ips} کاربر مختلف در ۵ دقیقه‌ی قبل و بعد از «آخرین بار» (در هر صفحه‌ای) به سرور نرسیدند. اگر در همان "
-                "ساعت آپدیت/ری‌استارت انجام نشده، وضعیت سرور پرتال، Reverse Proxy و اینترنت شرکت را بررسی کنید. اگر "
-                "همه از اینترنت موبایل بوده‌اند و «درخواست کند» هم‌زمانی ثبت نشده، احتمالاً اختلال اپراتور بوده است.",
+                "خطای ارتباط از چند IP",
+                f"در بازهٔ پنج دقیقه قبل و بعد از آخرین رخداد، از {ips} IP مختلف خطای ارتباط گزارش شده است. "
+                "برای تعیین علت، وضعیت درخواست‌ها و زمان پاسخ را در لاگ ریورس‌پروکسی همان بازه بررسی کنید.",
             )
         return _out(
             "user_network",
             "ok",
-            "اینترنت همان کاربر",
-            "کاری لازم نیست: قطعی لحظه‌ای اینترنت یک نفر (آنتن ضعیف، عوض شدن شبکه، VPN). بعد از ۲۴ ساعت خودکار "
-            "«حل شد» می‌شود؛ اگر چند نفر هم‌زمان همین را بگیرند، این‌جا قرمز می‌شود.",
+            "خطای ارتباط مرورگر",
+            "مرورگر پاسخ قابل استفاده دریافت نکرد. برای تعیین علت، زمان رخداد و مسیر درخواست را بررسی کنید.",
             user,
         )
 

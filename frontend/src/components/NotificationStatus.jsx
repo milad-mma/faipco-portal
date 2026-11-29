@@ -9,9 +9,13 @@ export const states = {
 };
 
 export default function Status({ value }) {
-  const accepted = ["sent", "accepted"].includes(value);
+  const labels = {
+    ...states, sent: "ارسال در صف پردازش شد", accepted: "مسیر ارسال پیام را پذیرفت",
+    inbox_waiting: "در صندوق اندروید؛ در انتظار رسید", inbox_expired: "مهلت صندوق تمام شد؛ رسید ثبت نشده",
+    device_received: "رسید دستگاه ثبت شد",
+  };
   return <Chip size="small" variant="outlined"
     sx={{ height: "auto", maxWidth: "100%", "& .MuiChip-label": { whiteSpace: "normal", py: 0.4 } }}
-    label={accepted ? "پذیرفته‌شده توسط سرویس پوش" : states[value] || value}
-    color={({ accepted: "info", sent: "info", failed: "error", partial: "warning" })[value] || "default"} />;
+    label={labels[value] || value}
+    color={({ device_received: "success", inbox_expired: "warning", accepted: "info", sent: "info", failed: "error", partial: "warning" })[value] || "default"} />;
 }

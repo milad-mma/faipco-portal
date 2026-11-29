@@ -20,7 +20,8 @@ async def register_transport(db, device, session_id):
     values = dict(user_id=device.user_id, session_id=session_id, native_device_id=device.id,
                   endpoint=f"android:{device.id}:{session_id}", p256dh="", auth="", client_ready=True)
     await db.execute(insert(PushSubscription).values(**values).on_conflict_do_update(
-        index_elements=[PushSubscription.endpoint], set_={"client_ready": True}))
+        index_elements=[PushSubscription.endpoint], set_={"client_ready": True},
+        where=PushSubscription.client_ready.is_not(True)))
 
 
 async def offer(sub, payload, ttl):

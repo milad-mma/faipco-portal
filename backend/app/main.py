@@ -161,6 +161,8 @@ async def request_context_middleware(request: Request, call_next):
         return response
     finally:
         elapsed = time.perf_counter() - started
+        if status_code == 200:
+            elapsed -= getattr(request.state, "inbox_wait_seconds", 0.0)
         if (
             elapsed >= error_log_service.SLOW_REQUEST_SECONDS
             and path.startswith(settings.API_V1_PREFIX)

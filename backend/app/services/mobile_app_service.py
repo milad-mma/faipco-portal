@@ -333,10 +333,14 @@ async def register_device(db: AsyncSession, payload: DeviceRegisterIn, ip: str |
     return device, token
 
 
-async def get_device_by_token(db: AsyncSession, token: str | None) -> MobileDevice:
+async def get_device_by_token(db: AsyncSession, token: str | None, *, lock_status: bool = False) -> MobileDevice:
     if not token:
         raise DeviceAuthError("توکن دستگاه ارسال نشده است.")
-    device = (await db.execute(select(MobileDevice).where(MobileDevice.token_hash == _hash(token)))).scalar_one_or_none()
+    query = select(MobileDevice).where(MobileDevice.token_hash == _hash(token))
+    if lock_status:
+        # Serialize status writers before touching the native subscription.
+        query = query.with_for_update()
+    device = (await db.execute(query)).scalar_one_or_none()
     if device is None or device.revoked_at is not None:
         raise DeviceAuthError("این گوشی از حساب جدا شده است؛ از داخل پرتال دوباره «فعال‌سازی» را بزنید.")
     user = await db.get(User, device.user_id)
