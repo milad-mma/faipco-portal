@@ -79,6 +79,7 @@ stage() { echo -e "\n${CYAN}=== $1 ===${NC}"; }
 # fourth argument validates a previously selected release by its own name.
 resolve_target() {
   local channel="$1" remote="$2" branch="$3" pinned_ref="${4:-}" ref lines sha repo release
+  local installed_sha="${5:-}" installed_tag=""
   if [[ "$channel" == tag ]]; then
     repo="${remote#https://github.com/}"; repo="${repo#git@github.com:}"; repo="${repo%.git}"
     [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { err "Stable channel requires a GitHub repository"; return 1; }
@@ -99,18 +100,35 @@ print(r["tag_name"])' <<<"$release")" || return 1
   elif [[ "$channel" == branch ]]; then
     ref="$branch"
     git check-ref-format "refs/heads/$ref" || return 1
-    lines="$(GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --exit-code "$remote" "refs/heads/$ref")" || return 1
+    local patterns=("refs/heads/$ref")
+    if [[ -n "$installed_sha" ]]; then
+      [[ "$installed_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+      patterns+=('refs/tags/*')
+    fi
+    lines="$(GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --exit-code "$remote" "${patterns[@]}")" || return 1
+    if [[ -n "$installed_sha" ]]; then
+      # Lightweight tags point to the commit directly; annotated tags expose a peeled ref.
+      # Sort numeric versions without the optional v prefix, retaining the actual tag name.
+      installed_tag="$(awk -v sha="$installed_sha" '$1 == sha && $2 ~ /^refs\/tags\// {
+        tag = substr($2, 11); sub(/\^\{\}$/, "", tag)
+        if (tag ~ /^v?[0-9]+(\.[0-9]+)+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/) {
+          key = tag; sub(/^v/, "", key); sub(/\+.*/, "", key)
+          core = key; sub(/-.*/, "", core)
+          print core, (key == core), key, tag
+        }
+      }' <<<"$lines" | LC_ALL=C sort -k1,1V -k2,2n -k3,3V -k4,4 | tail -1 | awk '{print $4}')"
+    fi
     sha="$(awk -v t="refs/heads/$ref" '$2==t {print $1}' <<<"$lines")"
   else
     return 1
   fi
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s %s\n' "$ref" "$sha"
+  printf '%s %s%s\n' "$ref" "$sha" "${installed_tag:+ $installed_tag}"
 }
 
 if [[ "${1:-}" == --resolve-update ]]; then
-  [[ $# == 4 ]] || exit 2
-  resolve_target "$2" "$3" "$4"
+  [[ $# == 4 || $# == 5 ]] || exit 2
+  resolve_target "$2" "$3" "$4" "" "${5:-}"
   exit
 fi
 

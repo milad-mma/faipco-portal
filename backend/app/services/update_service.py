@@ -81,17 +81,20 @@ def _signature(channel, ref, sha):
     return hmac.new(get_settings().SECRET_KEY.encode(), b"release-target-v1:" + data, hashlib.sha256).hexdigest()
 
 
-def _resolve():
+def _resolve(installed_commit):
     settings = get_settings()
     remote = f"https://github.com/{settings.GITHUB_REPO}.git"
     if (PROJECT / ".git").exists():
         remote = subprocess.check_output(["git", "-c", f"safe.directory={PROJECT}", "-C", str(PROJECT),
                                           "remote", "get-url", "origin"], text=True, timeout=5).strip()
-    output = subprocess.check_output(["/bin/bash", str(PROJECT / "install.sh"), "--resolve-update",
-                                      settings.UPDATE_CHANNEL, remote, settings.UPDATE_BRANCH],
+    args = ["/bin/bash", str(PROJECT / "install.sh"), "--resolve-update",
+            settings.UPDATE_CHANNEL, remote, settings.UPDATE_BRANCH]
+    if settings.UPDATE_CHANNEL == "branch" and re.fullmatch(r"[0-9a-f]{40}", installed_commit or ""):
+        args.append(installed_commit)
+    output = subprocess.check_output(args,
                                      text=True, timeout=40, stderr=subprocess.DEVNULL)
-    ref, sha = output.strip().split()
-    return ref, sha
+    ref, sha, *tag = output.strip().split()
+    return ref, sha, tag[0] if tag else None
 
 
 def _legacy_commit(version: str) -> str:
@@ -125,14 +128,14 @@ async def check_for_update() -> dict:
     result = dict(checked=False, current_version=version, current_commit=commit,
                   update_channel=channel, latest_version=None, has_update=False, release_url=None)
     try:
-        ref, sha = await asyncio.to_thread(_resolve)
+        ref, sha, installed_tag = await asyncio.to_thread(_resolve, commit)
     except (OSError, ValueError, subprocess.SubprocessError):
         return {**result, "error": "دریافت یا تأیید نسخهٔ منتشرشده از مخزن ممکن نشد."}
     if not commit and not settings.APP_COMMIT and isinstance(version, str):
         commit = await asyncio.to_thread(_legacy_commit, version)
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         return {**result, "error": "تشخیص کامیت نسخهٔ نصب‌شده ممکن نشد."}
-    return {**result, "checked": True, "current_commit": commit,
+    return {**result, "checked": True, "current_version": installed_tag or version, "current_commit": commit,
             "latest_version": ref if channel == "tag" else f"{ref} · {sha[:12]}",
             "has_update": sha != commit,
             "release_url": f"https://github.com/{settings.GITHUB_REPO}/releases/tag/{ref}" if channel == "tag" else None,
