@@ -75,6 +75,30 @@ def _resolve():
     return ref, sha
 
 
+def _legacy_commit(version: str) -> str:
+    """Resolve the version recorded by older installers using local Git objects."""
+    if version in ("", "unknown", "dev") or not (PROJECT / ".git").exists():
+        return ""
+    described = re.fullmatch(r".+-[0-9]+-g([0-9a-f]{4,40})", version)
+    if described:
+        revision = described.group(1)
+    elif re.fullmatch(r"[0-9a-f]{4,40}", version):
+        revision = version
+    elif re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", version):
+        revision = f"refs/tags/{version}"
+    else:
+        return ""
+    try:
+        sha = subprocess.check_output(
+            ["git", "-c", f"safe.directory={PROJECT}", "-C", str(PROJECT),
+             "rev-parse", "--verify", f"{revision}^{{commit}}"],
+            text=True, stderr=subprocess.DEVNULL, timeout=5,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
 async def check_for_update() -> dict:
     settings = get_settings()
     version, commit = active_release()
@@ -85,9 +109,13 @@ async def check_for_update() -> dict:
         ref, sha = await asyncio.to_thread(_resolve)
     except (OSError, ValueError, subprocess.SubprocessError):
         return {**result, "error": "دریافت یا تأیید نسخهٔ منتشرشده از مخزن ممکن نشد."}
-    changed = sha != commit if commit else version not in ("dev", "unknown", ref) or channel == "branch"
-    return {**result, "checked": True, "latest_version": ref if channel == "tag" else f"{ref} · {sha[:12]}",
-            "has_update": changed or (channel == "tag" and version != ref),
+    if not commit and not settings.APP_COMMIT and isinstance(version, str):
+        commit = await asyncio.to_thread(_legacy_commit, version)
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return {**result, "error": "تشخیص کامیت نسخهٔ نصب‌شده ممکن نشد."}
+    return {**result, "checked": True, "current_commit": commit,
+            "latest_version": ref if channel == "tag" else f"{ref} · {sha[:12]}",
+            "has_update": sha != commit,
             "release_url": f"https://github.com/{settings.GITHUB_REPO}/releases/tag/{ref}" if channel == "tag" else None,
             "target_ref": ref, "target_commit": sha, "signature": _signature(channel, ref, sha)}
 

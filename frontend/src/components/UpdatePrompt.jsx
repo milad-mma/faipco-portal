@@ -15,10 +15,10 @@ import {
 /** Unified PWA/TWA prompt: visible feedback on tap, then one-time success
  * confirmation on the reloaded page. Never remove authentication data. */
 export default function UpdatePrompt() {
-  const [deferred, setDeferred] = useState(false);
-  useEffect(() => listenForForcedRefresh(() => {
+  const [deferred, setDeferred] = useState(null);
+  useEffect(() => listenForForcedRefresh((reload) => {
     setIsOpen(false);
-    setDeferred(true);
+    setDeferred(() => reload);
   }), []);
   const [isOpen, setIsOpen] = useState(false);
   const [phase, setPhase] = useState("idle");
@@ -82,7 +82,7 @@ export default function UpdatePrompt() {
 
   if (deferred) return (
     <Snackbar open message="نسخهٔ تازه آماده است. پس از ذخیرهٔ تغییرات، همین صفحه را تازه کنید."
-      action={<Button color="inherit" onClick={() => window.location.reload()}>تازه‌سازی صفحه</Button>} />
+      action={<Button color="inherit" onClick={deferred}>تازه‌سازی صفحه</Button>} />
   );
   return (
     <Snackbar

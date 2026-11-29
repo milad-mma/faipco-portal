@@ -16,6 +16,7 @@ Workbox داخلش Cache قدیمی را پاک می‌کند) را شروع ک�
 """
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import stat
@@ -53,6 +54,16 @@ def bump_app_cache_version(*, force: bool = False) -> str:
     برچسب cache-bust انتهای frontend/dist/sw.js را با زمان فعلی جایگزین/اضافه می‌کند.
     خروجی: شناسه یکتای نوسازی (UTC تا دقت میکروثانیه). خطا: CacheBustError اگر sw.js نباشد.
     """
+    # Serialize cache changes with the installer's atomic release switch.
+    fd = os.open(_FRONTEND_SW_PATH.parent.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _write_refresh(force)
+    finally:
+        os.close(fd)
+
+
+def _write_refresh(force: bool) -> str:
     if not _FRONTEND_SW_PATH.exists():
         raise CacheBustError(f"فایل sw.js پیدا نشد: {_FRONTEND_SW_PATH}")
 
@@ -63,39 +74,8 @@ def bump_app_cache_version(*, force: bool = False) -> str:
     content = _BUST_MARKER_PATTERN.sub("", content).rstrip("\n")
     content = re.sub(r"\n// FAIPCO_FORCE_BEGIN\n.*?\n// FAIPCO_FORCE_END$", "", content, flags=re.S)
     if force:
-        expires = int(datetime.now(timezone.utc).timestamp() * 1000) + 30 * 60_000
-        content += f"""
-// FAIPCO_FORCE_BEGIN
-(() => {{
-  const until = {expires};
-  self.addEventListener("install", event => {{
-    if (Date.now() < until) event.waitUntil(self.skipWaiting());
-  }});
-  self.addEventListener("activate", event => {{
-    if (Date.now() >= until) return;
-    event.waitUntil((async () => {{
-      await self.clients.claim();
-      const windows = (await self.clients.matchAll({{type:"window"}}))
-        .filter(c => c.frameType !== "nested" && new URL(c.url).origin === self.location.origin);
-      const page = windows.find(c => c.focused) || windows[0];
-      if (!page) return;
-      const channel = new MessageChannel();
-      const handled = await new Promise(resolve => {{
-        const timer = setTimeout(() => resolve(false), 2500);
-        channel.port1.onmessage = () => {{ clearTimeout(timer); resolve(true); }};
-        page.postMessage({{type:"FAIPCO_FORCE_REFRESH", stamp:"{new_version}"}}, [channel.port2]);
-      }});
-      channel.port1.close();
-      if (!handled && page.focused) {{
-        // Legacy pages cannot report dirty forms. Only reload the dashboard.
-        const current = await self.clients.get(page.id);
-        if (current?.focused && current.url === page.url && new URL(current.url).pathname === "/my-dashboard")
-          void current.navigate(current.url).catch(() => undefined);
-      }}
-    }})());
-  }});
-}})();
-// FAIPCO_FORCE_END"""
+        content = re.sub(r'\nself\.FAIPCO_REFRESH_STAMP = "[0-9]{20}";$', "", content)
+        content += f'\nself.FAIPCO_REFRESH_STAMP = "{new_version}";'
     new_content = content + marker
 
     # نوشتن Atomic با فایل موقت مستقل (دو درخواست همزمان روی یک .tmp نمی‌نویسند).

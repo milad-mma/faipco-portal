@@ -242,6 +242,10 @@ self.addEventListener("install", (event) => {
 // دریافت پیام SKIP_WAITING از utils/serviceWorker.js (وقتی کاربر دکمه‌ی «بارگذاری نسخه جدید» را می‌زند)
 // و فعال کردن فوری نسخه‌ی در انتظار
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "FAIPCO_CHECK_DOCUMENT" && self.FAIPCO_REFRESH_STAMP &&
+      event.data.build !== __APP_BUILD__ && event.source?.type === "window") {
+    event.source.postMessage({ type: "FAIPCO_FORCE_REFRESH", stamp: self.FAIPCO_REFRESH_STAMP });
+  }
   if (event.data?.type === "FLUSH_PUSH_RECEIPTS") event.waitUntil(flushReceipts().catch(() => {}));
   if (event.data?.type === "SKIP_WAITING") {
     self.skipWaiting();
@@ -258,8 +262,49 @@ self.addEventListener("message", (event) => {
 });
 
 // پس از فعال شدن، کنترل همه‌ی تب‌های باز فوراً به همین نسخه سپرده می‌شود
-self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+// The server appends the latest admin stamp to the published worker. Remember
+// completed activations across launches so ordinary future builds stay manual.
+const refreshState = "faipco-forced-refresh-v1";
+const refreshKey = "/__faipco_applied_refresh";
+async function pendingRefresh() {
+  const stamp = self.FAIPCO_REFRESH_STAMP;
+  if (!stamp) return false;
+  const cache = await caches.open(refreshState);
+  const previous = await cache.match(refreshKey);
+  return !previous || await previous.text() !== stamp;
+}
+
+self.addEventListener("install", event => {
+  if (self.FAIPCO_REFRESH_STAMP) event.waitUntil((async () => {
+    if (await pendingRefresh()) await self.skipWaiting();
+  })());
+});
+
+async function refreshPage(page, stamp) {
+  const channel = new MessageChannel();
+  const handled = await new Promise(resolve => {
+    const timeout = setTimeout(() => resolve(false), 2500);
+    channel.port1.onmessage = () => { clearTimeout(timeout); resolve(true); };
+    page.postMessage({ type: "FAIPCO_FORCE_REFRESH", stamp }, [channel.port2]);
+  });
+  channel.port1.close();
+  if (!handled && new URL(page.url).pathname === "/my-dashboard") {
+    // Old shells without the edit-aware listener can safely refresh the dashboard.
+    const current = await self.clients.get(page.id);
+    if (current?.url === page.url) await current.navigate(current.url);
+  }
+}
+
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    await self.clients.claim();
+    if (!await pendingRefresh()) return;
+    const pages = await self.clients.matchAll({ type: "window" });
+    await Promise.allSettled(pages.filter(page => page.frameType !== "nested")
+      .map(page => refreshPage(page, self.FAIPCO_REFRESH_STAMP)));
+    const cache = await caches.open(refreshState);
+    await cache.put(refreshKey, new Response(self.FAIPCO_REFRESH_STAMP));
+  })());
 });
 
 // دریافت پیام Push از سرور و نمایش آن به صورت Notification سیستمی؛ برای هر اولویتی با صدا و ویبره نمایش داده می‌شود.

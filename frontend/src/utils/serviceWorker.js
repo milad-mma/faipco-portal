@@ -191,6 +191,7 @@ export function registerServiceWorker() {
       swRegistration = registration;
       if (registration.waiting) notifyUpdateReady(registration);
       observeRegistration(registration);
+      if (registration.active && !registration.installing) void checkForInstalledUpdate("cache_refresh");
     } catch (err) {
       console.error("ثبت Service Worker ناموفق بود:", err);
     } finally {

@@ -65,3 +65,16 @@ def test_followup_deploy_is_atomic_symlink_replacement(tmp_path):
     assert (frontend / "dist").readlink() != old_symlink
     assert (releases / "build-b1").is_dir()
     assert (frontend / ".dist-next").exists() is False
+
+
+def test_activation_preserves_unexpired_force_command(tmp_path):
+    frontend = tmp_path / "frontend"
+    live = frontend / "dist"
+    stage = frontend / "releases/.staging-new"
+    make_release(live, "before")
+    make_release(stage, "after")
+    marker = 'self.FAIPCO_REFRESH_STAMP = "20261129000000000001";'
+    with (live / "sw.js").open("a") as worker:
+        worker.write(f"\n{marker}\n")
+    module.activate(tmp_path, stage)
+    assert marker in (live / "sw.js").read_text()

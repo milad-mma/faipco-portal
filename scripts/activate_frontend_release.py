@@ -6,6 +6,7 @@ the old release or its static assets occurs during the switch.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -41,6 +42,15 @@ def validate(staged: Path) -> str:
 
 def activate(project_root: Path, staged_path: Path) -> str:
     frontend = project_root / "frontend"
+    fd = os.open(frontend, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _activate(frontend, staged_path)
+    finally:
+        os.close(fd)
+
+
+def _activate(frontend: Path, staged_path: Path) -> str:
     releases = frontend / "releases"
     live = frontend / "dist"
     releases.mkdir(parents=True, exist_ok=True)
@@ -52,6 +62,13 @@ def activate(project_root: Path, staged_path: Path) -> str:
     # Preserve TWA digital asset links and legacy chunks that may still be used
     # by an open tab from an older release.  Never discard during activation.
     if live.exists():
+        old_sw = live / "sw.js"
+        if old_sw.is_file():
+            stamp = re.search(r'^self\.FAIPCO_REFRESH_STAMP = "([0-9]{20})";$',
+                              old_sw.read_text(encoding="utf-8"), re.MULTILINE)
+            if stamp:
+                with (staged / "sw.js").open("a", encoding="utf-8") as worker:
+                    worker.write(f'\nself.FAIPCO_REFRESH_STAMP = "{stamp[1]}";\n')
         old_well_known = live / ".well-known"
         if old_well_known.is_dir():
             shutil.copytree(old_well_known, staged / ".well-known", dirs_exist_ok=True)
