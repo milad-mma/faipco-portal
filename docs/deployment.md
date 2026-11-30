@@ -19,7 +19,7 @@ sudo bash install.sh --domain portal.mycompany.com --admin-username admin
 `/var/log/faipco-install.log` ذخیره می‌شود.
 
 - **نصب تازه**: در صورت کمبود RAM، فعال‌سازی Swap → پیش‌نیازها (Python،
-  FreeTDS برای SQL Server، Nginx، UFW، `smbclient` برای بکاپ SMB، Node.js 20،
+  FreeTDS برای SQL Server، Nginx، UFW، `smbclient` برای بکاپ SMB، Node.js 24 LTS همراه npm،
   PostgreSQL) → Clone سورس → ساخت venv و نصب `requirements.txt` → ساخت
   دیتابیس و کاربر `faipco_user` با پسورد تصادفی امن → تولید `.env` با کلیدهای
   امنیتی یکتا + کلیدهای VAPID (`DEBUG=false`، `APP_VERSION` از تگ Git) →

@@ -246,17 +246,40 @@ setup_office_automation_files() {
 }
 
 install_nodejs() {
-  if command -v node >/dev/null 2>&1; then
-    local major_version
-    major_version="$(node -v | grep -oE '^v[0-9]+' | tr -d v)"
-    if [[ "$major_version" -ge 18 ]]; then
-      log "Node.js is already installed: $(node -v)"
-      return
-    fi
+  local major setup_script
+  major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)"
+  if [[ "$major" == 24 ]] && npm --version >/dev/null 2>&1; then
+    log "Using Node.js $(node -v) and npm $(npm --version)"
+    return
   fi
-  log "Installing Node.js 20.x..."
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null 2>&1
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs
+  if [[ "$major" =~ ^[0-9]+$ ]] && (( major > 24 )); then
+    err "This release builds with Node.js 24 LTS. Select Node 24 in the installer's PATH; system Node $(node -v) was left in place."
+    return 1
+  fi
+
+  log "Installing Node.js 24 LTS and npm from NodeSource..."
+  setup_script="$(mktemp)"
+  if ! curl -fsSL --retry 3 https://deb.nodesource.com/setup_24.x -o "$setup_script" ||
+     ! bash "$setup_script"; then
+    rm -f "$setup_script"
+    err "Could not configure the NodeSource 24.x repository."
+    return 1
+  fi
+  rm -f "$setup_script"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y 'nodejs=24.*'
+  hash -r
+  # An older /usr/local/bin/node may shadow the newly installed package.
+  if [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)" != 24 ]] ||
+     ! npm --version >/dev/null 2>&1; then
+    export PATH="/usr/bin:$PATH"
+    hash -r
+  fi
+  if [[ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)" != 24 ]] ||
+     ! npm --version >/dev/null 2>&1; then
+    err "Node.js 24 and npm are required before continuing the installation."
+    return 1
+  fi
+  log "Using Node.js $(node -v) and npm $(npm --version)"
 }
 
 install_postgresql() {
@@ -513,7 +536,7 @@ build_frontend() {
 VITE_API_BASE_URL=/api/v1
 VITE_VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
 EOF
-  npm install --no-fund --no-audit
+  npm ci --include=dev --no-fund --no-audit
 
   # A partial npm/Vite build must NEVER overwrite Nginx's live dist/.
   # Build to a private staging directory; activation is performed only after

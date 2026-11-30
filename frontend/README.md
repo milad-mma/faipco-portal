@@ -41,7 +41,7 @@ alembic upgrade head
 uvicorn app.main:app --reload
 
 # Frontend (در یک ترمینال دیگر)
-cd frontend && npm install && npm run dev
+cd frontend && npm ci && npm run dev
 ```
 
 راهنمای کامل (متغیرهای `.env`، Migration ها، Seed اولیه، تست سریع API) در

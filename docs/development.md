@@ -1,6 +1,6 @@
 # راه‌اندازی و اجرای محلی (Development)
 
-پیش‌نیازها: Python 3 (همراه venv)، Node.js 18 یا بالاتر (نصب‌کننده Production نسخه 20 نصب می‌کند)،
+پیش‌نیازها: Python 3 (همراه venv)، Node.js 24 LTS همراه npm،
 PostgreSQL. برای اتصال به دیتابیس SQL Server سایت‌ها، `pymssql` نیاز به FreeTDS دارد
 (`freetds-dev` روی Ubuntu).
 
@@ -70,7 +70,7 @@ pytest
 
 ```bash
 cd frontend
-npm install
+npm ci
 cp .env.example .env   # VITE_API_BASE_URL (پیش‌فرض http://localhost:8000/api/v1)
 npm run dev            # سرور توسعه روی پورت 3000
 ```
