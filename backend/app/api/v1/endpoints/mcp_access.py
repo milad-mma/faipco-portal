@@ -45,7 +45,7 @@ def digest(value):
 
 def binding():
     s = config()
-    return digest("|".join((resource(), CLIENT, SCOPE, s.MCP_DIAGNOSTICS_REDIRECT_URI, s.MCP_DIAGNOSTICS_CLIENT_SECRET)))
+    return digest("|".join((resource(), CLIENT, SCOPE, "evidence-v1", s.MCP_DIAGNOSTICS_REDIRECT_URI, s.MCP_DIAGNOSTICS_CLIENT_SECRET)))
 
 
 async def allowed_tools(db, user):

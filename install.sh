@@ -420,8 +420,11 @@ generate_env() {
     log "Existing .env found — keeping current settings (secrets, DB password, VAPID keys unchanged)."
     # نسخه برنامه استثناست: این یکی هر بار (حتی روی نصب موجود) باید
     # به‌روزرسانی شود، چون کل هدفش نشان‌دادن آخرین Deploy واقعی است.
-    if grep -q "^APP_VERSION=" "$INSTALL_DIR/backend/.env"; then
-      sed -i '/^APP_VERSION=/d' "$INSTALL_DIR/backend/.env"
+    local env_file="$INSTALL_DIR/backend/.env"
+    # Repair the known joined MCP flag before replacing deployment metadata.
+    sed -E -i 's/^(MCP_VERSION_ENABLED=(true|false))APP_VERSION=[^[:space:]]+$/\1/I; /^APP_VERSION=/d' "$env_file"
+    if [[ -s "$env_file" && -n "$(tail -c 1 "$env_file")" ]]; then
+      printf '\n' >> "$env_file"
     fi
     printf 'APP_VERSION=%s\n' "$app_version" >> "$INSTALL_DIR/backend/.env"
     sed -i '/^APP_COMMIT=/d; /^UPDATE_BRANCH=/d' "$INSTALL_DIR/backend/.env"

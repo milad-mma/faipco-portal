@@ -162,3 +162,8 @@ TOOLS.update({
     "server_resources": (Window, server_resources,
         "آخرین نمونه و اوج مصرف CPU، حافظه و دیسک در بازه. تازگی داده را با recorded_at و sample_count بسنج."),
 })
+
+
+from app.services.mcp_evidence import TOOLS as EVIDENCE_TOOLS
+
+TOOLS.update(EVIDENCE_TOOLS)
