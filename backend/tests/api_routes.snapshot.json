@@ -1,5 +1,5 @@
 {
-  "count": 555,
+  "count": 556,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -408,6 +408,7 @@
     "POST /api/v1/loans/{request_id}/guarantors/{guarantor_id}/replace",
     "POST /api/v1/login-security/unlock",
     "POST /api/v1/mapping-suggestions",
+    "POST /api/v1/mcp",
     "POST /api/v1/mobile/app/releases",
     "POST /api/v1/mobile/device/connectivity",
     "POST /api/v1/mobile/device/errors",

@@ -39,6 +39,7 @@ from app.api.v1.endpoints import (
     login_security,
     mapping_suggestions,
     mobile,
+    portal_mcp,
     monthly_attendance,
     notices,
     notification_templates,
@@ -70,6 +71,7 @@ api_router.include_router(push.router, prefix="/push", tags=["push"])
 api_router.include_router(backup.router, prefix="/backup", tags=["backup"])
 api_router.include_router(system.router, prefix="/system", tags=["system"])
 api_router.include_router(login_security.router, prefix="/login-security", tags=["login-security"])
+api_router.include_router(portal_mcp.router, prefix="/mcp", tags=["mcp"])
 api_router.include_router(mobile.router, prefix="/mobile", tags=["mobile"])
 # حضور و غیاب، منابع انسانی، خودروها، بیمه، انتقادات و پیشنهاد نگاشت
 api_router.include_router(attendance.router, prefix="/attendance", tags=["attendance"])

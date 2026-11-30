@@ -1,0 +1,76 @@
+"""Stateless Streamable HTTP for one public portal-version tool."""
+import asyncio
+import json
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
+
+from app.core.config import get_settings
+from app.services.update_service import active_release
+
+router = APIRouter()
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+TOOL = {
+    "name": "get_portal_version",
+    "description": "دریافت نسخه فعال پرتال فایپکو",
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+}
+
+
+def error(code, message, request_id=None, status=200):
+    return JSONResponse({"jsonrpc": "2.0", "id": request_id,
+                         "error": {"code": code, "message": message}}, status_code=status)
+
+
+@router.post("")
+async def portal_mcp(request: Request):
+    settings = get_settings()
+    if not settings.MCP_VERSION_ENABLED:
+        return Response(status_code=404)
+    origin = request.headers.get("origin")
+    if origin is not None and origin != settings.FRONTEND_URL.rstrip("/"):
+        return Response(status_code=403)
+    if request.headers.get("content-type", "").partition(";")[0].lower() != "application/json":
+        return Response(status_code=415)
+    header_version = request.headers.get("mcp-protocol-version")
+    if header_version is not None and header_version not in VERSIONS:
+        return error(-32600, "Unsupported MCP protocol version", status=400)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 32768:
+            return Response(status_code=413)
+        body.extend(chunk)
+    try:
+        msg = json.loads(body)
+    except (ValueError, RecursionError):
+        return error(-32700, "Invalid JSON", status=400)
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+        return error(-32600, "Invalid request", status=400)
+    method = msg["method"]
+    if "id" not in msg:
+        return Response(status_code=202)
+    rid = msg["id"]
+    if type(rid) not in (int, str):
+        return error(-32600, "Invalid request id", status=400)
+    params = msg.get("params", {})
+    if not isinstance(params, dict):
+        return error(-32602, "Invalid parameters", rid)
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        if not isinstance(version, str):
+            return error(-32602, "Missing protocolVersion", rid)
+        result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "faipco-portal", "version": "1.0"}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [TOOL]}
+    elif method == "tools/call":
+        if params.get("name") != TOOL["name"] or params.get("arguments", {}) != {}:
+            return error(-32602, "Unknown tool or invalid arguments", rid)
+        version, _ = await asyncio.to_thread(active_release)
+        result = {"content": [{"type": "text", "text": str(version)}]}
+    else:
+        return error(-32601, "Method not found", rid)
+    return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": result})
