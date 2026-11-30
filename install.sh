@@ -871,6 +871,13 @@ server {
     root ${INSTALL_DIR}/frontend/dist;
     index index.html;
 
+    location = /.well-known/oauth-authorization-server {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/v1/mcp/oauth/authorization-metadata;
+    }
+    location = /.well-known/oauth-protected-resource/api/v1/mcp/diagnostics {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/v1/mcp/oauth/resource-metadata;
+    }
+
     location /api/ {
         proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/;
         proxy_set_header Host \$host;

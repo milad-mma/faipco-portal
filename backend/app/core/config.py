@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     APP_NAME: str = "FAIPCO Portal"  # نام برنامه در عنوان API و خروجی‌ها
     # نسخه برنامه از تگ Git؛ install.sh هنگام نصب/آپدیت در .env می‌نویسد، در محیط توسعه "dev"
     APP_VERSION: str = "dev"
+    MCP_DIAGNOSTICS_ENABLED: bool = False
+    MCP_DIAGNOSTICS_CLIENT_SECRET: str = ""
+    MCP_DIAGNOSTICS_REDIRECT_URI: str = ""
     MCP_VERSION_ENABLED: bool = False
     APP_COMMIT: str = ""
     UPDATE_BRANCH: str = "main"

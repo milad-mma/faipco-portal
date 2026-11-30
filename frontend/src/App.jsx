@@ -21,6 +21,7 @@ import NotFoundPage from "./pages/NotFoundPage";
 
 // صفحه‌ها به‌صورت تنبل (هر صفحه یک chunk جدا) بارگذاری می‌شوند تا بار اول فقط کد لازم دانلود و اجرا شود؛
 // ورود و داشبورد شخصی (پرکاربردترین مسیرها) مستقیم import شده‌اند
+const McpConsent = lazyPage(() => import("./pages/McpConsent"));
 const CareersPage = lazyPage(() => import("./pages/CareersPage"));
 const CareersAdminPage = lazyPage(() => import("./pages/CareersAdminPage"));
 const CareerPrintPage = lazyPage(() => import("./pages/CareerPrintPage"));
@@ -150,6 +151,7 @@ export default function App() {
       <Suspense fallback={null}>
         <Routes>
           {/* مسیرهای عمومی (بدون نیاز به ورود): ورود، فراموشی و بازنشانی رمز عبور */}
+          <Route path="/mcp-consent" element={<McpConsent />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/careers" element={<CareersPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
