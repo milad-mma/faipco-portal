@@ -16,6 +16,12 @@
 curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
 ```
 
+برای HTTPS مستقیم روی VPS با صدور و تمدید خودکار گواهی:
+
+```bash
+sudo bash install.sh --ssl --domain portal.example.com
+```
+
 یا با آرگومان‌های دلخواه — **اگر یک Reverse Proxy خارجی برای SSL دارید،
 حتماً `--reverse-proxy-ip` را هم بدهید** (یک یافته امنیتی واقعی، نه یک
 احتیاط نظری — جزئیات در [`docs/deployment.md`](docs/deployment.md)):

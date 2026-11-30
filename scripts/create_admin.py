@@ -31,8 +31,7 @@ async def create_admin(username: str, password: str, email: str | None) -> None:
         result = await db.execute(select(Role).where(Role.name == "superadmin"))
         superadmin_role = result.scalar_one_or_none()
         if superadmin_role is None:
-            print("نقش superadmin پیدا نشد. ابتدا 'python -m scripts.seed_permissions' را اجرا کنید.")
-            return
+            raise SystemExit("نقش superadmin پیدا نشد. ابتدا مجوزها و نقش‌های سیستم را ایجاد کنید.")
 
         # اگر رمز داده‌شده قانون قدرت رمز (حداقل ۱۰ کاراکتر + حرف کوچک +
         # حرف بزرگ + عدد) را رعایت نکند — مثلاً رمز پیش‌فرض نصب "admin" —

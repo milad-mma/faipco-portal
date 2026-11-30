@@ -18,8 +18,8 @@
 # deploy the latest version to your server.
 #
 # Optional arguments:
-#   --domain example.com          Public domain (only used for CORS — SSL is handled by an
-#                                  external reverse proxy, this installer no longer manages it)
+#   --domain example.com          Public portal domain
+#   --ssl                         Obtain and renew a certificate on this VPS for --domain
 #   --admin-username admin        Initial admin username (default: admin) — only used on fresh installs
 #   --admin-password '...'        Admin password (default: admin) — only used on fresh installs
 #   --install-dir /var/www/html   Install path (default: /var/www/html)
@@ -59,6 +59,9 @@ INSTALL_DIR="${FAIPCO_INSTALL_DIR:-/var/www/html}"
 # (UPDATE_CHANNEL=...) when not given explicitly, default "tag".
 UPDATE_CHANNEL="${FAIPCO_UPDATE_CHANNEL:-}"
 DOMAIN="${FAIPCO_DOMAIN:-}"
+DIRECT_SSL=false
+SSL_STATE=/etc/faipco/direct-ssl-domain
+ACME_ROOT=/var/www/faipco-acme
 ADMIN_USERNAME="${FAIPCO_ADMIN_USERNAME:-admin}"
 ADMIN_PASSWORD="${FAIPCO_ADMIN_PASSWORD:-admin}"
 REVERSE_PROXY_IP="${FAIPCO_REVERSE_PROXY_IP:-}"
@@ -147,6 +150,7 @@ fi
 # ---------- Parse arguments ----------
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --ssl) DIRECT_SSL=true; shift ;;
     --domain) DOMAIN="$2"; shift 2 ;;
     --admin-username) ADMIN_USERNAME="$2"; shift 2 ;;
     --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
@@ -223,7 +227,7 @@ install_prerequisites() {
   log "Updating package lists and installing prerequisites..."
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    curl git build-essential software-properties-common \
+    sudo curl git build-essential software-properties-common \
     python3 python3-venv python3-pip python3-dev \
     libpq-dev unixodbc unixodbc-dev freetds-dev freetds-bin \
     nginx ufw openssl ca-certificates unzip \
@@ -462,6 +466,10 @@ generate_env() {
         echo "VAPID_CLAIMS_EMAIL=admin@${DOMAIN:-example.com}"
       } >> "$INSTALL_DIR/backend/.env"
     fi
+    if [[ "$DIRECT_SSL" == true ]]; then
+      sed -i '/^FRONTEND_URL=/d' "$INSTALL_DIR/backend/.env"
+      printf 'FRONTEND_URL=https://%s\n' "$DOMAIN" >> "$INSTALL_DIR/backend/.env"
+    fi
     return
   fi
 
@@ -671,13 +679,79 @@ EOF
   systemctl restart faipco-backend
 }
 
+resolve_ssl_mode() {
+  if [[ -f "$SSL_STATE" ]]; then
+    DIRECT_SSL=true
+    if [[ -z "$DOMAIN" ]]; then DOMAIN="$(cat "$SSL_STATE")"; fi
+  fi
+  [[ "$DIRECT_SSL" == true ]] || return 0
+  DOMAIN="${DOMAIN,,}"
+  local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  if [[ ${#DOMAIN} -gt 253 || ! "$DOMAIN" =~ ^($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+    err "--ssl requires --domain with a public DNS name (example: portal.example.com)."
+    return 1
+  fi
+  if [[ -n "$REVERSE_PROXY_IP" ]] || { [[ -f "$INSTALL_DIR/backend/.env" ]] &&
+      grep -Eq '^REVERSE_PROXY_IP=.+$' "$INSTALL_DIR/backend/.env"; }; then
+    err "Direct SSL conflicts with REVERSE_PROXY_IP. For a migration, review the existing proxy and firewall configuration first."
+    return 1
+  fi
+}
+
+ssl_http_server() {
+  local fallback="$1"
+  cat <<EOF
+server {
+    listen 80;
+    $(if [[ -e /proc/net/if_inet6 ]]; then echo 'listen [::]:80;'; fi)
+    server_name $DOMAIN;
+    location ^~ /.well-known/acme-challenge/ {
+        root $ACME_ROOT;
+        try_files \$uri =404;
+    }
+    location / { $fallback }
+}
+EOF
+}
+
+request_ssl_certificate() (
+  set -e
+  # Keep the live portal in place while a new domain proves ownership.
+  local challenge=/etc/nginx/conf.d/faipco-acme-bootstrap.conf
+  if [[ ! -s "$cert_dir/fullchain.pem" || ! -s "$cert_dir/privkey.pem" ]]; then
+    trap 'rm -f -- "$challenge"; if nginx -t; then systemctl reload nginx; fi' EXIT
+    ssl_http_server 'return 503;' > "$challenge"
+    nginx -t
+    systemctl reload nginx
+  fi
+  /usr/bin/certbot certonly --webroot -w "$ACME_ROOT" -d "$DOMAIN" \
+    --cert-name "faipco-$DOMAIN" --agree-tos --non-interactive \
+    --register-unsafely-without-email --keep-until-expiring
+  [[ -s "$cert_dir/fullchain.pem" && -s "$cert_dir/privkey.pem" ]]
+)
+
+prepare_direct_ssl() {
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot
+  install -d -m 755 "$ACME_ROOT/.well-known/acme-challenge"
+  ufw allow 80/tcp
+  ufw allow 443/tcp
+  local cert_dir="/etc/letsencrypt/live/faipco-$DOMAIN"
+  request_ssl_certificate
+  install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
+  cat > /etc/letsencrypt/renewal-hooks/deploy/faipco-reload-nginx <<'HOOK'
+#!/bin/sh
+set -eu
+case "$RENEWED_LINEAGE" in
+    /etc/letsencrypt/live/faipco-*) /usr/sbin/nginx -t && /usr/bin/systemctl reload nginx ;;
+esac
+HOOK
+  chmod 755 /etc/letsencrypt/renewal-hooks/deploy/faipco-reload-nginx
+  systemctl enable --now certbot.timer
+}
+
 configure_nginx() {
   log "Configuring Nginx..."
-  # این Nginx محلی همیشه روی HTTP ساده (پورت ۸۰) کار می‌کند. SSL توسط یک
-  # Reverse Proxy خارجی که از قبل راه‌اندازی شده مدیریت می‌شود (نه این اسکریپت).
-  # server_name روی "_" و listen روی default_server تنظیم می‌شود تا هم از
-  # طریق دامنه (پشت Reverse Proxy) و هم مستقیماً از طریق IP محلی در دسترس باشد.
-  #
+  # حالت پیش‌فرض پشت پراکسی و حالت HTTPS مستقیم، مسیرهای مشترک برنامه را دارند.
   # قوانین Cache-Control اینجا حیاتی‌اند برای این‌که بعد از هر Update، کاربرانی
   # که پنل را باز نگه داشته‌اند، نسخه جدید را (بدون خروج از حساب) ببینند:
   #   - sw.js / manifest.json / index.html: هرگز Cache نشوند (no-cache یعنی
@@ -741,10 +815,26 @@ EOF
     printf '# مدیریت‌شده از پنل پرتال (تنظیمات سامانه ← سقف آپلود سرور) — دستی تغییر ندهید\nclient_max_body_size %sm;\n' "$upload_mb" > /etc/nginx/faipco-upload-limit.conf
   fi
 
-  cat > /etc/nginx/sites-available/faipco-portal <<EOF
+  local listen='listen 80 default_server;' server_name=_ forwarded_for='$proxy_add_x_forwarded_for'
+  local site=/etc/nginx/sites-available/faipco-portal
+  local candidate previous
+  candidate="$(mktemp "${site}.new.XXXXXX")"
+  previous="$(mktemp "${site}.previous.XXXXXX")"
+  if [[ -f "$site" ]]; then cp -p "$site" "$previous"; fi
+  if [[ "$DIRECT_SSL" == true ]]; then
+    ssl_http_server "return 301 https://$DOMAIN\$request_uri;" > "$candidate"
+    listen="listen 443 ssl;"
+    if [[ -e /proc/net/if_inet6 ]]; then listen+=" listen [::]:443 ssl;"; fi
+    listen+=" ssl_certificate /etc/letsencrypt/live/faipco-$DOMAIN/fullchain.pem;"
+    listen+=" ssl_certificate_key /etc/letsencrypt/live/faipco-$DOMAIN/privkey.pem;"
+    listen+=" ssl_protocols TLSv1.2 TLSv1.3;"
+    server_name="$DOMAIN"
+    forwarded_for='$remote_addr'
+  fi
+  cat >> "$candidate" <<EOF
 server {
-    listen 80 default_server;
-    server_name _;
+    $listen
+    server_name $server_name;
 
     # نسخه دقیق Nginx را توی هدر Server مخفی می‌کند — کمک کوچکی به Attacker
     # که نداند دقیقاً کدام نسخه/آسیب‌پذیری‌های شناخته‌شده را امتحان کند.
@@ -785,7 +875,7 @@ server {
         proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For ${forwarded_for};
         proxy_set_header X-Forwarded-Proto \$scheme;
 
         # پشتیبانی از WebSocket (مثلاً /api/v1/attendance/presence-ws) — بدون
@@ -806,7 +896,7 @@ server {
         proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/v1/backup/restore;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For ${forwarded_for};
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
@@ -838,7 +928,7 @@ server {
         proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/v1/system/manifest.json;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For ${forwarded_for};
         proxy_set_header X-Forwarded-Proto \$scheme;
         add_header Cache-Control "no-cache, must-revalidate";
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -902,7 +992,7 @@ server {
         proxy_pass http://127.0.0.1:${BACKEND_PORT};
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For ${forwarded_for};
         proxy_set_header X-Forwarded-Proto \$scheme;
         add_header Cache-Control "no-cache, must-revalidate";
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -915,10 +1005,48 @@ server {
 }
 EOF
 
-  ln -sf /etc/nginx/sites-available/faipco-portal /etc/nginx/sites-enabled/faipco-portal
+  local default_target previous_enabled=false
+  default_target="$(readlink /etc/nginx/sites-enabled/default || true)"
+  if [[ -L /etc/nginx/sites-enabled/faipco-portal ]]; then previous_enabled=true; fi
+  chmod 644 "$candidate"
+  mv -f "$candidate" "$site"
+  ln -sf "$site" /etc/nginx/sites-enabled/faipco-portal
   rm -f /etc/nginx/sites-enabled/default
-  nginx -t
-  systemctl reload nginx
+  if ! nginx -t || ! systemctl reload nginx; then
+    if [[ -s "$previous" ]]; then mv -f "$previous" "$site"; else rm -f "$previous" "$site"; fi
+    if [[ "$previous_enabled" == false ]]; then rm -f /etc/nginx/sites-enabled/faipco-portal; fi
+    if [[ -n "$default_target" ]]; then ln -sf "$default_target" /etc/nginx/sites-enabled/default; fi
+    err "Nginx could not activate the portal configuration; previous site configuration restored."
+    return 1
+  fi
+  rm -f "$previous"
+  if [[ "$DIRECT_SSL" == true ]]; then
+    install -d -m 755 /etc/faipco
+    local state_tmp
+    state_tmp="$(mktemp "${SSL_STATE}.XXXXXX")"
+    printf '%s\n' "$DOMAIN" > "$state_tmp"
+    mv -f "$state_tmp" "$SSL_STATE"
+  fi
+}
+
+track_initial_admin() {
+  # Remember an interrupted first install independently of backend/.env.
+  # Keep only the login in root-owned state; retry uses the supplied password.
+  local path_id
+  path_id="$(realpath "$INSTALL_DIR" | sha256sum | cut -d' ' -f1)"
+  INITIAL_ADMIN_STATE="/etc/faipco/bootstrap/${path_id}.pending"
+  if [[ ! -f "$INSTALL_DIR/backend/.env" ]]; then
+    install -d -m 700 /etc/faipco/bootstrap
+    if [[ ! -f "$INITIAL_ADMIN_STATE" ]]; then
+      local tmp
+      tmp="$(mktemp /etc/faipco/bootstrap/.pending.XXXXXXXX)"
+      printf '%s\n' "$ADMIN_USERNAME" > "$tmp"
+      mv "$tmp" "$INITIAL_ADMIN_STATE"
+    fi
+  fi
+  if [[ -f "$INITIAL_ADMIN_STATE" ]]; then
+    ADMIN_USERNAME="$(cat "$INITIAL_ADMIN_STATE")"
+  fi
 }
 
 seed_and_create_admin() {
@@ -928,11 +1056,12 @@ seed_and_create_admin() {
   source backend/.venv/bin/activate
   python -m scripts.seed_permissions
 
-  if [[ "$IS_UPDATE" == "true" ]]; then
+  if [[ "$IS_UPDATE" == "true" && ! -f "$INITIAL_ADMIN_STATE" ]]; then
     log "Existing installation — skipping admin creation (your current admin account and password are untouched)."
   else
     log "Creating the initial admin user..."
     python -m scripts.create_admin --username "$ADMIN_USERNAME" --password "$ADMIN_PASSWORD"
+    rm -f "$INITIAL_ADMIN_STATE"
   fi
   deactivate
 }
@@ -941,7 +1070,9 @@ configure_firewall() {
   log "Configuring firewall (UFW)..."
   ufw allow OpenSSH </dev/null >/dev/null 2>&1 || true
 
-  if [[ -n "$REVERSE_PROXY_IP" ]]; then
+  if [[ "$DIRECT_SSL" == true ]]; then
+    log "Direct HTTPS enabled on this server (HTTP-01 on port 80)."
+  elif [[ -n "$REVERSE_PROXY_IP" ]]; then
     # حیاتی: بدون این، هرکسی که مستقیماً IP این سرور را بداند (نه فقط
     # دامنه) می‌تواند هدرهای X-Forwarded-For جعلی بفرستد و محدودیت‌هایی
     # مثل «رنج‌های IP مجاز» (ضدVPN) را کاملاً دور بزند — چون سرور فقط به
@@ -978,7 +1109,9 @@ configure_firewall() {
 print_summary() {
   local ip_url="http://$(hostname -I | awk '{print $1}')"
   local domain_note=""
-  if [[ -n "$DOMAIN" ]]; then
+  if [[ "$DIRECT_SSL" == true ]]; then
+    domain_note=" Public URL: https://${DOMAIN}\n"
+  elif [[ -n "$DOMAIN" ]]; then
     domain_note=" Public URL (via your reverse proxy): https://${DOMAIN}\n"
   fi
 
@@ -995,7 +1128,7 @@ print_summary() {
     echo -e " Admin account:   unchanged — use your existing username/password"
   else
     echo -e " Admin username:  ${ADMIN_USERNAME}"
-    echo -e " Admin password:  ${ADMIN_PASSWORD}"
+    echo -e " Use the initial password supplied to the installer."
   fi
   echo -e " Install path:    ${INSTALL_DIR}"
   echo -e " Config file:     ${INSTALL_DIR}/backend/.env"
@@ -1031,6 +1164,7 @@ main() {
   if [[ -d "$INSTALL_DIR/.git" ]]; then
     REPO_URL="$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" remote get-url origin)"
   fi
+  resolve_ssl_mode
   resolve_update_channel
   if [[ -f "$INSTALL_DIR/backend/.env" && -z "$BRANCH_EXPLICIT" ]]; then
     local stored_branch
@@ -1055,6 +1189,7 @@ main() {
   stage "Step 1 - Installing prerequisites"
   ensure_swap
   install_prerequisites
+  if [[ "$DIRECT_SSL" == true ]]; then prepare_direct_ssl; fi
   setup_office_automation_files
   install_nodejs
   install_postgresql
@@ -1071,6 +1206,7 @@ main() {
   setup_database
 
   stage "Step 4 - Generating .env file"
+  track_initial_admin
   generate_env
 
   stage "Step 5 - Pre-flight checks"
