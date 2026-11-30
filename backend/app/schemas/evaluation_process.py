@@ -178,3 +178,22 @@ class ShiftLeadEvaluationOut(BaseModel):
     total_score: float | None
     was_edited: bool
     submitted_at: datetime | None
+
+
+class MissedEvaluationPeriodOut(BaseModel):
+    period_id: int
+    period_title: str
+    evaluator_names: str
+    message: str
+
+
+class MyResultsOverviewOut(BaseModel):
+    results: list[EvaluationResultOut]
+    not_evaluated: list[MissedEvaluationPeriodOut]
+    yearly_average: YearlyAverageOut
+
+
+class EvaluationTabsOut(BaseModel):
+    personnel_count: int
+    pending_count: int
+    has_shift_leads: bool

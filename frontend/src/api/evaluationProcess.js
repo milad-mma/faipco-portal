@@ -99,3 +99,13 @@ export async function fetchMyEvaluationDashboardSummary() {
   const { data } = await apiClient.get("/performance/my-dashboard-summary");
   return data;
 }
+
+export async function fetchMyResultsOverview(config) {
+  const { data } = await apiClient.get("/performance/my-results-overview", config);
+  return data;
+}
+
+export async function fetchMyEvaluationTabs() {
+  const { data } = await apiClient.get("/performance/my-evaluation-tabs");
+  return data;
+}

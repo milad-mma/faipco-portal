@@ -568,6 +568,37 @@ class EvaluationProcessService:
             for evaluation in evaluations
         ]
 
+    async def get_evaluation_tabs(self, employee_id: int) -> dict:
+        """فقط تعداد انتساب‌ها و وجود ارزیابی سرشیفت را برای برچسب تب‌ها بخوان."""
+        shift_leads = (
+            select(EvaluationShiftLead.employee_id)
+            .join(EvaluationDepartmentSupervisor,
+                  EvaluationDepartmentSupervisor.department_id == EvaluationShiftLead.department_id)
+            .where(EvaluationDepartmentSupervisor.employee_id == employee_id)
+        )
+        has_shift_leads = (
+            select(Evaluation.id)
+            .join(EvaluationAssignment, EvaluationAssignment.id == Evaluation.assignment_id)
+            .join(EvaluationPeriod, EvaluationPeriod.id == EvaluationAssignment.period_id)
+            .where(EvaluationAssignment.evaluator_employee_id.in_(shift_leads),
+                   EvaluationPeriod.is_disabled.is_(False), Evaluation.status == EvaluationStatus.submitted)
+            .correlate(None).exists()
+        )
+        row = (await self.db.execute(
+            select(func.count(EvaluationAssignment.id),
+                   func.count(EvaluationAssignment.id).filter(
+                       Evaluation.status.is_distinct_from(EvaluationStatus.submitted)),
+                   has_shift_leads)
+            .select_from(EvaluationAssignment)
+            .join(EvaluationPeriod, EvaluationPeriod.id == EvaluationAssignment.period_id)
+            .outerjoin(Evaluation, Evaluation.assignment_id == EvaluationAssignment.id)
+            .where(EvaluationAssignment.evaluator_employee_id == employee_id,
+                   EvaluationPeriod.is_disabled.is_(False),
+                   or_(EvaluationPeriod.incomplete_closed.is_(False),
+                       EvaluationAssignment.status == EvaluationAssignmentStatus.completed))
+        )).one()
+        return {"personnel_count": row[0], "pending_count": row[1], "has_shift_leads": row[2]}
+
     async def get_my_evaluations(self, evaluator_employee_id: int) -> list[dict]:
         """ارزیابی‌هایی که این پرسنل باید انجام دهد (انتساب‌های او، بدون دوره‌های غیرفعال‌شده) با وضعیت هرکدام؛ لیست dict."""
         assignments_result = await self.db.execute(

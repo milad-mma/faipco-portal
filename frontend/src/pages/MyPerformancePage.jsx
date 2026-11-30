@@ -34,17 +34,15 @@ import {
 } from "@mui/material";
 import {
   fetchMyEvaluationResultAnswers,
-  fetchMyEvaluationResults,
-  fetchMyNotEvaluated,
+  fetchMyResultsOverview,
+  fetchMyEvaluationTabs,
   fetchMyEvaluations,
   fetchMyShiftLeadEvaluations,
-  fetchMyYearlyAverage,
   reopenEvaluation,
 } from "../api/evaluationProcess";
 import BackLink from "../components/BackLink";
 import PillTabs from "../components/PillTabs";
 import AccessGateDialog from "../components/AccessGateDialog";
-import { useAccessGateStatus } from "../hooks/useAccessGateStatus";
 
 const STATUS_LABELS = {
   not_started: "شروع‌نشده",
@@ -482,19 +480,10 @@ export default function MyPerformancePage() {
   const [results, setResults] = useState(null); // نتایج ارزیابی کاربر؛ null = در حال بارگذاری
   const [notEvaluated, setNotEvaluated] = useState([]); // دوره‌های بسته‌شده‌ای که ارزیابی نشده (پیام به جای نتیجه)
   const [detailsResult, setDetailsResult] = useState(null); // نتیجه‌ای که دیالوگ جزئیاتش باز است
-  // وضعیت محدودیت دسترسی (AccessGate)؛ با برگشت به صفحه یا بازگشت فوکوس خودکار تازه می‌شود
-  const { status: gateStatus } = useAccessGateStatus();
-  const [gateOpen, setGateOpen] = useState(false); // باز بودن دیالوگ محدودیت دسترسی
-
-  // دیالوگ فقط وقتی کاربر روی تب «نتایج» است باز می‌شود.
-  useEffect(() => {
-    if (!gateStatus) return;
-    // دوطرفه: با مسدود بودن evaluation_result باز و با رفع پیش‌نیاز خودکار بسته می‌شود
-    setGateOpen(
-      tab === "results" && Boolean(gateStatus.blocked_features?.["evaluation_result"]),
-    );
-  }, [tab, gateStatus]);
-
+  const [gate, setGate] = useState(null);
+  const [gateOpen, setGateOpen] = useState(false);
+  const [tabs, setTabs] = useState(null);
+  const [resultsError, setResultsError] = useState("");
   const [pending, setPending] = useState(null); // ارزیابی‌هایی که کاربر باید انجام دهد؛ null = در حال بارگذاری
   const [shiftLeadEvaluations, setShiftLeadEvaluations] = useState(null); // ارزیابی‌های انجام‌شده توسط سرشیفت‌های واحد کاربر
   const [periodFilter, setPeriodFilter] = useState(""); // عنوان دوره‌ی فیلتر جدول پرسنل؛ خالی = همه
@@ -527,31 +516,59 @@ export default function MyPerformancePage() {
       .catch(() => setShiftLeadEvaluations([]));
   }
 
-  // بارگذاری اولیه: نتایج، میانگین سالانه، ارزیابی‌های در انتظار و ارزیابی‌های سرشیفت‌ها
   useEffect(() => {
-    fetchMyEvaluationResults()
-      .then((data) => {
-        if (!Array.isArray(data)) {
-          setError("ساختار پاسخ نتایج ارزیابی معتبر نیست.");
-          setResults([]);
-          return;
-        }
-        setResults(data);
-      })
-      .catch((err) =>
-        setError(
-          err.response?.data?.detail || "دریافت نتایج ارزیابی با خطا مواجه شد.",
-        ),
-      );
-    fetchMyNotEvaluated()
-      .then((data) => setNotEvaluated(Array.isArray(data) ? data : []))
-      .catch(() => setNotEvaluated([]));
-    fetchMyYearlyAverage()
-      .then(setYearlyAverage)
-      .catch(() => setYearlyAverage(null));
-    loadPending();
-    loadShiftLeadEvaluations();
+    let active = true;
+    fetchMyEvaluationTabs()
+      .then(data => { if (active) setTabs(data); })
+      .catch(() => { if (active) setError("دریافت فهرست تب‌های ارزیابی ناموفق بود."); });
+    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (tab === "personnel") loadPending();
+    if (tab === "shift-leads") loadShiftLeadEvaluations();
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "results") return;
+    const controller = new AbortController();
+    let loading = false;
+    async function refresh() {
+      if (loading || document.visibilityState === "hidden") return;
+      loading = true;
+      try {
+        const data = await fetchMyResultsOverview({ signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setResults(data.results);
+        setNotEvaluated(data.not_evaluated);
+        setYearlyAverage(data.yearly_average);
+        setGate(null);
+        setGateOpen(false);
+        setResultsError("");
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const detail = err.response?.data?.detail;
+        const blocked = err.response?.status === 403 && detail?.gate;
+        setResults(null);
+        setNotEvaluated([]);
+        setYearlyAverage(null);
+        setDetailsResult(null);
+        setGate(blocked ? detail : null);
+        setGateOpen(Boolean(blocked));
+        setResultsError(blocked ? "" : "دریافت نتایج ارزیابی با خطا مواجه شد.");
+      } finally {
+        loading = false;
+      }
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [tab]);
 
   // به صفحه‌ی پر کردن ارزیابی برای این تخصیص می‌رود
   function handleStart(item) {
@@ -588,7 +605,7 @@ export default function MyPerformancePage() {
     }
   }
 
-  const hasPersonnel = Boolean(pending?.length);
+  const hasPersonnel = Boolean(pending?.length ?? tabs?.personnel_count);
   useEffect(() => {
     if (tab === "personnel" && pending?.length === 0) {
       const next = new URLSearchParams(searchParams);
@@ -597,10 +614,8 @@ export default function MyPerformancePage() {
     }
   }, [tab, pending, searchParams, setSearchParams]);
 
-  const pendingCount =
-    (Array.isArray(pending) ? pending : []).filter((p) => p?.status !== "submitted").length; // تعداد ارزیابی‌های ثبت‌نشده (در برچسب تب)
-  const hasShiftLeadEvaluations =
-    Array.isArray(shiftLeadEvaluations) && shiftLeadEvaluations.length > 0; // تب سرشیفت‌ها فقط در صورت وجود داده نمایش داده می‌شود
+  const pendingCount = pending?.filter(item => item.status !== "submitted").length ?? tabs?.pending_count;
+  const hasShiftLeadEvaluations = Boolean(shiftLeadEvaluations?.length ?? tabs?.has_shift_leads);
 
   return (
     <Box sx={{ maxWidth: 1100, mx: "auto" }}>
@@ -645,7 +660,11 @@ export default function MyPerformancePage() {
               {n.message}
             </Alert>
           ))}
-          {results === null ? null : results.length === 0 ? (
+          {resultsError && <Alert severity="error">{resultsError}</Alert>}
+          {results === null ? (
+            gate ? <Button onClick={() => setGateOpen(true)}>مشاهده پیش‌نیاز دسترسی</Button>
+              : resultsError ? null : <CircularProgress size={24} aria-label="دریافت نتایج ارزیابی" />
+          ) : results.length === 0 ? (
             notEvaluated.length > 0 ? null : (
             <Typography variant="body2" color="text.secondary">
               هنوز هیچ ارزیابی‌ای برای شما ثبت نشده است.
@@ -665,7 +684,7 @@ export default function MyPerformancePage() {
 
       {/* تب ارزیابی پرسنل من */}
       {tab === "personnel" && pending === null && !error && <CircularProgress size={24} />}
-      {tab === "personnel" && hasPersonnel && (
+      {tab === "personnel" && pending?.length > 0 && (
         <MyPersonnelTable
           items={pending}
           periodFilter={periodFilter}
@@ -676,7 +695,8 @@ export default function MyPerformancePage() {
       )}
 
       {/* تب ارزیابی‌های سرشیفت‌ها */}
-      {tab === "shift-leads" && hasShiftLeadEvaluations && (
+      {tab === "shift-leads" && shiftLeadEvaluations === null && <CircularProgress size={24} />}
+      {tab === "shift-leads" && shiftLeadEvaluations?.length > 0 && (
         <Box>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             ارزیابی‌هایی که سرشیفت‌های واحد شما انجام داده‌اند - در صورت نیاز
@@ -700,15 +720,9 @@ export default function MyPerformancePage() {
       {/* دیالوگ محدودیت دسترسی: فقط تب «نتایج» مشروط است؛ تب «پرسنل من» همیشه باز می‌ماند
           تا کاربر بتواند ارزیابی‌های انجام‌نشده را تکمیل کند و محدودیت برطرف شود */}
       <AccessGateDialog
-        open={gateOpen}
-        gate={gateStatus?.blocked_features?.["evaluation_result"]}
-        count={
-          gateStatus?.blocked_features?.["evaluation_result"] ===
-          "pending_evaluations"
-            ? gateStatus?.pending_evaluations
-            : gateStatus?.unread_notices
-        }
-        byPeriod={gateStatus?.pending_by_period}
+        open={tab === "results" && gateOpen}
+        gate={gate?.gate}
+        message={gate?.message}
         onClose={() => setGateOpen(false)}
       />
     </Box>

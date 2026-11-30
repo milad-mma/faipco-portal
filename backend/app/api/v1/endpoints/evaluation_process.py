@@ -16,6 +16,8 @@ from app.models.evaluation_content import EvaluationPeriod
 from app.models.user import User
 from app.schemas.evaluation_process import (
     DashboardSummaryOut,
+    MyResultsOverviewOut,
+    EvaluationTabsOut,
     EvaluationOut,
     EvaluationResultOut,
     GenerateAssignmentsIn,
@@ -188,6 +190,34 @@ async def reopen_evaluation(
         return await EvaluationProcessService(db).reopen_for_edit(evaluation_id, employee_id)
     except EvaluationProcessError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/my-results-overview", response_model=MyResultsOverviewOut)
+async def get_my_results_overview(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """تمام داده‌های تب نتایج با یک بررسی پیش‌نیاز دسترسی."""
+    employee_id = _require_employee(current_user)
+    try:
+        await AccessGateService(db).check(current_user, "evaluation_result")
+    except AccessGateBlocked as exc:
+        raise HTTPException(status_code=403, detail={"gate": exc.gate, "message": str(exc)})
+    service = EvaluationProcessService(db)
+    return {
+        "results": await service.get_my_results(employee_id),
+        "not_evaluated": await service.get_my_not_evaluated(employee_id),
+        "yearly_average": await service.get_yearly_average(employee_id),
+    }
+
+
+@router.get("/my-evaluation-tabs", response_model=EvaluationTabsOut)
+async def get_my_evaluation_tabs(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """خلاصه تب‌های مدیریتی کاربر، حتی وقتی مشاهده نتایج خودش مشروط است."""
+    return await EvaluationProcessService(db).get_evaluation_tabs(_require_employee(current_user))
 
 
 @router.get("/my-results", response_model=list[EvaluationResultOut])
