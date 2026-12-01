@@ -71,7 +71,7 @@ export function Fields({
                         set(rows.map((r, j) => (j === index ? next : r)))
                       }
                     />
-                    <Button
+                    <Button variant="outlined"
                       color="error"
                       onClick={() => set(rows.filter((_, j) => j !== index))}
                     >
@@ -79,7 +79,7 @@ export function Fields({
                     </Button>
                   </Paper>
                 ))}
-                <Button
+                <Button variant="outlined"
                   disabled={rows.length >= (f.maximum ?? 20)}
                   onClick={() => set([...rows, {}])}
                 >

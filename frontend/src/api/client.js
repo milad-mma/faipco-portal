@@ -61,6 +61,7 @@ function validationMessage(item) {
 function normalizeErrorDetail(error) {
   const data = error?.response?.data;
   if (data && Array.isArray(data.detail)) {
+    error.validationDetails = data.detail;
     data.detail =
       data.detail.map(validationMessage).join("، ") ||
       "اطلاعات واردشده معتبر نیست.";

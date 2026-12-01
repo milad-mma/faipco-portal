@@ -12,12 +12,12 @@ import {
   MenuItem,
   Pagination,
   Stack,
-  Tab,
-  Tabs,
+  Paper,
   TextField,
   Typography,
 } from "@mui/material";
 import { apiClient } from "../api/client";
+import PillTabs from "../components/PillTabs";
 import Builder from "./careers/Builder";
 import Openings, { FormPicker } from "./careers/Openings";
 import { errorText } from "./careers/Fields";
@@ -110,20 +110,13 @@ export default function CareersAdminPage() {
     <Container maxWidth="lg" dir="rtl" sx={{ py: 3 }}>
       <Stack spacing={2}>
         <Typography variant="h5">مدیریت استخدام</Typography>
-        <Tabs
-          variant="scrollable"
-          value={tab}
-          onChange={(_, t) => {
-            setTab(t);
-            fail("");
-            notify("");
-          }}
-        >
-          <Tab value="cases" label="درخواست‌ها" />
-          <Tab value="openings" label="موقعیت‌های شغلی" />
-          <Tab value="forms" label="فرم‌ساز" />
-          {ws?.global && <Tab value="general" label="صفحه و فرم عمومی" />}
-        </Tabs>
+        <PillTabs value={tab} tabs={[
+          { key: "cases", label: "درخواست‌ها" },
+          { key: "openings", label: "موقعیت‌های شغلی" },
+          { key: "forms", label: "فرم‌ساز" },
+          ...(ws?.global ? [{ key: "general", label: "صفحه و فرم عمومی" }] : []),
+        ]} onChange={t => { setTab(t); fail(""); notify(""); }} />
+        <Paper component={Stack} spacing={2} variant="outlined" sx={{ borderRadius: 2, p: { xs: 2, md: 3 }, minWidth: 0 }}>
         {error && <Alert severity="error">{error}</Alert>}
         {message && <Alert severity="success">{message}</Alert>}
         {ws && tab === "forms" && <Builder ws={ws} refresh={refresh} />}
@@ -154,7 +147,7 @@ export default function CareersAdminPage() {
               <MenuItem value="open">فعال</MenuItem>
               <MenuItem value="closed">بسته</MenuItem>
             </TextField>
-            <Button
+            <Button variant="outlined"
               disabled={busy}
               onClick={() =>
                 run(
@@ -166,7 +159,7 @@ export default function CareersAdminPage() {
               ذخیره صفحه عمومی
             </Button>
             <FormPicker ws={ws} ids={general} change={setGeneral} />
-            <Button
+            <Button variant="outlined"
               disabled={busy || !general.length}
               onClick={() =>
                 run(
@@ -220,7 +213,7 @@ export default function CareersAdminPage() {
                   </MenuItem>
                 ))}
               </TextField>
-              <Button onClick={() => run(load)}>به‌روزرسانی</Button>
+              <Button variant="outlined" onClick={() => run(load)}>به‌روزرسانی</Button>
             </Stack>
             <Typography>{list.total} درخواست</Typography>
             {list.items.map((a) => (
@@ -237,7 +230,7 @@ export default function CareersAdminPage() {
                     <Typography>
                       {new Date(a.created_at).toLocaleDateString("fa-IR")}
                     </Typography>
-                    <Button onClick={() => run(() => view(a.id))}>
+                    <Button variant="outlined" onClick={() => run(() => view(a.id))}>
                       مشاهده پرونده
                     </Button>
                   </Stack>
@@ -251,6 +244,7 @@ export default function CareersAdminPage() {
             />
           </>
         )}
+        </Paper>
       </Stack>
       <Dialog
         open={!!selected}
@@ -272,7 +266,7 @@ export default function CareersAdminPage() {
                 </Typography>
               )}
               {!selected.opening_id && !selected.claimed_by && (
-                <Button
+                <Button variant="outlined"
                   disabled={busy}
                   onClick={() =>
                     run(async () => {
@@ -311,7 +305,7 @@ export default function CareersAdminPage() {
                       open({ ...selected, hr_note: e.target.value })
                     }
                   />
-                  <Button
+                  <Button variant="outlined"
                     disabled={busy}
                     onClick={() =>
                       run(async () => {
@@ -339,7 +333,7 @@ export default function CareersAdminPage() {
                       selected.details.answers[f.id]?.[q.key],
                   )
                   .map((q) => (
-                    <Button
+                    <Button variant="outlined"
                       key={f.id + "." + q.key}
                       onClick={() => run(() => download(f.id + "." + q.key))}
                     >
@@ -348,11 +342,11 @@ export default function CareersAdminPage() {
                   )),
               )}
               {selected.details._resume_file && (
-                <Button onClick={() => run(() => download(""))}>
+                <Button variant="outlined" onClick={() => run(() => download(""))}>
                   دریافت رزومه
                 </Button>
               )}
-              <Button
+              <Button variant="outlined"
                 href={"/careers/admin/print/" + selected.id}
                 target="_blank"
                 rel="noopener"
@@ -360,7 +354,7 @@ export default function CareersAdminPage() {
                 چاپ / ذخیره PDF
               </Button>
               <CareerPrintDocument record={selected} />
-              <Button onClick={() => open(null)}>بستن</Button>
+              <Button variant="outlined" onClick={() => open(null)}>بستن</Button>
             </Stack>
           )}
         </DialogContent>

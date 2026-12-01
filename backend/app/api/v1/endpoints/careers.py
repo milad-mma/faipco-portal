@@ -32,6 +32,7 @@ from app.models.careers import (
 )
 from app.models.site import Site
 from app.core.site_access import get_sites_with_permission
+from app.core.oa_html import sanitize_html, plain_text
 from app.core.career_forms import (
     Definition,
     DEFAULT_FORM,
@@ -397,6 +398,7 @@ def opening_out(row, site):
                 "id",
                 "title",
                 "description",
+                "description_html",
                 "site_id",
                 "starts",
                 "ends",
@@ -536,7 +538,8 @@ class OpeningEdit(FormSelection):
     edit_version: int = 0
     site_id: int
     title: str = Field(min_length=2, max_length=160)
-    description: str = Field(min_length=1, max_length=8000)
+    description: str = Field(default="", max_length=8000)
+    description_html: str | None = Field(default=None, max_length=32000)
     starts: str
     ends: str
     state: Literal["draft", "published", "closed"]
@@ -585,9 +588,14 @@ async def edit_opening(
         o.owner_id = data.owner_id
     with db.no_autoflush:
         o.forms = await snapshots(db, data.form_ids, [] if data.refresh_forms else o.forms)
+    html = sanitize_html(data.description_html) if data.description_html is not None else None
+    description = plain_text(html) if html is not None else data.description.strip()
+    if not description or len(description) > 8000:
+        raise HTTPException(422, "شرح موقعیت باید بین ۱ تا ۸۰۰۰ نویسه داشته باشد")
+    o.description_html = html
     o.title, o.description, o.starts, o.ends, o.state = (
         data.title.strip(),
-        data.description.strip(),
+        description,
         start,
         end,
         data.state,

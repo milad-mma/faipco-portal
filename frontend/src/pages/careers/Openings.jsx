@@ -10,6 +10,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+import LetterEditor from "../../components/oa/LetterEditor";
 import JalaliCalendarField from "../../components/JalaliCalendarField";
 import { apiClient } from "../../api/client";
 import { errorText } from "./Fields";
@@ -59,7 +60,7 @@ export default function Openings({ ws, refresh }) {
     apiClient.get("/careers/reviewers/"+edit.site_id).then(r=>{if(current)setReviewers(r.data);}).catch(e=>{if(current)fail(errorText(e));});
     return ()=>{current=false;};
   },[edit?.id,edit?.site_id,ws.admin]);
-  const change = (k, v) => set({ ...edit, [k]: v });
+  const change = (k, v) => set(current => ({ ...current, [k]: v }));
   async function save(e) {
     e.preventDefault();
     wait(true);
@@ -100,14 +101,10 @@ export default function Openings({ ws, refresh }) {
                 </MenuItem>
               ))}
             </TextField>
-            <TextField
-              required
-              multiline
-              minRows={3}
-              label="شرح موقعیت و شرایط همکاری"
-              value={edit.description}
-              onChange={(e) => change("description", e.target.value)}
-            />
+            <Stack spacing={1}>
+              <Typography variant="subtitle1" fontWeight={700}>شرح موقعیت و شرایط همکاری</Typography>
+              <LetterEditor value={edit.description_html} onChange={(html) => change("description_html", html)} />
+            </Stack>
             <JalaliCalendarField
               label="شروع ثبت درخواست"
               required
@@ -144,11 +141,11 @@ export default function Openings({ ws, refresh }) {
             {edit.id&&<FormControlLabel control={<Checkbox checked={!!edit.refresh_forms} onChange={e=>change("refresh_forms",e.target.checked)}/>} label="به‌روزرسانی فرم‌های این آگهی به آخرین نسخه منتشرشده"/>}
             {ws.admin && edit.id && <TextField select label="مسئول رسیدگی به آگهی" value={edit.owner_id} onChange={e=>change("owner_id",e.target.value)}>
              {!reviewers.some(r=>r.id===edit.owner_id)&&<MenuItem value={edit.owner_id}>کارشناس {edit.owner_id}</MenuItem>}{reviewers.map(r=><MenuItem key={r.id} value={r.id}>{r.username}</MenuItem>)}</TextField>}
-            <Stack direction="row">
+            <Stack direction="row" flexWrap="wrap" gap={1}>
               <Button disabled={busy} type="submit" variant="contained">
                 ذخیره موقعیت
               </Button>
-              <Button onClick={() => set(null)}>انصراف</Button>
+              <Button variant="outlined" onClick={() => set(null)}>انصراف</Button>
             </Stack>
           </Stack>
         </form>
@@ -161,6 +158,7 @@ export default function Openings({ ws, refresh }) {
               set({
                 title: "",
                 description: "",
+                description_html: "",
                 site_id: ws.sites[0]?.id || "",
                 state: "draft",
                 starts: "",
@@ -184,9 +182,13 @@ export default function Openings({ ws, refresh }) {
                   ]
                 }
               </Typography>
-              <Button
+              <Button variant="outlined"
                 onClick={() =>
-                  set({ ...o, form_ids: o.forms.map((f) => f.id) })
+                  set({ ...o, description_html: o.description_html ?? o.description.split(/\r?\n/).map(line => {
+                    const node = document.createElement("p");
+                    node.textContent = line;
+                    return node.outerHTML;
+                  }).join(""), form_ids: o.forms.map((f) => f.id) })
                 }
               >
                 ویرایش موقعیت

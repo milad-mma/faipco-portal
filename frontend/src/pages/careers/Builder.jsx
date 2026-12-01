@@ -1,5 +1,5 @@
 import JalaliCalendarField from "../../components/JalaliCalendarField";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
   Button,
@@ -42,8 +42,13 @@ function Select({ label, value, onChange, items }) {
     </TextField>
   );
 }
-function FieldEditor({ rows, setRows, nested = false }) {
+function FieldEditor({ rows, setRows, nested = false, issue }) {
   const [active, setActive] = useState(null);
+  useEffect(() => {
+    if (!issue?.path.length) return;
+    const index = issue.path[0];
+    setActive(rows[index]?.key);
+  }, [issue?.stamp]);
   const move = (i, j) => {
     const copy = rows.slice();
     [copy[i], copy[j]] = [copy[j], copy[i]];
@@ -52,6 +57,7 @@ function FieldEditor({ rows, setRows, nested = false }) {
   return (
     <Stack spacing={1.5}>
       {rows.map((f, i) => {
+        const affected = issue?.path[0] === i;
         const update = (diff) =>
           setRows(rows.map((q, j) => (i === j ? { ...q, ...diff } : q)));
         const previous = rows.slice(0, i),
@@ -65,24 +71,27 @@ function FieldEditor({ rows, setRows, nested = false }) {
           />
         );
         return (
-          <Paper key={f.key} variant="outlined" sx={{ p: 2 }}>
+          <Paper key={f.key} variant="outlined" sx={{ p: 2, borderColor: affected ? "error.main" : undefined }}>
+            {affected && issue.path.length === 1 && (
+              <Alert severity="error" ref={(el) => el?.scrollIntoView({ block: "nearest" })}>{issue.message}</Alert>
+            )}
             <Stack spacing={1.5}>
-              <Stack direction="row" flexWrap="wrap" alignItems="center">
-                <Button
+              <Stack direction="row" flexWrap="wrap" gap={1} alignItems="center">
+                <Button variant="outlined"
                   onClick={() => setActive(active === f.key ? null : f.key)}
                 >
                   {f.label || "فیلد جدید"} · {types[f.type]}
                 </Button>
-                <Button disabled={!i} onClick={() => move(i, i - 1)}>
+                <Button variant="outlined" disabled={!i} onClick={() => move(i, i - 1)}>
                   بالا
                 </Button>
-                <Button
+                <Button variant="outlined"
                   disabled={i === rows.length - 1}
                   onClick={() => move(i, i + 1)}
                 >
                   پایین
                 </Button>
-                <Button
+                <Button variant="outlined"
                   onClick={() => {
                     const copy = {
                       ...structuredClone(f),
@@ -99,7 +108,7 @@ function FieldEditor({ rows, setRows, nested = false }) {
                 >
                   کپی
                 </Button>
-                <Button
+                <Button variant="outlined"
                   color="error"
                   onClick={() => setRows(rows.filter((q) => q.key !== f.key))}
                 >
@@ -256,9 +265,9 @@ function FieldEditor({ rows, setRows, nested = false }) {
                       />
                     </>
                   )}
-                  {previous.some((q) =>
+                  {(f.when || previous.some((q) =>
                     ["select", "yesno", "multi"].includes(q.type),
-                  ) && (
+                  )) && (
                     <Select
                       label="نمایش مشروط به پاسخ"
                       value={f.when}
@@ -270,17 +279,21 @@ function FieldEditor({ rows, setRows, nested = false }) {
                           )
                           .map((q) => [q.key, q.label]),
                       ]}
-                      onChange={(when) => update({ when, equals: "" })}
+                      onChange={(when) => {
+                        const source = previous.find(q => q.key === when);
+                        const values = source?.type === "yesno" ? ["بله", "خیر"] : source?.options || [];
+                        update({ when, equals: values.includes(f.equals) ? f.equals : "" });
+                      }}
                     />
                   )}
                   {controller && (
                     <Select
                       label="پاسخ مورد انتظار"
                       value={f.equals}
-                      items={(controller.type === "yesno"
+                      items={[["", "انتخاب پاسخ"], ...(controller.type === "yesno"
                         ? ["بله", "خیر"]
                         : controller.options || []
-                      ).map((o) => [o, o])}
+                      ).map((o) => [o, o])]}
                       onChange={(equals) => update({ equals })}
                     />
                   )}
@@ -289,6 +302,7 @@ function FieldEditor({ rows, setRows, nested = false }) {
                       rows={f.children || []}
                       setRows={(children) => update({ children })}
                       nested
+                      issue={affected ? { ...issue, path: issue.path.slice(1) } : null}
                     />
                   )}
                 </>
@@ -313,6 +327,7 @@ function FieldEditor({ rows, setRows, nested = false }) {
 
 export default function Builder({ ws, refresh }) {
   const [edit, setEdit] = useState(null),
+    [issue, setIssue] = useState(null),
     [preview, show] = useState(false),
     [mobile, narrow] = useState(false),
     [answers, answer] = useState({}),
@@ -320,11 +335,13 @@ export default function Builder({ ws, refresh }) {
     [busy, wait] = useState(false);
   const start = (def, id = null, version = 0) => {
     setEdit({ id, edit_version: version, definition: structuredClone(def) });
+    setIssue(null);
     show(false);
     answer({});
     fail("");
   };
   async function save(publish) {
+    setIssue(null);
     wait(true);
     fail("");
     try {
@@ -332,7 +349,28 @@ export default function Builder({ ws, refresh }) {
       await refresh();
       setEdit(null);
     } catch (e) {
-      fail(errorText(e));
+      const detail = e.validationDetails || e.response?.data?.detail;
+      let found = detail?.path ? detail : null;
+      if (Array.isArray(detail)) {
+        const err = detail.find(d => d.loc?.includes("fields"));
+        if (err) {
+          const path = err.loc.filter(Number.isInteger);
+          let rows = edit.definition.fields;
+          const labels = path.map(i => {
+            const field = rows?.[i];
+            rows = field?.children;
+            return (i + 1) + ". " + (field?.label || "بدون عنوان");
+          });
+          const prop = err.loc.at(-1);
+          found = { path, message: labels.join(" / ") + " — " +
+            ({ label: "عنوان سؤال را وارد یا اصلاح کنید.", options: "گزینه‌های سؤال را بررسی کنید." }[prop] || err.msg) };
+        }
+      }
+      if (found?.path.length) {
+        setIssue({ ...found, stamp: Date.now() });
+        show(false);
+      }
+      fail(found?.message || errorText(e));
     } finally {
       wait(false);
     }
@@ -374,7 +412,7 @@ export default function Builder({ ws, refresh }) {
               spacing={2}
               sx={{ width: mobile ? "min(100%, 390px)" : "100%" }}
             >
-              <Button onClick={() => narrow(!mobile)}>
+              <Button variant="outlined" onClick={() => narrow(!mobile)}>
                 {mobile ? "نمایش دسکتاپ" : "نمایش موبایل"}
               </Button>
               <Fields
@@ -385,17 +423,18 @@ export default function Builder({ ws, refresh }) {
             </Stack>
           ) : (
             <FieldEditor
+              issue={issue}
               rows={edit.definition.fields}
               setRows={(fields) =>
-                setEdit({ ...edit, definition: { ...edit.definition, fields } })
+                { setIssue(null); fail(""); setEdit({ ...edit, definition: { ...edit.definition, fields } }); }
               }
             />
           )}
           <Stack direction="row" flexWrap="wrap" gap={1}>
-            <Button onClick={() => show(!preview)}>
+            <Button variant="outlined" onClick={() => show(!preview)}>
               {preview ? "ویرایش" : "پیش‌نمایش متقاضی"}
             </Button>
-            <Button disabled={busy} onClick={() => save(false)}>
+            <Button variant="outlined" disabled={busy} onClick={() => save(false)}>
               ذخیره پیش‌نویس
             </Button>
             <Button
@@ -405,12 +444,12 @@ export default function Builder({ ws, refresh }) {
             >
               انتشار نسخه
             </Button>
-            <Button onClick={() => setEdit(null)}>بستن</Button>
+            <Button variant="outlined" onClick={() => setEdit(null)}>بستن</Button>
           </Stack>
         </>
       ) : (
         <>
-          <Stack direction="row" gap={1}>
+          <Stack direction="row" flexWrap="wrap" gap={1}>
             <Button
               variant="contained"
               onClick={() => start({ title: "", fields: [] })}
@@ -430,11 +469,11 @@ export default function Builder({ ws, refresh }) {
                 {f.revision ? "نسخهٔ منتشرشده " + f.revision : "پیش‌نویس"}
               </Typography>
               {f.draft && (
-                <Button onClick={() => start(f.draft, f.id, f.edit_version)}>
+                <Button variant="outlined" onClick={() => start(f.draft, f.id, f.edit_version)}>
                   ویرایش فرم
                 </Button>
               )}
-              <Button onClick={() => start(f.published || f.draft)}>
+              <Button variant="outlined" onClick={() => start(f.published || f.draft)}>
                 ساخت کپی
               </Button>
             </Paper>

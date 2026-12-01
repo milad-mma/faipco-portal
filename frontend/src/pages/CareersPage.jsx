@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Alert,
+  Box,
   Button,
   Card,
   CardContent,
@@ -10,8 +11,21 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
+import BrandLogo from "../components/BrandLogo";
 import { apiClient } from "../api/client";
 import { Fields, visible, errorText } from "./careers/Fields";
+
+function OpeningDescription({ opening, fallback }) {
+  return opening.description_html ? (
+    <Box dir="rtl" sx={{
+      overflowX: "auto", overflowWrap: "anywhere", lineHeight: 1.9,
+      "& p": { my: 0.5, minHeight: "1em" }, "& ul, & ol": { paddingInlineStart: 3 },
+      "& table": { borderCollapse: "collapse", width: "100%" },
+      "& th, & td": { border: 1, borderColor: "divider", px: 1, verticalAlign: "top" },
+      "& blockquote": { borderInlineStart: "3px solid", borderColor: "divider", mx: 0, px: 2 },
+    }} dangerouslySetInnerHTML={{ __html: opening.description_html }} />
+  ) : <Typography sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{opening.description || fallback}</Typography>;
+}
 
 export default function CareersPage() {
   const [page, setPage] = useState(null),
@@ -99,9 +113,12 @@ export default function CareersPage() {
   return (
     <Container maxWidth="md" dir="rtl" sx={{ py: { xs: 3, md: 6 } }}>
       <Stack spacing={3}>
-        <Typography variant="h4" component="h1">
+        <Stack direction="row" alignItems="center" gap={2}>
+          <BrandLogo surface="login" override={{ logo_source: "default", default_logo: "app_logo", logo_size_mobile: 48, logo_size_desktop: 64, frame: "none" }} alt="لوگوی پرتال" />
+          <Typography variant="h4" component="h1">
           {choice?.title || page?.title || "همکاری با ما"}
         </Typography>
+        </Stack>
         {error && <Alert severity="error">{error}</Alert>}
         {!page ? (
           <Typography>در حال دریافت اطلاعات…</Typography>
@@ -112,9 +129,7 @@ export default function CareersPage() {
         ) : choice ? (
           <form onSubmit={submit}>
             <Stack spacing={3}>
-              <Typography sx={{ whiteSpace: "pre-line" }}>
-                {choice.description || page.instructions}
-              </Typography>
+              <OpeningDescription opening={choice} fallback={page.instructions} />
               {stages.length > 1 && (
                 <Typography color="text.secondary">
                   مرحله {step + 1} از {stages.length}
@@ -156,16 +171,16 @@ export default function CareersPage() {
                   label="صحت اطلاعات درج‌شده را تأیید می‌کنم."
                 />
               )}
-              <Stack direction="row" spacing={2}>
+              <Stack direction="row" flexWrap="wrap" gap={1}>
                 <Button disabled={busy} variant="contained" type="submit">
                   {finalStep ? "ثبت درخواست" : "مرحله بعد"}
                 </Button>
                 {step > 0 && (
-                  <Button disabled={busy} onClick={() => setStep(step - 1)}>
+                  <Button variant="outlined" disabled={busy} onClick={() => setStep(step - 1)}>
                     مرحله قبل
                   </Button>
                 )}
-                <Button disabled={busy} onClick={() => select(null)}>
+                <Button variant="outlined" disabled={busy} onClick={() => select(null)}>
                   بازگشت به فرصت‌ها
                 </Button>
               </Stack>
@@ -188,18 +203,9 @@ export default function CareersPage() {
                     <Typography color="text.secondary">
                       {o.site_name} · مهلت ثبت تا {o.ends}
                     </Typography>
-                    <Typography
-                      sx={{
-                        display: "-webkit-box",
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: "vertical",
-                        overflow: "hidden",
-                      }}
-                    >
-                      {o.description}
-                    </Typography>
+                    <OpeningDescription opening={o} />
                     <Button
-                      sx={{ alignSelf: "start" }}
+                      variant="contained" sx={{ alignSelf: "start" }}
                       onClick={() => select(o)}
                     >
                       مشاهده و ثبت درخواست

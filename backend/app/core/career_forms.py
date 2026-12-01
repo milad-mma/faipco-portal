@@ -77,56 +77,70 @@ class Definition(BaseModel):
     fields: list[Question] = Field(max_length=100)
 
 
-def check_fields(fields, nested=False):
+def check_fields(fields, nested=False, parent=(), ancestors=()):
     seen = {}
-    for f in fields:
-        if f.key in seen or f.when and f.when not in seen:
-            invalid("شناسه تکراری یا شرط وابسته به سؤال نامعتبر")
-        if f.when and f.equals not in (
-            ["بله", "خیر"] if seen[f.when].type == "yesno" else seen[f.when].options
+    for index, field in enumerate(fields):
+        path = (*parent, index)
+        labels = (*ancestors, field.label)
+        try:
+            _check_question(field, seen, nested, path, labels)
+        except HTTPException as exc:
+            if not isinstance(exc.detail, str):
+                raise
+            location = " / ".join(f"{i + 1}. {label}" for i, label in zip(path, labels))
+            raise HTTPException(422, {"path": path, "message": f"{location} — {exc.detail}"}) from exc
+        seen[field.key] = field
+
+
+def _check_question(f, seen, nested, path, labels):
+    if f.key in seen:
+        invalid("شناسهٔ سؤال تکراری است")
+    if f.when and f.when not in seen:
+        invalid("در بخش نمایش مشروط، یکی از سؤال‌های قبل را انتخاب کنید یا «همیشه نمایش بده» را بزنید.")
+    if f.when and f.equals not in (
+        ["بله", "خیر"] if seen[f.when].type == "yesno" else seen[f.when].options
+    ):
+        invalid(f"برای شرط نمایش بر اساس «{seen[f.when].label}»، پاسخ مورد انتظار را از گزینه‌های فعلی آن انتخاب کنید.")
+    if f.after and (
+        f.after not in seen or seen[f.after].type != "date" or f.type != "date"
+    ):
+        invalid("مرجع مقایسه تاریخ معتبر نیست")
+    if f.type in ("multi", "select") and (
+        not f.options
+        or len(set(f.options)) != len(f.options)
+        or any(not x.strip() or len(x) > 160 for x in f.options)
+    ):
+        invalid("گزینه‌ها باید مشخص و یکتا باشند")
+    if f.minimum is not None and f.maximum is not None and f.minimum > f.maximum:
+        invalid("حداقل از حداکثر بیشتر است")
+    if f.type in ("text", "digits", "longtext", "multi", "group"):
+        cap = {"group": 20, "multi": 100}.get(f.type, 4000)
+        if any(
+            n is not None and (n < 0 or not n.is_integer() or n > cap)
+            for n in (f.minimum, f.maximum)
         ):
-            invalid("مقدار شرط در گزینه‌های سؤال قبلی وجود ندارد")
-        if f.after and (
-            f.after not in seen or seen[f.after].type != "date" or f.type != "date"
-        ):
-            invalid("مرجع مقایسه تاریخ معتبر نیست")
-        if f.type in ("multi", "select") and (
-            not f.options
-            or len(set(f.options)) != len(f.options)
-            or any(not x.strip() or len(x) > 160 for x in f.options)
-        ):
-            invalid("گزینه‌ها باید مشخص و یکتا باشند")
-        if f.minimum is not None and f.maximum is not None and f.minimum > f.maximum:
-            invalid("حداقل از حداکثر بیشتر است")
-        if f.type in ("text", "digits", "longtext", "multi", "group"):
-            cap = {"group": 20, "multi": 100}.get(f.type, 4000)
-            if any(
-                n is not None and (n < 0 or not n.is_integer() or n > cap)
-                for n in (f.minimum, f.maximum)
-            ):
-                invalid("محدودهٔ طول یا تعداد معتبر نیست")
-        if f.type == "date":
-            if f.earliest:
-                jalali(f.earliest)
-            if f.latest:
-                jalali(f.latest)
-            if f.earliest and f.latest and f.earliest > f.latest:
-                invalid("بازهٔ تاریخ معتبر نیست")
-        if f.role and (
-            nested
-            or f.role == "mobile"
-            and f.type != "digits"
-            or f.role == "name"
-            and f.type != "text"
-        ):
-            invalid("نقش نام یا موبایل با نوع فیلد سازگار نیست")
-        if f.type == "group":
-            if nested or not f.children:
-                invalid("گروه باید شامل فیلدهای ساده باشد")
-            check_fields(f.children, True)
-        elif f.children or nested and f.type == "pdf":
-            invalid("نوع زیر‌فیلد مجاز نیست")
-        seen[f.key] = f
+            invalid("محدودهٔ طول یا تعداد معتبر نیست")
+    if f.type == "date":
+        if f.earliest:
+            jalali(f.earliest)
+        if f.latest:
+            jalali(f.latest)
+        if f.earliest and f.latest and f.earliest > f.latest:
+            invalid("بازهٔ تاریخ معتبر نیست")
+    if f.role and (
+        nested
+        or f.role == "mobile"
+        and f.type != "digits"
+        or f.role == "name"
+        and f.type != "text"
+    ):
+        invalid("نقش نام یا موبایل با نوع فیلد سازگار نیست")
+    if f.type == "group":
+        if nested or not f.children:
+            invalid("گروه باید شامل فیلدهای ساده باشد")
+        check_fields(f.children, True, path, labels)
+    elif f.children or nested and f.type == "pdf":
+        invalid("نوع زیر‌فیلد مجاز نیست")
 
 
 def validate_answers(fields, answers, roles, uploads, prefix):

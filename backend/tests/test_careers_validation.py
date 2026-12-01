@@ -86,3 +86,15 @@ def test_faipco_template_can_publish():
         / "frontend/src/pages/careers/faipco-template.json"
     )
     check_fields(Definition.model_validate(json.loads(template.read_text())).fields)
+
+
+def test_publish_reports_group_and_dependent_question():
+    group = Question(key="work", type="group", label="سوابق", children=[
+        Question(key="active", type="yesno", label="شاغل هستید؟"),
+        Question(key="office", type="text", label="محل کار", when="active", equals=""),
+    ])
+    with pytest.raises(HTTPException) as error:
+        check_fields([group])
+    detail = error.value.detail
+    assert tuple(detail["path"]) == (0, 1)
+    assert all(s in detail["message"] for s in ("سوابق", "محل کار", "شاغل هستید؟"))

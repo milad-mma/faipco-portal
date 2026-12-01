@@ -125,6 +125,19 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
         )
         await req("POST", "openings", 2, opening, 403)
         oid = (await req("POST", "openings", body=opening))["id"]
+        public_opening = (await req("GET", "page"))["openings"][0]
+        assert public_opening["description_html"] is None
+        assert public_opening["description"] == opening["description"]
+        await req("POST", "openings", body={
+            **opening, "id": oid, "edit_version": 1, "description_html": "<p><br></p>"
+        }, expect=422)
+        await req("POST", "openings", body={
+            **opening, "id": oid, "edit_version": 1,
+            "description_html": "<p>شرایط</p><ul><li>تجربه</li></ul><script>bad()</script>",
+        })
+        formatted = (await req("GET", "page"))["openings"][0]
+        assert formatted["description_html"] == "<p>شرایط</p><ul><li>تجربه</li></ul>"
+        assert formatted["description"] == "شرایط تجربه"
         data = {
             **general,
             "opening_id": oid,
@@ -183,7 +196,7 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             "POST",
             "openings",
             4,
-            {**opening, "id": oid, "edit_version": 1, "owner_id": 3, "state": "closed"},
+            {**opening, "id": oid, "edit_version": 2, "owner_id": 3, "state": "closed"},
         )
         await req("GET", "applications/2", 1, expect=404)
         await req("GET", "applications/2", 3)

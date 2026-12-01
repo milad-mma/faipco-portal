@@ -74,6 +74,7 @@ class CareerOpening(Base):
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     title: Mapped[str] = mapped_column(String(160))
+    description_html: Mapped[str | None] = mapped_column(Text)
     description: Mapped[str] = mapped_column(Text)
     starts: Mapped[str] = mapped_column(String(10))
     ends: Mapped[str] = mapped_column(String(10))
