@@ -230,4 +230,10 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             },
             expect=201,
         )
+        await req("DELETE", "applications/2", 1, expect=404)
+        await req("DELETE", "applications/3", 1, expect=403)
+        await req("DELETE", "applications/2", 3)
+        assert not list(c.RESUME_DIR.glob("*.pdf"))
+        await req("GET", "applications/2", 3, expect=404)
+        await req("DELETE", "applications/3", 4)
     await eng.dispose()

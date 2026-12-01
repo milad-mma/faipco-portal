@@ -64,7 +64,8 @@ def test_upload_sample_and_reject_invalid_row_or_scope(monkeypatch):
         assert [(g.title, g.weight, len(g.questions)) for g in groups] == [
             ("کیفیت کار", 50, 14), ("همکاری", 30, 7), ("انضباط کاری", 20, 7)]
         assert [q.question_type.value for q in groups[1].questions] == list(TYPES.values())
-        assert all(sum(q.weight for q in g.questions) == 100 for g in groups)
+        assert [q.weight for q in groups[0].questions] == [60, 40] * 7
+        assert all(q.weight == 100 for q in groups[1].questions)
         assert [(o.label, o.score) for o in groups[0].questions[7].options] == [("بله", 0), ("خیر", 5)]
         for kind in TYPES.values():
             contents = (SAMPLE.parent / f"evaluation-{kind}.xlsx").read_bytes()
@@ -84,7 +85,9 @@ def test_upload_sample_and_reject_invalid_row_or_scope(monkeypatch):
             example = [cell.value for cell in sheet[2]]
             sheet.delete_rows(2, sheet.max_row)
             for title, weight in rows:
-                sheet.append([title, weight, *example[2:]])
+                sheet.append([title, weight, example[2], 0.375 if title == "کیفیت" else 100, *example[4:]])
+                if title == "کیفیت":
+                    sheet.cell(sheet.max_row, 4).number_format = "0.0%"
             stream = BytesIO()
             workbook.save(stream)
             return ("file", (part[1][0], stream.getvalue()))
@@ -96,7 +99,7 @@ def test_upload_sample_and_reject_invalid_row_or_scope(monkeypatch):
         session.expire_all()
         groups = session.get(EvaluationForm, response.json()["id"]).categories
         assert [(c.title, c.weight, len(c.questions)) for c in groups] == [("کیفیت", 60, 2), ("همکاری", 40, 1)]
-        assert [q.weight for q in groups[0].questions] == [50, 50]
+        assert [q.weight for q in groups[0].questions] == [37.5, 37.5]
         assert groups[1].questions[0].weight == 100
         conflict = with_groups(parts[-1], [("کیفیت", 50)])
         response = client.post("/forms/import-excel", data={"title": "تعارض"}, files=[first, conflict])
@@ -104,3 +107,21 @@ def test_upload_sample_and_reject_invalid_row_or_scope(monkeypatch):
         monkeypatch.setattr("app.core.site_permission_deps.get_sites_with_permission", AsyncMock(return_value={1}))
         assert upload(specimen).status_code == 403
         assert session.scalar(select(func.count(EvaluationForm.id))) == 3
+
+
+def test_previous_per_type_workbook_and_explicit_zero():
+    path = SAMPLE.parent / "evaluation-text.xlsx"
+    book = load_workbook(path)
+    book.active.delete_cols(4)
+    stream = BytesIO()
+    book.save(stream)
+    old = read_form_excel(stream.getvalue())
+    assert [q.weight for q in combine_form_files([old])[0]["questions"]] == [50, 50]
+
+    book = load_workbook(path)
+    book.active["D2"] = "۰٪"
+    book.active["D3"] = "۱۰۰٪"
+    stream = BytesIO()
+    book.save(stream)
+    parsed = read_form_excel(stream.getvalue())
+    assert [q.weight for q in combine_form_files([parsed])[0]["questions"]] == [0, 100]

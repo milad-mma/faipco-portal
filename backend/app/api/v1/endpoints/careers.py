@@ -335,6 +335,25 @@ async def get_application(
     }
 
 
+@router.delete("/applications/{application_id}")
+async def delete_application(application_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
+    case = await case_for(db, user, application_id, lock=True)
+    if not user.is_superuser and case.opening_id is None and case.claimed_by != user.id:
+        raise HTTPException(403, "حذف درخواست عمومی فقط برای مسئول پرونده یا مدیر کل مجاز است")
+    details = case.details or {}
+    names = [details.get("_resume_file"), *(details.get("_files") or {}).values()]
+    await db.delete(case)
+    await db.commit()
+    # Only unlink after commit so a rolled-back delete cannot lose a live attachment.
+    for name in set(n for n in names if isinstance(n, str)):
+        if re.fullmatch(r"[0-9a-f]{48}\.pdf", name):
+            try:
+                (RESUME_DIR / name).unlink(missing_ok=True)
+            except OSError:
+                logger.exception("Could not remove attachment %s for deleted recruitment application %d", name, application_id)
+    return {"ok": True}
+
+
 @router.put("/applications/{application_id}/review")
 async def review(
     application_id: int,

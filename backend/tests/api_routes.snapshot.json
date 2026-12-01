@@ -1,5 +1,5 @@
 {
-  "count": 567,
+  "count": 568,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -11,6 +11,7 @@
     "DELETE /api/v1/automation/signature/mine",
     "DELETE /api/v1/backup/retry-queue/{filename}",
     "DELETE /api/v1/bank-accounts/admin/banks/{bank_id}",
+    "DELETE /api/v1/careers/applications/{application_id}",
     "DELETE /api/v1/employees/{employee_id}/password",
     "DELETE /api/v1/family/me/documents/{document_id}",
     "DELETE /api/v1/feedback/prohibited-phrases/{phrase_id}",

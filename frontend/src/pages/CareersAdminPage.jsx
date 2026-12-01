@@ -8,6 +8,7 @@ import {
   Container,
   Dialog,
   DialogContent,
+  DialogActions,
   DialogTitle,
   MenuItem,
   Pagination,
@@ -105,6 +106,7 @@ export default function CareersAdminPage() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const canReview = selected && (selected.opening_id || selected.mine);
   return (
     <Container maxWidth="lg" dir="rtl" sx={{ py: 3 }}>
@@ -354,10 +356,32 @@ export default function CareersAdminPage() {
                 چاپ / ذخیره PDF
               </Button>
               <CareerPrintDocument record={selected} />
+              {(canReview || ws?.admin) && (
+                <Button variant="outlined" color="error" disabled={busy} onClick={() => setConfirmDelete(true)}>
+                  حذف درخواست
+                </Button>
+              )}
               <Button variant="outlined" onClick={() => open(null)}>بستن</Button>
             </Stack>
           )}
         </DialogContent>
+      </Dialog>
+      <Dialog open={confirmDelete && !!selected} onClose={() => !busy && setConfirmDelete(false)}>
+        <DialogTitle>حذف درخواست استخدام</DialogTitle>
+        <DialogContent>درخواست «{selected?.full_name}» و پیوست‌های آن برای همیشه حذف شوند؟</DialogContent>
+        <DialogActions>
+          <Button disabled={busy} onClick={() => setConfirmDelete(false)}>انصراف</Button>
+          <Button variant="contained" color="error" disabled={busy} onClick={() => run(async () => {
+            try {
+              await apiClient.delete("/careers/applications/" + selected.id);
+            } finally {
+              setConfirmDelete(false);
+            }
+            open(null);
+            if (num > 1 && list.items.length === 1) pageNum(num - 1);
+            else await load();
+          }, "درخواست استخدام حذف شد.")}>حذف قطعی</Button>
+        </DialogActions>
       </Dialog>
     </Container>
   );

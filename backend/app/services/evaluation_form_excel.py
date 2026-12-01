@@ -70,7 +70,17 @@ DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 CATEGORY_HEADERS = ("عنوان دسته‌بندی", "امتیاز دسته‌بندی")
 
 
-def simple_headers(option_count, prefix=(*CATEGORY_HEADERS, "عنوان سؤال")):
+QUESTION_WEIGHT = "وزن سؤال از ۱۰۰ درصد"
+
+
+def excel_weight(cell):
+    raw = str(cell.value or "").strip() if cell.value != 0 else "0"
+    if cell.data_type == "n" and "%" in (cell.number_format or "") and cell.value is not None:
+        raw = str((Decimal(str(cell.value)) * 100).normalize())
+    return number(raw.removesuffix("%").removesuffix("٪").strip(), QUESTION_WEIGHT, 0, 100)
+
+
+def simple_headers(option_count, prefix=(*CATEGORY_HEADERS, "عنوان سؤال", QUESTION_WEIGHT)):
     headers = list(prefix)
     for index in range(1, option_count + 1):
         suffix = str(index).translate(DIGITS)
@@ -113,6 +123,8 @@ def read_sheet(book, filename):
     else:
         if headers[:2] == CATEGORY_HEADERS:
             prefix = (*CATEGORY_HEADERS, "عنوان سؤال")
+            if headers[3:4] == (QUESTION_WEIGHT,):
+                prefix += (QUESTION_WEIGHT,)
         else:
             # Previous per-type workbooks start with an instruction above their header.
             headers = tuple(cell.value for cell in next(rows, ()))
@@ -141,14 +153,24 @@ def read_sheet(book, filename):
                 add_row(categories, values)
             else:
                 title, weight = "سؤال‌های ارزیابی", 100
-                if len(prefix) == 3:
+                explicit_weight = None
+                if QUESTION_WEIGHT in prefix:
+                    column = prefix.index(QUESTION_WEIGHT)
+                    if len(row) <= column or row[column].value is None:
+                        raise FormExcelError(f"«{QUESTION_WEIGHT}» را وارد کنید.")
+                    explicit_weight = excel_weight(row[column])
+                    del values[column]
+                if CATEGORY_HEADERS[0] in prefix:
                     start = prefix.index(CATEGORY_HEADERS[0])
                     title, raw_weight = values[start:start + 2]
                     if not 1 <= len(title) <= 255:
                         raise FormExcelError("عنوان دسته‌بندی را وارد کنید (حداکثر ۲۵۵ نویسه).")
                     weight = number(raw_weight, CATEGORY_HEADERS[1], 0, 100)
                     del values[start:start + 2]
-                questions.append((title, weight, simple_question(values, kind), filename, index))
+                question = simple_question(values, kind)
+                if explicit_weight is not None:
+                    question.weight = explicit_weight
+                questions.append((title, weight, question, filename, index))
         except FormExcelError as exc:
             raise FormExcelError(f"ردیف {index} — {exc}") from exc
     if not categories and not questions:
@@ -198,8 +220,14 @@ def combine_form_files(parsed):
             category["questions"].append(question)
     for category in grouped.values():
         questions = category["questions"]
-        share, remainder = divmod(10000, len(questions))
+        unspecified = [q for q in questions if "weight" not in q.model_fields_set]
+        if unspecified:
+            remaining = 10000 - sum(round(q.weight * 100) for q in questions)
+            if remaining < 0:
+                raise FormExcelError(f"دسته «{category['title']}» وزن کافی برای سؤال‌های فایل قدیمی ندارد.")
+            share, remainder = divmod(remaining, len(unspecified))
+            for index, question in enumerate(unspecified):
+                question.weight = (share + int(index < remainder)) / 100
         for index, question in enumerate(questions):
             question.sort_order = index
-            question.weight = (share + int(index < remainder)) / 100
     return list(grouped.values())
