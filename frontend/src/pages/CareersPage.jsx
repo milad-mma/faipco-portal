@@ -13,7 +13,7 @@ import {
 } from "@mui/material";
 import BrandLogo from "../components/BrandLogo";
 import { apiClient } from "../api/client";
-import { Fields, visible, errorText } from "./careers/Fields";
+import { Fields, errorText } from "./careers/Fields";
 
 function OpeningDescription({ opening, fallback }) {
   return opening.description_html ? (
@@ -26,6 +26,8 @@ function OpeningDescription({ opening, fallback }) {
     }} dangerouslySetInnerHTML={{ __html: opening.description_html }} />
   ) : <Typography sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{opening.description || fallback}</Typography>;
 }
+
+import { answerErrors, visible } from "./careers/answerErrors";
 
 export default function CareersPage() {
   const [page, setPage] = useState(null),
@@ -58,10 +60,14 @@ export default function CareersPage() {
       stepTitle: section || f.title,
     }));
   });
+  const [attempted, setAttempted] = useState(false);
+  const stage = stages[step];
+  const errors = stage ? answerErrors(stage.fields, answers[stage.id], files, String(stage.id)) : {};
   const finalStep = step >= stages.length - 1;
   function select(item) {
     setStep(0);
     choose(item);
+    setAttempted(false);
     fail("");
     agree(false);
     window.scrollTo(0, 0);
@@ -69,6 +75,16 @@ export default function CareersPage() {
   async function submit(e) {
     e.preventDefault();
     if (busy) return;
+    if (Object.keys(errors).length || (finalStep && !consent)) {
+      setAttempted(true);
+      requestAnimationFrame(() => {
+        const invalid = document.querySelector('[data-career-invalid="true"]');
+        invalid?.scrollIntoView({ block: "center" });
+        invalid?.querySelector('input:not([aria-hidden=true]),textarea,[role=combobox],button')?.focus({ preventScroll: true });
+      });
+      return;
+    }
+    setAttempted(false);
     if (!finalStep) {
       setStep(step + 1);
       window.scrollTo(0, 0);
@@ -127,7 +143,7 @@ export default function CareersPage() {
         ) : !page.is_open ? (
           <Alert severity="info">دریافت درخواست در حال حاضر بسته است.</Alert>
         ) : choice ? (
-          <form onSubmit={submit}>
+          <form noValidate onSubmit={submit}>
             <Stack spacing={3}>
               <OpeningDescription opening={choice} fallback={page.instructions} />
               {stages.length > 1 && (
@@ -142,7 +158,9 @@ export default function CareersPage() {
                       {f.stepTitle}
                     </Typography>
                     <Fields
+                      errors={attempted ? errors : {}}
                       fields={f.fields}
+                      showSectionTitles={!f.stepped}
                       prefix={String(f.id)}
                       answers={answers[f.id]}
                       change={(v) => setAnswers((a) => ({ ...a, [f.id]: v }))}
@@ -160,6 +178,7 @@ export default function CareersPage() {
                 onChange={(e) => trap(e.target.value)}
               />
               {finalStep && (
+                <Stack data-career-invalid={attempted && !consent ? "true" : undefined}>
                 <FormControlLabel
                   control={
                     <Checkbox
@@ -170,13 +189,15 @@ export default function CareersPage() {
                   }
                   label="صحت اطلاعات درج‌شده را تأیید می‌کنم."
                 />
+                {attempted && !consent && <Typography variant="caption" color="error" role="alert">برای ثبت درخواست، صحت اطلاعات را تأیید کنید.</Typography>}
+                </Stack>
               )}
               <Stack direction="row" flexWrap="wrap" gap={1}>
                 <Button disabled={busy} variant="contained" type="submit">
                   {finalStep ? "ثبت درخواست" : "مرحله بعد"}
                 </Button>
                 {step > 0 && (
-                  <Button variant="outlined" disabled={busy} onClick={() => setStep(step - 1)}>
+                  <Button variant="outlined" disabled={busy} onClick={() => { setAttempted(false); setStep(step - 1); }}>
                     مرحله قبل
                   </Button>
                 )}

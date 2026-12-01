@@ -1,3 +1,4 @@
+import { visible } from "./answerErrors";
 import { Fragment } from "react";
 import {
   Button,
@@ -24,15 +25,10 @@ export const types = {
   group: "گروه تکرارشونده",
   pdf: "پیوست PDF",
 };
-export function visible(f, answers) {
-  const value = answers[f.when];
-  return (
-    !f.when ||
-    (Array.isArray(value) ? value.includes(f.equals) : value === f.equals)
-  );
-}
 export function Fields({
   fields,
+  errors = {},
+  showSectionTitles = true,
   answers = {},
   change,
   prefix = "",
@@ -46,12 +42,15 @@ export function Fields({
         .map((f, i, list) => {
           const v = answers[f.key],
             set = (value) => change({ ...answers, [f.key]: value });
+          const path = prefix + "." + f.key;
+          const error = errors[path];
           const props = {
+            error: Boolean(error),
             fullWidth: true,
             label: f.label,
             required: f.required,
             helperText:
-              [f.hint, f.unit].filter(Boolean).join(" · ") || undefined,
+              error || [f.hint, f.unit].filter(Boolean).join(" · ") || undefined,
           };
           let input;
           if (f.type === "group") {
@@ -66,6 +65,8 @@ export function Fields({
                   <Paper variant="outlined" sx={{ p: 2 }} key={index}>
                     <Fields
                       fields={f.children}
+                      prefix={path + "." + index}
+                      errors={errors}
                       answers={row}
                       change={(next) =>
                         set(rows.map((r, j) => (j === index ? next : r)))
@@ -210,10 +211,15 @@ export function Fields({
           }
           return (
             <Fragment key={f.key}>
-              {f.section && list[i - 1]?.section !== f.section && (
+              {showSectionTitles && f.section && list[i - 1]?.section !== f.section && (
                 <Typography variant="h6">{f.section}</Typography>
               )}
-              {input}
+              <div data-career-invalid={error ? "true" : undefined}>
+                {input}
+                {error && ["pdf", "confirm", "group"].includes(f.type) && (
+                  <Typography color="error" variant="caption" role="alert">{error}</Typography>
+                )}
+              </div>
             </Fragment>
           );
         })}
