@@ -84,7 +84,7 @@
       "key": "national_id",
       "label": "کد ملی",
       "required": false,
-      "type": "digits",
+      "type": "national_id",
       "section": "مشخصات فردی"
     },
     {

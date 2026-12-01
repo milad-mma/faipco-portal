@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Alert,
+  Autocomplete,
   Button,
   Checkbox,
   FormControlLabel,
@@ -22,51 +23,38 @@ export function FormPicker({ ws, ids, change }) {
       .map((f) => [f.id, f.published.title]),
   ];
   return (
-    <Stack>
-      <Typography fontWeight={650}>فرم‌های متقاضی</Typography>
-      {options.map(([id, title]) => (
-        <FormControlLabel
-          key={id}
-          control={
-            <Checkbox
-              checked={ids.includes(id)}
-              onChange={(e) =>
-                change(
-                  e.target.checked ? [...ids, id] : ids.filter((n) => n !== id),
-                )
-              }
-            />
-          }
-          label={title}
-        />
-      ))}
-      {ids.length > 1 && (
-        <Typography variant="body2">
-          ترتیب نمایش بر اساس ترتیب انتخاب:{" "}
-          {ids.map((id) => options.find((o) => o[0] === id)?.[1]).join(" ← ")}
-        </Typography>
-      )}
-    </Stack>
+    <TextField select required label="فرم متقاضی" value={ids.length === 1 ? ids[0] : ""}
+      helperText={ids.length > 1 ? "برای جایگزینی انتخاب قبلی، یک فرم انتخاب کنید." : undefined}
+      onChange={e => change([e.target.value])}>
+      {options.map(([id, title]) => <MenuItem key={id} value={id}>{title}</MenuItem>)}
+    </TextField>
   );
 }
+
+function reviewerLabel(person) {
+  return person.personnel_code ? person.name + " — " + person.personnel_code : person.name + " (بدون کد پرسنلی)";
+}
+
 export default function Openings({ ws, refresh }) {
   const [edit, set] = useState(null),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
   const [reviewers,setReviewers]=useState([]);
   useEffect(()=>{
-    if(!ws.admin || !edit?.id)return;
+    setReviewers([]);
+    if (!edit?.site_id) return;
     let current=true;
     apiClient.get("/careers/reviewers/"+edit.site_id).then(r=>{if(current)setReviewers(r.data);}).catch(e=>{if(current)fail(errorText(e));});
     return ()=>{current=false;};
-  },[edit?.id,edit?.site_id,ws.admin]);
+  },[edit?.site_id]);
   const change = (k, v) => set(current => ({ ...current, [k]: v }));
   async function save(e) {
     e.preventDefault();
     wait(true);
     fail("");
     try {
-      await apiClient.post("/careers/openings", edit);
+      const { owner_id, reviewers: previousReviewers, ...payload } = edit;
+      await apiClient.post("/careers/openings", payload);
       await refresh();
       set(null);
     } catch (e) {
@@ -93,7 +81,7 @@ export default function Openings({ ws, refresh }) {
               disabled={!!edit.id}
               label="سایت"
               value={edit.site_id}
-              onChange={(e) => change("site_id", e.target.value)}
+              onChange={(e) => set({ ...edit, site_id: e.target.value, reviewer_ids: [ws.user_id], reviewers: [] })}
             >
               {ws.sites.map((s) => (
                 <MenuItem key={s.id} value={s.id}>
@@ -139,10 +127,16 @@ export default function Openings({ ws, refresh }) {
               ))}
             </TextField>
             {edit.id&&<FormControlLabel control={<Checkbox checked={!!edit.refresh_forms} onChange={e=>change("refresh_forms",e.target.checked)}/>} label="به‌روزرسانی فرم‌های این آگهی به آخرین نسخه منتشرشده"/>}
-            {ws.admin && edit.id && <TextField select label="مسئول رسیدگی به آگهی" value={edit.owner_id} onChange={e=>change("owner_id",e.target.value)}>
-             {!reviewers.some(r=>r.id===edit.owner_id)&&<MenuItem value={edit.owner_id}>کارشناس {edit.owner_id}</MenuItem>}{reviewers.map(r=><MenuItem key={r.id} value={r.id}>{r.username}</MenuItem>)}</TextField>}
+            <Autocomplete multiple filterSelectedOptions options={reviewers}
+              value={edit.reviewer_ids.map(id => reviewers.find(r => r.id === id) || edit.reviewers?.find(r => r.id === id)).filter(Boolean)}
+              isOptionEqualToValue={(a,b) => a.id === b.id}
+              getOptionLabel={reviewerLabel}
+              onChange={(_, people) => change("reviewer_ids", people.map(r => r.id))}
+              renderInput={params => <TextField {...params} label="مسئولان رسیدگی به آگهی"
+                helperText="با نام یا کد پرسنلی جست‌وجو کنید." />}
+              noOptionsText="کارشناس دیگری یافت نشد" />
             <Stack direction="row" flexWrap="wrap" gap={1}>
-              <Button disabled={busy} type="submit" variant="contained">
+              <Button disabled={busy || !edit.reviewer_ids.length || edit.form_ids.length !== 1 || !reviewers.length} type="submit" variant="contained">
                 ذخیره موقعیت
               </Button>
               <Button variant="outlined" onClick={() => set(null)}>انصراف</Button>
@@ -161,6 +155,7 @@ export default function Openings({ ws, refresh }) {
                 description_html: "",
                 site_id: ws.sites[0]?.id || "",
                 state: "draft",
+                reviewer_ids: [ws.user_id],
                 starts: "",
                 ends: "",
                 form_ids: [0],
@@ -182,9 +177,10 @@ export default function Openings({ ws, refresh }) {
                   ]
                 }
               </Typography>
-              <Button variant="outlined"
+              <Typography variant="body2">مسئولان رسیدگی: {o.reviewers.map(reviewerLabel).join("، ")}</Typography>
+              {(ws.admin || o.owner_id === ws.user_id) && <Button variant="outlined"
                 onClick={() =>
-                  set({ ...o, description_html: o.description_html ?? o.description.split(/\r?\n/).map(line => {
+                  set({ ...o, reviewer_ids: o.reviewers.map(r => r.id), description_html: o.description_html ?? o.description.split(/\r?\n/).map(line => {
                     const node = document.createElement("p");
                     node.textContent = line;
                     return node.outerHTML;
@@ -192,7 +188,7 @@ export default function Openings({ ws, refresh }) {
                 }
               >
                 ویرایش موقعیت
-              </Button>
+              </Button>}
             </Paper>
           ))}
         </>

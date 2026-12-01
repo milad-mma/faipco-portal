@@ -12,7 +12,8 @@ import struct
 from pathlib import Path
 from fastapi import UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import or_
+from app.models.employee import Employee
+from sqlalchemy import delete, or_
 from app.core.permission_grants import grants_subquery
 from app.core.ip_allowlist import get_client_ip
 from app.core.config import get_settings
@@ -29,6 +30,7 @@ from app.models.careers import (
     CareerPageSetting,
     CareerForm,
     CareerOpening,
+    CareerOpeningReviewer,
 )
 from app.models.site import Site
 from app.core.site_access import get_sites_with_permission
@@ -36,12 +38,13 @@ from app.core.oa_html import sanitize_html, plain_text
 from app.core.career_forms import (
     Definition,
     DEFAULT_FORM,
+    normalize_form,
     check_fields,
     validate_answers,
     jalali,
     today,
 )
-from app.services.career_access import visible_cases, recipients, grant_users
+from app.services.career_access import visible_cases, recipients, grant_users, assigned_openings
 from app.models.user import User
 
 router = APIRouter()
@@ -241,7 +244,7 @@ async def latest_application(
     db: AsyncSession = Depends(get_db), _user: User = Depends(require_hr)
 ):
     # Only a numeric id; no PII appears in polling/notifications.
-    owned = select(CareerOpening.id).where(CareerOpening.owner_id == _user.id)
+    owned = assigned_openings(_user.id)
     latest = await db.scalar(
         select(func.max(CareerApplication.id)).where(
             visible_cases(_user),
@@ -352,7 +355,7 @@ async def review(
 
 
 def general_forms(page):
-    return page.general_forms if page and page.general_forms else [DEFAULT_FORM]
+    return [normalize_form(f) for f in page.general_forms] if page and page.general_forms else [DEFAULT_FORM]
 
 
 async def case_for(db, user, case_id, lock=False):
@@ -402,11 +405,11 @@ def opening_out(row, site):
                 "site_id",
                 "starts",
                 "ends",
-                "forms",
                 "edit_version",
                 "state",
             )
         },
+        "forms": [normalize_form(f) for f in row.forms],
         "site_name": site,
     }
 
@@ -429,8 +432,17 @@ async def workspace(
         sq = sq.where(Site.id.in_(sites))
         oq = oq.where(Site.id.in_(sites))
     if not user.is_superuser:
-        oq = oq.where(CareerOpening.owner_id == user.id)
+        oq = oq.where(or_(CareerOpening.owner_id == user.id, CareerOpening.id.in_(assigned_openings(user.id))))
     forms = await db.scalars(select(CareerForm).order_by(CareerForm.id))
+    openings = (await db.execute(oq.order_by(CareerOpening.id.desc()))).all()
+    by_opening = {}
+    if openings:
+        rows = await db.execute(reviewer_profiles().add_columns(CareerOpeningReviewer.opening_id)
+            .join(CareerOpeningReviewer, CareerOpeningReviewer.user_id == User.id)
+            .where(CareerOpeningReviewer.opening_id.in_([o.id for o, _ in openings]))
+            .order_by(Employee.last_name, User.username))
+        for row in rows.mappings():
+            by_opening.setdefault(row.opening_id, []).append(reviewer_info(row))
     return {
         "global": sites is None,
         "admin": user.is_superuser,
@@ -441,10 +453,10 @@ async def workspace(
         "forms": [
             {
                 "id": f.id,
-                "draft": f.draft
+                "draft": normalize_form(f.draft)
                 if user.is_superuser or f.author_id == user.id
                 else None,
-                "published": f.published,
+                "published": normalize_form(f.published),
                 "revision": f.revision,
                 "edit_version": f.edit_version,
             }
@@ -452,19 +464,29 @@ async def workspace(
             if f.published or user.is_superuser or f.author_id == user.id
         ],
         "openings": [
-            {**opening_out(o, n), "owner_id":o.owner_id}
-            for o, n in await db.execute(oq.order_by(CareerOpening.id.desc()))
+            {**opening_out(o, n), "owner_id": o.owner_id, "reviewers": by_opening.get(o.id, [])}
+            for o, n in openings
         ],
     }
 
 
+def reviewer_profiles():
+    return select(User.id, User.username, Employee.first_name, Employee.last_name, Employee.personnel_code).select_from(User).outerjoin(Employee, User.employee_id == Employee.id)
+
+
+def reviewer_info(row):
+    name = " ".join(part for part in (row.first_name, row.last_name) if part)
+    return {"id": row.id, "username": row.username, "name": name or row.username, "personnel_code": row.personnel_code}
+
+
 @router.get("/reviewers/{site_id}")
-async def list_reviewers(site_id:int,db:AsyncSession=Depends(get_db),user:User=Depends(require_hr)):
-    if not user.is_superuser:
+async def list_reviewers(site_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
+    sites = await get_sites_with_permission(db, user, "careers.manage")
+    if sites is not None and site_id not in sites:
         raise HTTPException(403)
-    stmt=select(User.id,User.username).where(User.is_active.is_(True),
-        or_(User.is_superuser.is_(True),User.id.in_(grant_users(site_id)))).order_by(User.username)
-    return [dict(r) for r in (await db.execute(stmt)).mappings()]
+    stmt = reviewer_profiles().where(User.is_active.is_(True),
+        or_(User.is_superuser.is_(True), User.id.in_(grant_users(site_id)))).order_by(Employee.last_name, User.username)
+    return [reviewer_info(row) for row in (await db.execute(stmt)).mappings()]
 
 
 @router.post("/forms")
@@ -494,7 +516,7 @@ async def edit_form(
 
 
 class FormSelection(BaseModel):
-    form_ids: list[int] = Field(min_length=1, max_length=12)
+    form_ids: list[int] = Field(min_length=1, max_length=1)
 
 
 async def snapshots(db, ids, previous=()):
@@ -544,6 +566,7 @@ class OpeningEdit(FormSelection):
     ends: str
     state: Literal["draft", "published", "closed"]
     owner_id: int | None = None
+    reviewer_ids: list[int] | None = Field(default=None, min_length=1)
     refresh_forms: bool = False
 
 
@@ -572,8 +595,8 @@ async def edit_opening(
             raise HTTPException(422, "برای سایت دیگر، آگهی جداگانه بسازید")
     else:
         o = CareerOpening(site_id=site.id, owner_id=user.id, forms=[], edit_version=0)
-        db.add(o)
-    if data.owner_id and data.owner_id != o.owner_id:
+    transfer_owner = data.owner_id is not None and data.owner_id != o.owner_id
+    if transfer_owner:
         if not user.is_superuser:
             raise HTTPException(403)
         allowed = await db.scalar(
@@ -601,6 +624,21 @@ async def edit_opening(
         data.state,
     )
     o.edit_version += 1
+    db.add(o)
+    reviewer_ids = data.reviewer_ids
+    if reviewer_ids is None and (not data.id or transfer_owner):
+        reviewer_ids = [o.owner_id]
+    if reviewer_ids is not None:
+        selected = set(reviewer_ids)
+        eligible = await db.scalars(select(User.id).where(
+            User.id.in_(selected), User.is_active.is_(True),
+            or_(User.is_superuser.is_(True), User.id.in_(grant_users(site.id))),
+        ))
+        if set(eligible) != selected:
+            raise HTTPException(422, "مسئول رسیدگی باید فعال و دارای دسترسی استخدام در همین سایت باشد")
+        await db.flush()
+        await db.execute(delete(CareerOpeningReviewer).where(CareerOpeningReviewer.opening_id == o.id))
+        db.add_all(CareerOpeningReviewer(opening_id=o.id, user_id=uid) for uid in selected)
     await db.commit()
     return {"id": o.id}
 
@@ -630,7 +668,7 @@ async def submit(data, request, db, files):
             or not (await db.get(Site, o.site_id)).is_active
         ):
             raise HTTPException(409, "مهلت ثبت برای این موقعیت پایان یافته است")
-        forms = o.forms
+        forms = [normalize_form(f) for f in o.forms]
     if data.versions != [f"{s['id']}:{s['revision']}" for s in forms]:
         raise HTTPException(409, "فرم تغییر کرده است. نسخه جدید را باز کنید")
     if set(data.answers) - {str(s["id"]) for s in forms}:

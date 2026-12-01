@@ -160,7 +160,7 @@ export default function CareersAdminPage() {
             </Button>
             <FormPicker ws={ws} ids={general} change={setGeneral} />
             <Button variant="outlined"
-              disabled={busy || !general.length}
+              disabled={busy || general.length !== 1}
               onClick={() =>
                 run(
                   () =>
@@ -171,7 +171,7 @@ export default function CareersAdminPage() {
                 )
               }
             >
-              ذخیره فرم‌های عمومی
+              ذخیره فرم عمومی
             </Button>
           </Stack>
         )}

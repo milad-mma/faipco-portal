@@ -10,6 +10,7 @@ function message(f, value, answers) {
   if (value == null || value === "" || value === false || (Array.isArray(value) && !value.length)) {
     return f.required ? "تکمیل این فیلد الزامی است." : "";
   }
+  if (f.type === "national_id") return /^\d{10}$/.test(digits(value)) ? "" : "کد ملی باید دقیقاً ۱۰ رقم باشد.";
   let measure;
   let unit;
   if (f.type === "pdf") {

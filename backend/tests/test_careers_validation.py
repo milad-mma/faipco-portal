@@ -98,3 +98,16 @@ def test_publish_reports_group_and_dependent_question():
     detail = error.value.detail
     assert tuple(detail["path"]) == (0, 1)
     assert all(s in detail["message"] for s in ("سوابق", "محل کار", "شاغل هستید؟"))
+
+
+@pytest.mark.parametrize("old_type", ["digits", "number", "text", "national_id"])
+def test_national_id_preserves_zeroes_without_mobile_role(old_type):
+    field = Question(key="identifier", label="شماره ملی", type=old_type, role="mobile", minimum=11)
+    roles = {}
+    for value in ("0123456789", "۰۰۱۲۳۴۵۶۷۸", "٠٠٠١٢٣٤٥٦٧"):
+        saved = validate_answers([field], {"identifier": value}, roles, {}, "1")
+        assert saved["identifier"] == "".join(str(int(c)) for c in value)
+    assert roles == {}
+    for invalid_value in ("123456789", "09123456789", "001234567a", 1234567890):
+        with pytest.raises(HTTPException, match="۱۰ رقم"):
+            validate_answers([field], {"identifier": invalid_value}, {}, {}, "1")

@@ -15,6 +15,7 @@ import JalaliCalendarField from "../../components/JalaliCalendarField";
 export const types = {
   text: "متن کوتاه",
   longtext: "متن بلند",
+  national_id: "کد ملی (۱۰ رقم)",
   digits: "شماره و شناسه",
   number: "عدد",
   date: "تاریخ شمسی",
@@ -201,7 +202,7 @@ export function Fields({
                 value={v || ""}
                 onChange={(e) => set(e.target.value)}
                 inputProps={{
-                  inputMode: numeric ? "decimal" : "text",
+                  inputMode: f.type === "national_id" ? "numeric" : numeric ? "decimal" : "text",
                   maxLength: f.type !== "number" ? (f.maximum ?? 4000) : 30,
                   minLength:
                     f.type !== "number" ? (f.minimum ?? undefined) : undefined,

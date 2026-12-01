@@ -81,3 +81,9 @@ class CareerOpening(Base):
     state: Mapped[str] = mapped_column(String(12))
     forms: Mapped[list] = mapped_column(JSON)
     edit_version: Mapped[int] = mapped_column(default=1)
+
+
+class CareerOpeningReviewer(Base):
+    __tablename__ = "career_opening_reviewers"
+    opening_id: Mapped[int] = mapped_column(ForeignKey("career_openings.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)

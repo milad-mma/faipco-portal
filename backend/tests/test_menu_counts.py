@@ -11,7 +11,7 @@ def test_menu_counts_follow_action_and_permission_scope():
     with create_engine("sqlite://").connect() as conn:
         schema = {
             "sites": "id", "employees": "id, site_id, is_active", "users": "id, employee_id",
-            "family_profiles": "id, employee_id, status", "career_applications": "id, status, opening_id", "career_openings": "id, owner_id, site_id",
+            "family_profiles": "id, employee_id, status", "career_applications": "id, status, opening_id", "career_opening_reviewers": "opening_id,user_id", "career_openings": "id, owner_id, site_id",
             "loan_requests": "id, site_id, status", "advance_requests": "id, site_id, status",
             "feedback_messages": "id, sender_id, status, is_deleted",
             "feedback_replies": "id, feedback_id, created_at, is_from_sender",

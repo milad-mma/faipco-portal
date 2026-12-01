@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import jdatetime
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 FA = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
@@ -35,13 +35,45 @@ def today():
     return jdatetime.date.fromgregorian(date=local).strftime("%Y/%m/%d")
 
 
+def normalize_question(field):
+    # Recognize older recruitment fields, including renamed copies of mobile fields.
+    if not isinstance(field, dict):
+        return field
+    label = re.sub(r"[\s\u200c\u200f:*()]+", "", str(field.get("label", "")).replace("ك", "ک").replace("ي", "ی"))
+    if field.get("type") == "national_id" or (
+        field.get("type") in ("text", "digits", "number")
+        and label in {"کدملی", "شمارهملی", "کدملیمتقاضی", "شمارهملیمتقاضی", "کدملی۱۰رقمی", "کدملی10رقمی"}
+    ):
+        return {**field, "type": "national_id", "role": "", "minimum": None, "maximum": None}
+    return field
+
+
+def normalize_form(form):
+    if not form:
+        return form
+
+    def convert(field):
+        field = normalize_question(field)
+        if field.get("children"):
+            return {**field, "children": [convert(child) for child in field["children"]]}
+        return field
+
+    return {**form, "fields": [convert(field) for field in form["fields"]]}
+
+
 class Question(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_identifier(cls, value):
+        return normalize_question(value)
+
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     key: str = Field(pattern=r"^[a-z][a-zA-Z0-9_]{0,63}$")
     label: str = Field(min_length=1, max_length=160)
     type: Literal[
         "text",
         "longtext",
+        "national_id",
         "digits",
         "number",
         "date",
@@ -178,7 +210,11 @@ def validate_answers(fields, answers, roles, uploads, prefix):
         ):
             if not isinstance(v, str) or len(v) > 4000:
                 invalid(f.label + " نامعتبر است")
-        if f.type in ("text", "longtext", "digits"):
+        if f.type == "national_id":
+            if not isinstance(v, str) or not re.fullmatch("[0-9]{10}", v.translate(FA)):
+                invalid(f"{f.label} باید دقیقاً ۱۰ رقم باشد")
+            v = v.translate(FA)
+        elif f.type in ("text", "longtext", "digits"):
             if f.type == "digits":
                 v = v.translate(FA)
                 if not re.fullmatch("[0-9]+", v):
