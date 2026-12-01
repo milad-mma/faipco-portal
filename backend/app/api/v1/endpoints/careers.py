@@ -1,4 +1,6 @@
 """Careers: anonymous application, authenticated HR management and public copy."""
+
+from typing import Literal
 import hashlib
 import hmac
 import json
@@ -8,27 +10,46 @@ import secrets
 import socket
 import struct
 from pathlib import Path
-from fastapi import BackgroundTasks, File, Form, UploadFile
+from fastapi import UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import or_
 from app.core.permission_grants import grants_subquery
 from app.core.ip_allowlist import get_client_ip
 from app.core.config import get_settings
-from app.models.user import Permission
-from app.db.session import AsyncSessionLocal
 import re
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, func
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.deps import get_current_user, require_permission
+from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.models.careers import CareerApplication, CareerPageSetting
+from app.models.careers import (
+    CareerApplication,
+    CareerPageSetting,
+    CareerForm,
+    CareerOpening,
+)
+from app.models.site import Site
+from app.core.site_access import get_sites_with_permission
+from app.core.career_forms import (
+    Definition,
+    DEFAULT_FORM,
+    check_fields,
+    validate_answers,
+    jalali,
+    today,
+)
+from app.services.career_access import visible_cases, recipients, grant_users
 from app.models.user import User
 
 router = APIRouter()
-DEFAULT_PAGE = {"title": "همکاری با فواد الیاف", "introduction": "برای همکاری با شرکت فواد الیاف فرم زیر را تکمیل کنید.", "instructions": "درج اطلاعات صحیح ضروری است. تکمیل این فرم تعهدی برای استخدام ایجاد نمی‌کند.", "is_open": True}
+DEFAULT_PAGE = {
+    "title": "همکاری با فواد الیاف",
+    "introduction": "برای همکاری با شرکت فواد الیاف فرم زیر را تکمیل کنید.",
+    "instructions": "درج اطلاعات صحیح ضروری است. تکمیل این فرم تعهدی برای استخدام ایجاد نمی‌کند.",
+    "is_open": True,
+}
 STATUSES = {"new", "reviewing", "interview", "accepted", "rejected", "archived"}
 
 
@@ -39,39 +60,26 @@ class CareerPageIn(BaseModel):
     is_open: bool = True
 
 
-class CareerSubmitIn(BaseModel):
-    full_name: str = Field(min_length=3, max_length=160)
-    mobile: str = Field(pattern=r"^09\d{9}$")
-    requested_position: str = Field(min_length=2, max_length=160)
-    details: dict = Field(default_factory=dict)
-    consent: bool
-    # Hidden honeypot - should remain empty on real browser forms
-    website: str = Field(default="", max_length=100)
-
-    @field_validator("details")
-    @classmethod
-    def limit_data(cls, v):
-        import json
-        if len(json.dumps(v, ensure_ascii=False)) > 30000:
-            raise ValueError("حجم اطلاعات فرم بیش از حد مجاز است")
-        return v
-
-
 class HrReviewIn(BaseModel):
     status: str
     hr_note: str = Field(default="", max_length=8000)
 
 
-# The recruitment application contains sensitive personal/medical data. A grant
-# MUST be global; grants scoped to one site do not expose all applicants.
-async def require_hr(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> User:
+async def require_hr(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> User:
     if user.is_superuser:
         return user
     g = grants_subquery()
-    allowed = await db.scalar(select(g.c.user_id).where(
-        g.c.user_id == user.id, g.c.code == "careers.manage", g.c.site_id.is_(None)).limit(1))
+    allowed = await db.scalar(
+        select(g.c.user_id)
+        .where(g.c.user_id == user.id, g.c.code == "careers.manage")
+        .limit(1)
+    )
     if allowed is None:
-        raise HTTPException(403, detail="دسترسی سراسری منابع انسانی برای پرونده‌های استخدامی لازم است")
+        raise HTTPException(
+            403, detail="دسترسی منابع انسانی برای پرونده‌های استخدامی لازم است"
+        )
     return user
 
 
@@ -81,54 +89,6 @@ RESUME_DIR = Path(get_settings().CAREERS_RESUME_DIR)
 MAX_RESUME_BYTES = 3 * 1024 * 1024
 MAX_BODY_BYTES = 4 * 1024 * 1024
 RATE_WINDOW_MINUTES = 60
-
-
-async def queue_recruiter_notification(db: AsyncSession, application_id: int) -> None:
-    """Queue only to global HR grant holders; never expose applicant data."""
-    from app.services.push_dispatch import business_event_key, enqueue_event_push
-    g = grants_subquery()
-    ids = {int(x) for x in (await db.scalars(
-        select(g.c.user_id).join(User, User.id == g.c.user_id).where(
-            g.c.code == "careers.manage", g.c.site_id.is_(None), User.is_active.is_(True))
-    )).all()}
-    ids.update(int(x) for x in (await db.scalars(
-        select(User.id).where(User.is_superuser.is_(True), User.is_active.is_(True))
-    )).all())
-    await enqueue_event_push(db, ids, "/careers/admin", "درخواست استخدام جدیدی ثبت شده است.",
-                             event_key=business_event_key("careers", application_id, "submitted", "new"))
-
-
-def validate_application(payload: CareerSubmitIn) -> None:
-    if payload.website or not payload.consent or payload.details.get("accuracy_confirmed") is not True:
-        raise HTTPException(422, detail="درخواست یا تأییدیه آن معتبر نیست")
-    d = payload.details
-    if any(not isinstance(k, str) or len(k) > 80 or k.startswith("_") for k in d):
-        raise HTTPException(422, detail="کلیدهای فرم معتبر نیستند")
-    required = ("gender", "religion", "denomination", "city", "employment_type", "available_from", "education", "skills", "employed_now", "has_work_experience", "health_status", "had_surgery", "smokes")
-    if any(not isinstance(d.get(k), str) or not d[k].strip() for k in required):
-        raise HTTPException(422, detail="فیلدهای الزامی فرم کامل نشده‌اند")
-    values = {"gender": {"male", "female"}, "employment_type": {"fulltime", "parttime", "project"},
-              "employed_now": {"yes", "no"}, "has_work_experience": {"yes", "no"},
-              "health_status": {"healthy", "condition"}, "had_surgery": {"yes", "no"}, "smokes": {"yes", "no"}}
-    if any(d[k] not in choices for k, choices in values.items()):
-        raise HTTPException(422, detail="یکی از گزینه‌های انتخابی معتبر نیست")
-    if d["gender"] == "male":
-        if d.get("military_status") not in {"completed", "subject", "exempt", "serving"}:
-            raise HTTPException(422, detail="وضعیت نظام وظیفه الزامی است")
-        if d["military_status"] == "exempt" and not str(d.get("military_exemption_reason") or "").strip():
-            raise HTTPException(422, detail="علت معافیت الزامی است")
-    for key in ("work_history", "education_history", "training_history", "references", "dependents"):
-        rows = d.get(key, [])
-        if not isinstance(rows, list) or len(rows) > 12 or any(not isinstance(row, dict) for row in rows):
-            raise HTTPException(422, detail="تعداد یا ساختار سوابق معتبر نیست")
-        for row in rows:
-            if len(row) > 20 or any(not isinstance(k, str) or len(k)>80 or not isinstance(v, str) or len(v)>500 for k,v in row.items()):
-                raise HTTPException(422, detail="اطلاعات سابقه نامعتبر است")
-    if d["has_work_experience"] == "yes":
-        if not d.get("work_history") or not all(str(r.get("company") or "").strip() and str(r.get("position") or "").strip() for r in d["work_history"]):
-            raise HTTPException(422, detail="نام شرکت و سمت در سوابق کاری الزامی‌اند")
-    if any(len(str(v)) > 4000 for v in d.values() if isinstance(v, str)):
-        raise HTTPException(422, detail="طول برخی توضیحات بیش از حد مجاز است")
 
 
 def scan_pdf_with_clamav(content: bytes) -> None:
@@ -142,7 +102,7 @@ def scan_pdf_with_clamav(content: bytes) -> None:
             connection.connect(sock)
             connection.sendall(b"zINSTREAM\0")
             for offset in range(0, len(content), 65536):
-                chunk = content[offset:offset+65536]
+                chunk = content[offset : offset + 65536]
                 connection.sendall(struct.pack(">I", len(chunk)) + chunk)
             connection.sendall(struct.pack(">I", 0))
             reply = connection.recv(4096)
@@ -161,12 +121,23 @@ async def store_resume(file: UploadFile | None) -> str | None:
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(422, detail="رزومه باید PDF باشد")
     content = await file.read(MAX_RESUME_BYTES + 1)
-    if len(content) > MAX_RESUME_BYTES or len(content) < 8 or not content.startswith(b"%PDF-") or b"%%EOF" not in content[-2048:]:
+    if (
+        len(content) > MAX_RESUME_BYTES
+        or len(content) < 8
+        or not content.startswith(b"%PDF-")
+        or b"%%EOF" not in content[-2048:]
+    ):
         raise HTTPException(422, detail="فایل PDF نامعتبر یا بزرگ‌تر از ۳ مگابایت است")
-    if b"/JavaScript" in content or b"/JS " in content or b"/Launch" in content or b"/EmbeddedFile" in content:
+    if (
+        b"/JavaScript" in content
+        or b"/JS " in content
+        or b"/Launch" in content
+        or b"/EmbeddedFile" in content
+    ):
         raise HTTPException(422, detail="فایل PDF دارای محتوای فعال یا پیوست است")
     # Run blocking socket scan outside async event loop.
     import asyncio
+
     await asyncio.to_thread(scan_pdf_with_clamav, content)
     RESUME_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     stored = secrets.token_hex(24) + ".pdf"
@@ -181,40 +152,6 @@ async def store_resume(file: UploadFile | None) -> str | None:
     return stored
 
 
-async def save_application(payload: CareerSubmitIn, request: Request, db: AsyncSession, resume_name: str | None = None) -> int:
-    page = await get_page(db)
-    if page and not page.is_open:
-        raise HTTPException(403, detail="ثبت درخواست استخدام غیرفعال است")
-    validate_application(payload)
-    # Only use the actual peer IP. Never trust user-provided X-Forwarded-For.
-    ip = get_client_ip(request)
-    salt = get_settings().CAREERS_RATE_LIMIT_SECRET or get_settings().SECRET_KEY
-    digest = hmac.new(salt.encode(), ip.encode(), hashlib.sha256).hexdigest()
-    # PostgreSQL transaction locks make the rate limit and duplicate check race-safe.
-    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(digest))))
-    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(payload.mobile + payload.requested_position.strip()))))
-    recent = datetime.now(timezone.utc) - timedelta(minutes=RATE_WINDOW_MINUTES)
-    count = await db.scalar(select(func.count(CareerApplication.id)).where(CareerApplication.ip_digest == digest, CareerApplication.created_at >= recent))
-    if (count or 0) >= 3:
-        raise HTTPException(429, detail="تعداد درخواست‌های ثبت‌شده بیش از حد مجاز است")
-    # Avoid repeated applications with identical contact and job title over a short interval.
-    duplicate = await db.scalar(select(CareerApplication.id).where(
-        CareerApplication.mobile == payload.mobile, CareerApplication.requested_position == payload.requested_position.strip(),
-        CareerApplication.created_at >= datetime.now(timezone.utc) - timedelta(hours=24)).limit(1))
-    if duplicate:
-        raise HTTPException(429, detail="برای این شماره و عنوان شغلی اخیراً درخواستی ثبت شده است")
-    d = dict(payload.details)
-    if resume_name:
-        d["_resume_file"] = resume_name
-    record = CareerApplication(full_name=payload.full_name.strip(), mobile=payload.mobile,
-        requested_position=payload.requested_position.strip(), details=d, ip_digest=digest)
-    db.add(record)
-    await db.flush()
-    await queue_recruiter_notification(db, record.id)
-    await db.commit()
-    return record.id
-
-
 async def get_page(db):
     return await db.get(CareerPageSetting, 1)
 
@@ -222,11 +159,41 @@ async def get_page(db):
 @router.get("/page")
 async def public_page(db: AsyncSession = Depends(get_db)):
     record = await get_page(db)
-    return {k: getattr(record, k) for k in DEFAULT_PAGE} if record else DEFAULT_PAGE
+    copy = (
+        {k: getattr(record, k) for k in DEFAULT_PAGE} if record else dict(DEFAULT_PAGE)
+    )
+    openings = await db.execute(
+        select(CareerOpening, Site.name)
+        .join(Site)
+        .where(
+            Site.is_active.is_(True),
+            CareerOpening.state == "published",
+            CareerOpening.starts <= today(),
+            CareerOpening.ends >= today(),
+        )
+        .order_by(CareerOpening.ends, CareerOpening.id)
+    )
+    return {
+        **copy,
+        "general_forms": general_forms(record),
+        "openings": [opening_out(o, site) for o, site in openings]
+        if copy["is_open"]
+        else [],
+    }
 
 
 @router.put("/page")
-async def save_page(payload: CareerPageIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
+async def save_page(
+    payload: CareerPageIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_hr),
+):
+    if (
+        not user.is_superuser
+        and await get_sites_with_permission(db, user, "careers.manage") is not None
+    ):
+        raise HTTPException(403)
+    await db.execute(select(func.pg_advisory_xact_lock(1751000160)))
     record = await get_page(db)
     if record is None:
         record = CareerPageSetting(id=1, **payload.model_dump(), updated_by=user.id)
@@ -239,66 +206,50 @@ async def save_page(payload: CareerPageIn, db: AsyncSession = Depends(get_db), u
     return {"success": True}
 
 
-@router.post("/apply", status_code=201)
-async def apply(payload: CareerSubmitIn, request: Request, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
-    application_id = await save_application(payload, request, db)
-    return {"success": True, "message": "درخواست استخدام شما با موفقیت ثبت شد."}
-
-
-@router.post("/apply-with-resume", status_code=201)
-async def apply_with_resume(request: Request, background_tasks: BackgroundTasks,
-                            data: str = Form(..., max_length=32000), resume: UploadFile | None = File(None),
-                            db: AsyncSession = Depends(get_db)):
-    if len(data) > 32000:
-        raise HTTPException(413, detail="حجم فرم بیش از حد مجاز است")
-    try:
-        payload = CareerSubmitIn.model_validate_json(data)
-    except Exception:
-        raise HTTPException(422, detail="ساختار درخواست نامعتبر است")
-    validate_application(payload)
-    if request.headers.get("content-length"):
-        try:
-            if int(request.headers["content-length"]) > MAX_BODY_BYTES:
-                raise HTTPException(413, detail="حجم درخواست بیش از حد مجاز است")
-        except ValueError:
-            raise HTTPException(400, detail="اندازه درخواست نامعتبر است")
-    # Reject duplicate / throttled requests BEFORE writing candidate files.
-    ip = get_client_ip(request)
-    salt = get_settings().CAREERS_RATE_LIMIT_SECRET or get_settings().SECRET_KEY
-    digest = hmac.new(salt.encode(), ip.encode(), hashlib.sha256).hexdigest()
-    recent = datetime.now(timezone.utc) - timedelta(hours=1)
-    rate = await db.scalar(select(func.count(CareerApplication.id)).where(CareerApplication.ip_digest == digest, CareerApplication.created_at >= recent))
-    if (rate or 0) >= 3:
-        raise HTTPException(429, detail="تعداد درخواست‌های ثبت‌شده بیش از حد مجاز است")
-    name = await store_resume(resume)
-    try:
-        application_id = await save_application(payload, request, db, name)
-    except Exception:
-        if name:
-            (RESUME_DIR / name).unlink(missing_ok=True)
-        raise
-    return {"success": True, "message": "درخواست استخدام شما با موفقیت ثبت شد."}
-
-
 @router.get("/applications/{application_id}/resume")
-async def download_resume(application_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
-    a = await db.get(CareerApplication, application_id)
+async def download_resume(
+    application_id: int,
+    field: str = "",
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_hr),
+):
+    a = await case_for(db, user, application_id)
     if a is None:
         raise HTTPException(404, detail="درخواست یافت نشد")
-    name = (a.details or {}).get("_resume_file")
+    name = (
+        (a.details or {}).get("_files", {}).get(field)
+        if field
+        else (a.details or {}).get("_resume_file")
+    )
     if not isinstance(name, str) or not re.fullmatch(r"[0-9a-f]{48}\.pdf", name):
         raise HTTPException(404, detail="رزومه‌ای ثبت نشده است")
     path = RESUME_DIR / name
     if not path.is_file() or path.is_symlink():
         raise HTTPException(404, detail="فایل رزومه یافت نشد")
-    return FileResponse(path, media_type="application/octet-stream", filename="resume.pdf",
-        content_disposition_type="attachment", headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename="resume.pdf",
+        content_disposition_type="attachment",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
+    )
 
 
 @router.get("/latest")
-async def latest_application(db: AsyncSession = Depends(get_db), _user: User = Depends(require_hr)):
+async def latest_application(
+    db: AsyncSession = Depends(get_db), _user: User = Depends(require_hr)
+):
     # Only a numeric id; no PII appears in polling/notifications.
-    latest = await db.scalar(select(func.max(CareerApplication.id)))
+    owned = select(CareerOpening.id).where(CareerOpening.owner_id == _user.id)
+    latest = await db.scalar(
+        select(func.max(CareerApplication.id)).where(
+            visible_cases(_user),
+            or_(
+                CareerApplication.opening_id.is_(None),
+                CareerApplication.opening_id.in_(owned),
+            ),
+        )
+    )
     return {"latest_id": latest or 0}
 
 
@@ -308,37 +259,490 @@ async def careers_access(_user: User = Depends(require_hr)):
 
 
 @router.get("/applications")
-async def list_applications(page: int = 1, page_size: int = 20, status_filter: str | None = None,
-                            db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
+async def list_applications(
+    page: int = 1,
+    page_size: int = 20,
+    opening_id: int | None = None,
+    status_filter: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_hr),
+):
     page = max(page, 1)
     page_size = min(100, max(1, page_size))
-    query = select(CareerApplication)
-    count_query = select(func.count(CareerApplication.id))
+    query = select(CareerApplication).where(visible_cases(user))
+    count_query = select(func.count(CareerApplication.id)).where(visible_cases(user))
+    if opening_id is not None:
+        cond = CareerApplication.opening_id == (opening_id or None)
+        query = query.where(cond)
+        count_query = count_query.where(cond)
     if status_filter in STATUSES:
         query = query.where(CareerApplication.status == status_filter)
         count_query = count_query.where(CareerApplication.status == status_filter)
     total = await db.scalar(count_query)
-    items = (await db.scalars(query.order_by(CareerApplication.created_at.desc()).offset((page-1)*page_size).limit(page_size))).all()
-    return {"total": total, "items": [{"id": a.id, "full_name": a.full_name, "requested_position": a.requested_position,
-        "status": a.status, "created_at": a.created_at} for a in items]}
+    items = (
+        await db.scalars(
+            query.order_by(CareerApplication.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": a.id,
+                "full_name": a.full_name,
+                "requested_position": a.requested_position,
+                "status": a.status,
+                "created_at": a.created_at,
+            }
+            for a in items
+        ],
+    }
 
 
 @router.get("/applications/{application_id}")
-async def get_application(application_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
-    a = await db.get(CareerApplication, application_id)
+async def get_application(
+    application_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_hr),
+):
+    a = await case_for(db, user, application_id)
     if not a:
         raise HTTPException(404, detail="درخواست یافت نشد")
-    return {"id": a.id, "full_name": a.full_name, "mobile": a.mobile, "requested_position": a.requested_position,
-            "details": a.details, "status": a.status, "hr_note": a.hr_note, "created_at": a.created_at}
+    claimed_name = (
+        await db.scalar(select(User.username).where(User.id == a.claimed_by))
+        if a.claimed_by
+        else None
+    )
+    return {
+        "claimed_name": claimed_name,
+        "id": a.id,
+        "full_name": a.full_name,
+        "mobile": a.mobile,
+        "requested_position": a.requested_position,
+        "opening_id": a.opening_id,
+        "claimed_by": a.claimed_by,
+        "mine": a.claimed_by == user.id,
+        "details": {k: v for k, v in a.details.items() if k != "_files"},
+        "status": a.status,
+        "hr_note": a.hr_note,
+        "created_at": a.created_at,
+    }
 
 
 @router.put("/applications/{application_id}/review")
-async def review(application_id: int, payload: HrReviewIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
+async def review(
+    application_id: int,
+    payload: HrReviewIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_hr),
+):
     if payload.status not in STATUSES:
         raise HTTPException(422, detail="وضعیت نامعتبر است")
-    a = await db.get(CareerApplication, application_id)
+    a = await case_for(db, user, application_id, lock=True)
+    if a.opening_id is None and a.claimed_by != user.id:
+        raise HTTPException(409, "ابتدا رسیدگی به پرونده را بپذیرید")
     if not a:
         raise HTTPException(404, detail="درخواست یافت نشد")
     a.status, a.hr_note, a.changed_by = payload.status, payload.hr_note, user.id
     await db.commit()
     return {"success": True}
+
+
+def general_forms(page):
+    return page.general_forms if page and page.general_forms else [DEFAULT_FORM]
+
+
+async def case_for(db, user, case_id, lock=False):
+    q = select(CareerApplication).where(
+        CareerApplication.id == case_id, visible_cases(user)
+    )
+    case = await db.scalar(q.with_for_update() if lock else q)
+    if case is None:
+        raise HTTPException(404, "پرونده یافت نشد")
+    return case
+
+
+@router.post("/applications/{case_id}/claim")
+async def claim(
+    case_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)
+):
+    case = await case_for(db, user, case_id)
+    if case.opening_id:
+        raise HTTPException(409, "این پرونده مسئول موقعیت دارد")
+    if case.claimed_by == user.id:
+        return {"ok": True}
+    claimed = await db.scalar(
+        update(CareerApplication)
+        .where(
+            CareerApplication.id == case_id,
+            CareerApplication.claimed_by.is_(None),
+            CareerApplication.opening_id.is_(None),
+        )
+        .values(claimed_by=user.id, status="reviewing")
+        .returning(CareerApplication.id)
+    )
+    if claimed is None:
+        raise HTTPException(409, "این پرونده را کارشناس دیگری پذیرفته است")
+    await db.commit()
+    return {"ok": True}
+
+
+def opening_out(row, site):
+    return {
+        **{
+            k: getattr(row, k)
+            for k in (
+                "id",
+                "title",
+                "description",
+                "site_id",
+                "starts",
+                "ends",
+                "forms",
+                "edit_version",
+                "state",
+            )
+        },
+        "site_name": site,
+    }
+
+
+class FormEdit(BaseModel):
+    id: int | None = None
+    edit_version: int = 0
+    definition: Definition
+    publish: bool = False
+
+
+@router.get("/workspace")
+async def workspace(
+    db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)
+):
+    sites = await get_sites_with_permission(db, user, "careers.manage")
+    sq = select(Site.id, Site.name).where(Site.is_active.is_(True))
+    oq = select(CareerOpening, Site.name).join(Site)
+    if sites is not None:
+        sq = sq.where(Site.id.in_(sites))
+        oq = oq.where(Site.id.in_(sites))
+    if not user.is_superuser:
+        oq = oq.where(CareerOpening.owner_id == user.id)
+    forms = await db.scalars(select(CareerForm).order_by(CareerForm.id))
+    return {
+        "global": sites is None,
+        "admin": user.is_superuser,
+        "user_id": user.id,
+        "sites": [
+            dict(r) for r in (await db.execute(sq.order_by(Site.name))).mappings()
+        ],
+        "forms": [
+            {
+                "id": f.id,
+                "draft": f.draft
+                if user.is_superuser or f.author_id == user.id
+                else None,
+                "published": f.published,
+                "revision": f.revision,
+                "edit_version": f.edit_version,
+            }
+            for f in forms
+            if f.published or user.is_superuser or f.author_id == user.id
+        ],
+        "openings": [
+            {**opening_out(o, n), "owner_id":o.owner_id}
+            for o, n in await db.execute(oq.order_by(CareerOpening.id.desc()))
+        ],
+    }
+
+
+@router.get("/reviewers/{site_id}")
+async def list_reviewers(site_id:int,db:AsyncSession=Depends(get_db),user:User=Depends(require_hr)):
+    if not user.is_superuser:
+        raise HTTPException(403)
+    stmt=select(User.id,User.username).where(User.is_active.is_(True),
+        or_(User.is_superuser.is_(True),User.id.in_(grant_users(site_id)))).order_by(User.username)
+    return [dict(r) for r in (await db.execute(stmt)).mappings()]
+
+
+@router.post("/forms")
+async def edit_form(
+    data: FormEdit, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)
+):
+    if data.publish:
+        if not data.definition.fields:
+            raise HTTPException(422, "حداقل یک فیلد بسازید")
+        check_fields(data.definition.fields)
+    if data.id:
+        row = await db.get(CareerForm, data.id, with_for_update=True)
+        if not row or not (user.is_superuser or row.author_id == user.id):
+            raise HTTPException(404)
+        if row.edit_version != data.edit_version:
+            raise HTTPException(409, "فرم تغییر کرده است. دوباره باز کنید")
+    else:
+        row = CareerForm(author_id=user.id, revision=0, edit_version=0)
+        db.add(row)
+    row.draft = data.definition.model_dump()
+    row.edit_version += 1
+    if data.publish:
+        row.revision += 1
+        row.published = row.draft
+    await db.commit()
+    return {"id": row.id, "edit_version": row.edit_version}
+
+
+class FormSelection(BaseModel):
+    form_ids: list[int] = Field(min_length=1, max_length=12)
+
+
+async def snapshots(db, ids, previous=()):
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "فرم تکراری انتخاب شده است")
+    result = []
+    for fid in ids:
+        old = next((s for s in previous if s["id"] == fid), None)
+        if old:
+            result.append(old)
+        elif fid == 0:
+            result.append(DEFAULT_FORM)
+        else:
+            f = await db.get(CareerForm, fid)
+            if not f or not f.published:
+                raise HTTPException(422, "فرم منتشرشده یافت نشد")
+            result.append({"id": f.id, "revision": f.revision, **f.published})
+    return result
+
+
+@router.put("/general-forms")
+async def select_general(
+    data: FormSelection,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_hr),
+):
+    if await get_sites_with_permission(db, user, "careers.manage") is not None:
+        raise HTTPException(403)
+    await db.execute(select(func.pg_advisory_xact_lock(1751000160)))
+    page = await get_page(db)
+    if not page:
+        page = CareerPageSetting(id=1, **DEFAULT_PAGE)
+        db.add(page)
+    page.general_forms = await snapshots(db, data.form_ids)
+    await db.commit()
+    return {"ok": True}
+
+
+class OpeningEdit(FormSelection):
+    id: int | None = None
+    edit_version: int = 0
+    site_id: int
+    title: str = Field(min_length=2, max_length=160)
+    description: str = Field(min_length=1, max_length=8000)
+    starts: str
+    ends: str
+    state: Literal["draft", "published", "closed"]
+    owner_id: int | None = None
+    refresh_forms: bool = False
+
+
+@router.post("/openings")
+async def edit_opening(
+    data: OpeningEdit,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_hr),
+):
+    sites = await get_sites_with_permission(db, user, "careers.manage")
+    site = await db.get(Site, data.site_id)
+    if not site or not site.is_active or sites is not None and site.id not in sites:
+        raise HTTPException(403)
+    start, end = jalali(data.starts), jalali(data.ends)
+    if end < start:
+        raise HTTPException(422, "پایان مهلت قبل از شروع است")
+    if data.id:
+        o = await db.get(CareerOpening, data.id, with_for_update=True)
+        if not o or (
+            not user.is_superuser and (o.owner_id != user.id or o.site_id != site.id)
+        ):
+            raise HTTPException(404)
+        if o.edit_version != data.edit_version:
+            raise HTTPException(409, "آگهی تغییر کرده است")
+        if o.site_id != site.id:
+            raise HTTPException(422, "برای سایت دیگر، آگهی جداگانه بسازید")
+    else:
+        o = CareerOpening(site_id=site.id, owner_id=user.id, forms=[], edit_version=0)
+        db.add(o)
+    if data.owner_id and data.owner_id != o.owner_id:
+        if not user.is_superuser:
+            raise HTTPException(403)
+        allowed = await db.scalar(
+            select(User.id).where(
+                User.id == data.owner_id,
+                User.is_active.is_(True),
+                or_(User.is_superuser.is_(True), User.id.in_(grant_users(site.id))),
+            )
+        )
+        if not allowed:
+            raise HTTPException(422, "کارشناس برای این سایت دسترسی ندارد")
+        o.owner_id = data.owner_id
+    with db.no_autoflush:
+        o.forms = await snapshots(db, data.form_ids, [] if data.refresh_forms else o.forms)
+    o.title, o.description, o.starts, o.ends, o.state = (
+        data.title.strip(),
+        data.description.strip(),
+        start,
+        end,
+        data.state,
+    )
+    o.edit_version += 1
+    await db.commit()
+    return {"id": o.id}
+
+
+class Submission(BaseModel):
+    opening_id: int | None = None
+    versions: list[str] = Field(max_length=12)
+    answers: dict
+    consent: bool
+    website: str = Field("", max_length=100)
+
+
+async def submit(data, request, db, files):
+    if data.website or not data.consent:
+        raise HTTPException(422, "تأیید صحت اطلاعات الزامی است")
+    page = await get_page(db)
+    if page and not page.is_open:
+        raise HTTPException(403, "ثبت درخواست بسته است")
+    forms = general_forms(page)
+    o = None
+    if data.opening_id is not None:
+        o = await db.get(CareerOpening, data.opening_id, with_for_update=True)
+        if (
+            not o
+            or o.state != "published"
+            or not o.starts <= today() <= o.ends
+            or not (await db.get(Site, o.site_id)).is_active
+        ):
+            raise HTTPException(409, "مهلت ثبت برای این موقعیت پایان یافته است")
+        forms = o.forms
+    if data.versions != [f"{s['id']}:{s['revision']}" for s in forms]:
+        raise HTTPException(409, "فرم تغییر کرده است. نسخه جدید را باز کنید")
+    if set(data.answers) - {str(s["id"]) for s in forms}:
+        raise HTTPException(422, "شناسهٔ فرم معتبر نیست")
+    roles, answers, used = {}, {}, set()
+    for s in forms:
+        fid = str(s["id"])
+        definition = Definition.model_validate(s)
+        values = validate_answers(
+            definition.fields,
+            data.answers.get(fid, {}),
+            roles,
+            {key: "PDF" for key in files},
+            fid,
+        )
+        used.update(
+            fid + "." + f.key
+            for f in definition.fields
+            if f.type == "pdf" and f.key in values
+        )
+        answers[fid] = values
+    if used != set(files):
+        raise HTTPException(422, "پیوست به فیلد فعال فرم مربوط نیست")
+    digest = hmac.new(
+        (
+            get_settings().CAREERS_RATE_LIMIT_SECRET or get_settings().SECRET_KEY
+        ).encode(),
+        get_client_ip(request).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(digest))))
+    now = datetime.now(timezone.utc)
+    if (
+        await db.scalar(
+            select(func.count(CareerApplication.id)).where(
+                CareerApplication.ip_digest == digest,
+                CareerApplication.created_at >= now - timedelta(hours=1),
+            )
+        )
+        >= 3
+    ):
+        raise HTTPException(429, "تعداد درخواست‌ها بیش از حد مجاز است")
+    mobile = roles.get("mobile", "")
+    if mobile:
+        await db.execute(
+            select(
+                func.pg_advisory_xact_lock(func.hashtext(mobile + str(data.opening_id)))
+            )
+        )
+        if await db.scalar(
+            select(CareerApplication.id)
+            .where(
+                CareerApplication.mobile == mobile,
+                CareerApplication.opening_id == data.opening_id,
+                CareerApplication.created_at >= now - timedelta(days=1),
+            )
+            .limit(1)
+        ):
+            raise HTTPException(429, "برای این موقعیت اخیراً درخواست ثبت کرده‌اید")
+    stored = {}
+    try:
+        for key, file in files.items():
+            stored[key] = await store_resume(file)
+            if not stored[key]:
+                raise HTTPException(422, "فایل نامعتبر است")
+        case = CareerApplication(
+            full_name=roles.get("name", "متقاضی"),
+            mobile=mobile,
+            requested_position=o.title if o else "همکاری عمومی",
+            opening_id=data.opening_id,
+            details={"forms": forms, "answers": answers, "_files": stored},
+            ip_digest=digest,
+        )
+        db.add(case)
+        await db.flush()
+        from app.services.push_dispatch import business_event_key, enqueue_event_push
+
+        await enqueue_event_push(
+            db,
+            await recipients(db, o),
+            "/careers/admin",
+            "درخواست استخدام جدیدی ثبت شده است.",
+            event_key=business_event_key("careers", case.id, "submitted", "new"),
+        )
+        await db.commit()
+    except Exception:
+        for name in stored.values():
+            if name:
+                (RESUME_DIR / name).unlink(missing_ok=True)
+        raise
+    return {"success": True}
+
+
+@router.post("/apply", status_code=201)
+async def apply(data: Submission, request: Request, db: AsyncSession = Depends(get_db)):
+    if len(json.dumps(data.answers, ensure_ascii=False)) > 32000:
+        raise HTTPException(413)
+    return await submit(data, request, db, {})
+
+
+@router.post("/apply-with-resume", status_code=201)
+async def apply_files(request: Request, db: AsyncSession = Depends(get_db)):
+    if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
+        raise HTTPException(413, "حجم مجموع فرم و پیوست‌ها از ۴ مگابایت بیشتر است")
+    async with request.form(max_files=12, max_fields=1) as form:
+        raw = form.get("data")
+        if not isinstance(raw, str) or len(raw) > 32000:
+            raise HTTPException(422, "اطلاعات فرم معتبر نیست")
+        try:
+            data = Submission.model_validate_json(raw)
+        except ValueError:
+            raise HTTPException(422, "اطلاعات فرم معتبر نیست")
+        files = {k: v for k, v in form.multi_items() if k != "data"}
+        if len(form.multi_items()) != len(files) + 1 or any(
+            not hasattr(v, "filename") for v in files.values()
+        ):
+            raise HTTPException(422, "فایل معتبر نیست")
+        if (
+            sum(v.size or 0 for v in files.values()) + len(raw.encode())
+            > MAX_BODY_BYTES
+        ):
+            raise HTTPException(413, "حجم مجموع پیوست‌ها بیش از حد مجاز است")
+        return await submit(data, request, db, files)

@@ -23,7 +23,16 @@ const PairTable = ({fields, data}) => <table className="career-print-table caree
 const GridTable = ({columns,rows}) => <table className="career-print-table"><thead><tr>{columns.map(([k,label])=><th key={k}>{label}</th>)}</tr></thead><tbody>{rows.length?rows.map((row,i)=><tr key={i}>{columns.map(([k])=><td key={k}>{display(row[k])}</td>)}</tr>):<tr><td colSpan={columns.length} className="career-empty-row">—</td></tr>}</tbody></table>;
 const Block = ({title,children}) => <section className="career-print-section"><h3>{title}</h3>{children}</section>;
 
+function RecordedFields({fields,answers}) {
+ return <table className="career-print-table"><tbody>{fields.filter(f=>Object.hasOwn(answers,f.key)).map(f=>
+ <tr key={f.key}><th>{f.label}</th><td>{f.type==="group"?answers[f.key].map((row,i)=><RecordedFields key={i} fields={f.children} answers={row}/>):
+ f.type==="multi"?answers[f.key].join("، "):f.type==="confirm"?"تأیید شد":String(answers[f.key])}</td></tr>)}</tbody></table>;
+}
 export default function CareerPrintDocument({record}) {
+ if(record?.details?.forms)return <article className="career-print-document"><header className="career-print-head"><h2>{record.requested_position}</h2>
+ <p>{record.full_name} · پرونده {record.id} · {new Date(record.created_at).toLocaleDateString("fa-IR")}</p></header>
+ {record.details.forms.map(form=><section className="career-print-section" key={form.id}><h3>{form.title} · نسخه {form.revision}</h3>
+ <RecordedFields fields={form.fields} answers={record.details.answers[form.id]||{}}/></section>)}{record.hr_note&&<p>نظر منابع انسانی: {record.hr_note}</p>}</article>;
  const d=record.details||{};
  const table=(i)=><Block key={TABLES[i][0]} title={TABLES[i][0]}><PairTable fields={TABLES[i][1]} data={d}/></Block>;
  const repeat=(i)=><Block key={REPEATS[i][0]} title={REPEATS[i][0]}><GridTable columns={REPEATS[i][2]} rows={Array.isArray(d[REPEATS[i][1]])?d[REPEATS[i][1]]:[]}/></Block>;

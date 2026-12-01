@@ -39,7 +39,13 @@ async def restrict_business_audience(db, job):
     if module == "login_security":
         return await _granted(db, ids, ("system.login_security",), any_site=True, superuser=True)
     if module == "careers":
-        return await _granted(db, ids, ("careers.manage",), global_only=True, superuser=True)
+        from app.models.careers import CareerApplication, CareerOpening
+        from app.services.career_access import recipients
+        case = await db.get(CareerApplication, int(object_id))
+        if case is None:
+            return set()
+        opening = await db.get(CareerOpening, case.opening_id) if case.opening_id else None
+        return ids & await recipients(db, opening)
     if module == "insurance" and kind == "left":
         return await _granted(db, ids, ("insurance.view", "insurance.manage"),
                               int(object_id) if object_id != "None" else None)

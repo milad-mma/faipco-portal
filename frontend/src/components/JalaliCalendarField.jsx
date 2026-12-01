@@ -27,6 +27,9 @@ export default function JalaliCalendarField({
   label,
   required,
   disableFuture = false,
+  disablePast = false,
+  minDate,
+  maxDate,
   minYear = 1300,
   clearable = true,
   size = "small",
@@ -65,7 +68,9 @@ export default function JalaliCalendarField({
   // روز هفته‌ی اول ماه؛ getDay: یکشنبه=۰ ← ستون شنبه=۰
   const firstCol = (jalaliToGregorian(view.jy, view.jm, 1).getDay() + 1) % 7;
   const cells = [...Array(firstCol).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)];
-  const isFuture = (d) => view.jy > today.jy || (view.jy === today.jy && (view.jm > today.jm || (view.jm === today.jm && d > today.jd)));
+  const todayKey = fmt(today.jy, today.jm, today.jd);
+  const unavailable = (key) => (disableFuture && key > todayKey) || (disablePast && key < todayKey)
+    || (minDate && key < minDate) || (maxDate && key > maxDate);
   const canNext = !disableFuture || view.jy < today.jy || (view.jy === today.jy && view.jm < today.jm);
 
   return (
@@ -147,7 +152,7 @@ export default function JalaliCalendarField({
               if (d === null) return <Box key={`e${i}`} />;
               const isSelected = selected && selected.jy === view.jy && selected.jm === view.jm && selected.jd === d;
               const isToday = today.jy === view.jy && today.jm === view.jm && today.jd === d;
-              const disabled = disableFuture && isFuture(d);
+              const disabled = Boolean(unavailable(fmt(view.jy, view.jm, d)));
               return (
                 <Button
                   key={d}
@@ -168,6 +173,7 @@ export default function JalaliCalendarField({
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
             <Button
               size="small"
+              disabled={Boolean(unavailable(todayKey))}
               onClick={() => {
                 onChange(fmt(today.jy, today.jm, today.jd));
                 setAnchor(null);

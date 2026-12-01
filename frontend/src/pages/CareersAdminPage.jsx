@@ -1,19 +1,370 @@
 import { useEffect, useState } from "react";
-import { Alert, Box, Button, Card, CardContent, Chip, Dialog, DialogContent, DialogTitle, MenuItem, Stack, Pagination, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from "@mui/material";
+import {
+  Alert,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  Container,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  MenuItem,
+  Pagination,
+  Stack,
+  Tab,
+  Tabs,
+  TextField,
+  Typography,
+} from "@mui/material";
 import { apiClient } from "../api/client";
+import Builder from "./careers/Builder";
+import Openings, { FormPicker } from "./careers/Openings";
+import { errorText } from "./careers/Fields";
 import CareerPrintDocument from "./CareerPrintDocument";
 
-const STATUS = {new:"جدید",reviewing:"در حال بررسی",interview:"دعوت به مصاحبه",accepted:"تأیید اولیه",rejected:"رد شده",archived:"بایگانی"};
-export default function CareersAdminPage(){
- const [pageNumber,setPageNumber]=useState(1),[total,setTotal]=useState(0),[statusFilter,setStatusFilter]=useState(""),[tab,setTab]=useState("list"),[page,setPage]=useState({title:"",introduction:"",instructions:"",is_open:true}),[items,setItems]=useState([]),[selected,setSelected]=useState(null),[error,setError]=useState(""),[success,setSuccess]=useState("");
- const load=async()=>{try{const [p,a]=await Promise.all([apiClient.get("/careers/page"),apiClient.get("/careers/applications",{params:{page:pageNumber,page_size:20,...(statusFilter?{status_filter:statusFilter}:{})}})]);setPage(p.data);setItems(a.data.items);setTotal(a.data.total||0);}catch(e){setError(e.response?.data?.detail||"خطا در دریافت اطلاعات");}};
- useEffect(()=>{load();},[pageNumber,statusFilter]);
- const open=async id=>{try{setSelected((await apiClient.get(`/careers/applications/${id}`)).data);}catch(e){setError("دریافت پرونده ناموفق بود");}};
- const downloadResume=async()=>{try{const r=await apiClient.get(`/careers/applications/${selected.id}/resume`,{responseType:"blob"}); const url=URL.createObjectURL(r.data);const a=document.createElement("a");a.href=url;a.download="resume.pdf";a.click();URL.revokeObjectURL(url);}catch(e){setError("دریافت رزومه امکان‌پذیر نبود");}};
- const savePage=async()=>{try{await apiClient.put("/careers/page",page);setSuccess("متن صفحه با موفقیت ذخیره شد.");}catch(e){setError(e.response?.data?.detail||"ذخیره ناموفق بود");}};
- const saveReview=async()=>{try{await apiClient.put(`/careers/applications/${selected.id}/review`,{status:selected.status,hr_note:selected.hr_note||""});setSuccess("تغییرات پرونده ذخیره شد.");setSelected(null);load();}catch(e){setError("خطا در ذخیره نظر منابع انسانی");}};
- return <Box dir="rtl" sx={{p:{xs:2,md:3}}}><Typography variant="h5" fontWeight={700} mb={2}>مدیریت درخواست‌های استخدام</Typography><Stack direction="row" spacing={1} useFlexGap mb={2}><Button variant={tab==="list"?"contained":"outlined"} onClick={()=>setTab("list")}>درخواست‌ها</Button><Button variant={tab==="page"?"contained":"outlined"} onClick={()=>setTab("page")}>ویرایش صفحه همکاری با ما</Button></Stack>{error&&<Alert sx={{mb:2}} severity="error" onClose={()=>setError("")}>{String(error)}</Alert>}{success&&<Alert sx={{mb:2}} severity="success" onClose={()=>setSuccess("")}>{success}</Alert>}
- {tab==="page"?<Card><CardContent><Stack spacing={2}><Typography variant="subtitle1">این متن‌ها بدون انتشار نسخه جدید در صفحه عمومی /careers نمایش داده می‌شوند.</Typography><TextField label="عنوان صفحه" value={page.title} onChange={e=>setPage(p=>({...p,title:e.target.value}))}/><TextField multiline minRows={5} label="متن معرفی" value={page.introduction} onChange={e=>setPage(p=>({...p,introduction:e.target.value}))}/><TextField multiline minRows={4} label="راهنمای تکمیل فرم / شرایط" value={page.instructions} onChange={e=>setPage(p=>({...p,instructions:e.target.value}))}/><TextField select label="وضعیت دریافت درخواست" value={String(page.is_open)} onChange={e=>setPage(p=>({...p,is_open:e.target.value==="true"}))}><MenuItem value="true">فعال</MenuItem><MenuItem value="false">غیرفعال</MenuItem></TextField><Button variant="contained" onClick={savePage}>ذخیره تغییرات</Button></Stack></CardContent></Card>:<Card><CardContent><Stack direction="row" alignItems="center" spacing={2} useFlexGap sx={{mb:2}}><TextField select size="small" label="وضعیت" value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPageNumber(1);}} sx={{minWidth:160}}><MenuItem value="">همه</MenuItem>{Object.entries(STATUS).map(([k,v])=><MenuItem key={k} value={k}>{v}</MenuItem>)}</TextField><Typography variant="body2" color="text.secondary">تعداد: {total}</Typography><Button onClick={load}>به‌روزرسانی</Button></Stack><Table size="small"><TableHead><TableRow><TableCell>نام متقاضی</TableCell><TableCell>عنوان شغلی</TableCell><TableCell>تاریخ</TableCell><TableCell>وضعیت</TableCell><TableCell>پرونده</TableCell></TableRow></TableHead><TableBody>{items.map(a=><TableRow key={a.id}><TableCell>{a.full_name}</TableCell><TableCell>{a.requested_position}</TableCell><TableCell>{new Date(a.created_at).toLocaleDateString("fa-IR")}</TableCell><TableCell><Chip size="small" label={STATUS[a.status]||a.status}/></TableCell><TableCell><Button onClick={()=>open(a.id)}>مشاهده / چاپ</Button></TableCell></TableRow>)}</TableBody></Table><Pagination sx={{mt:2,display:"flex",justifyContent:"center"}} page={pageNumber} count={Math.max(1,Math.ceil(total/20))} onChange={(_,value)=>setPageNumber(value)}/></CardContent></Card>}
- <Dialog open={!!selected} onClose={()=>setSelected(null)} maxWidth="lg" fullWidth><DialogTitle className="career-noprint">پرونده استخدام: {selected?.full_name}</DialogTitle><DialogContent>{selected&&<><Stack className="career-noprint" spacing={2} sx={{mb:3}}><TextField select label="وضعیت بررسی" value={selected.status} onChange={e=>setSelected(p=>({...p,status:e.target.value}))}>{Object.entries(STATUS).map(([v,l])=><MenuItem key={v} value={v}>{l}</MenuItem>)}</TextField><TextField multiline minRows={3} label="یادداشت و نظریه منابع انسانی" value={selected.hr_note||""} onChange={e=>setSelected(p=>({...p,hr_note:e.target.value}))}/><Stack direction="row" spacing={1} useFlexGap><Button onClick={saveReview} variant="contained">ذخیره نظر</Button><Button disabled={!selected?.details?._resume_file} variant="outlined" onClick={downloadResume}>دریافت رزومه</Button><Button variant="outlined" onClick={()=>window.open(`/careers/admin/print/${selected.id}`,"_blank","noopener,noreferrer")}>چاپ / ذخیره PDF</Button><Button onClick={()=>setSelected(null)}>بستن</Button></Stack></Stack></>}</DialogContent></Dialog>
- </Box>;
+const STATUS = {
+  new: "جدید",
+  reviewing: "در حال بررسی",
+  interview: "دعوت به مصاحبه",
+  accepted: "تأیید اولیه",
+  rejected: "رد شده",
+  archived: "بایگانی",
+};
+export default function CareersAdminPage() {
+  const [ws, setWs] = useState(null),
+    [page, setPage] = useState({}),
+    [general, setGeneral] = useState([]),
+    [tab, setTab] = useState("cases");
+  const [list, setList] = useState({ items: [], total: 0 }),
+    [num, pageNum] = useState(1),
+    [scope, filter] = useState(""),
+    [status, filterStatus] = useState("");
+  const [selected, open] = useState(null),
+    [error, fail] = useState(""),
+    [message, notify] = useState(""),
+    [busy, wait] = useState(false);
+  async function refresh() {
+    const [w, p] = await Promise.all([
+      apiClient.get("/careers/workspace"),
+      apiClient.get("/careers/page"),
+    ]);
+    setWs(w.data);
+    setPage(p.data);
+    setGeneral(p.data.general_forms.map((f) => f.id));
+  }
+  const params = {
+    page: num,
+    status_filter: status || undefined,
+    opening_id: scope === "" ? undefined : scope,
+  };
+  async function load() {
+    setList((await apiClient.get("/careers/applications", { params })).data);
+  }
+  useEffect(() => {
+    refresh().catch((e) => fail(errorText(e)));
+  }, []);
+  useEffect(() => {
+    let current = true;
+    apiClient
+      .get("/careers/applications", { params })
+      .then((r) => {
+        if (current) setList(r.data);
+      })
+      .catch((e) => {
+        if (current) fail(errorText(e));
+      });
+    return () => {
+      current = false;
+    };
+  }, [num, scope, status]);
+  async function run(action, msg) {
+    wait(true);
+    fail("");
+    notify("");
+    try {
+      await action();
+      if (msg) notify(msg);
+    } catch (e) {
+      fail(errorText(e));
+    } finally {
+      wait(false);
+    }
+  }
+  const view = (id) =>
+    apiClient.get("/careers/applications/" + id).then((r) => open(r.data));
+  const download = async (field) => {
+    const r = await apiClient.get(
+      "/careers/applications/" + selected.id + "/resume",
+      { params: { field }, responseType: "blob" },
+    );
+    const url = URL.createObjectURL(r.data);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "resume.pdf";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const canReview = selected && (selected.opening_id || selected.mine);
+  return (
+    <Container maxWidth="lg" dir="rtl" sx={{ py: 3 }}>
+      <Stack spacing={2}>
+        <Typography variant="h5">مدیریت استخدام</Typography>
+        <Tabs
+          variant="scrollable"
+          value={tab}
+          onChange={(_, t) => {
+            setTab(t);
+            fail("");
+            notify("");
+          }}
+        >
+          <Tab value="cases" label="درخواست‌ها" />
+          <Tab value="openings" label="موقعیت‌های شغلی" />
+          <Tab value="forms" label="فرم‌ساز" />
+          {ws?.global && <Tab value="general" label="صفحه و فرم عمومی" />}
+        </Tabs>
+        {error && <Alert severity="error">{error}</Alert>}
+        {message && <Alert severity="success">{message}</Alert>}
+        {ws && tab === "forms" && <Builder ws={ws} refresh={refresh} />}
+        {ws && tab === "openings" && <Openings ws={ws} refresh={refresh} />}
+        {ws && tab === "general" && (
+          <Stack spacing={2}>
+            {[
+              ["title", "عنوان صفحه"],
+              ["introduction", "معرفی"],
+              ["instructions", "راهنما"],
+            ].map(([k, l]) => (
+              <TextField
+                key={k}
+                label={l}
+                multiline
+                value={page[k] || ""}
+                onChange={(e) => setPage({ ...page, [k]: e.target.value })}
+              />
+            ))}
+            <TextField
+              select
+              label="پذیرش درخواست"
+              value={page.is_open ? "open" : "closed"}
+              onChange={(e) =>
+                setPage({ ...page, is_open: e.target.value === "open" })
+              }
+            >
+              <MenuItem value="open">فعال</MenuItem>
+              <MenuItem value="closed">بسته</MenuItem>
+            </TextField>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                run(
+                  () => apiClient.put("/careers/page", page),
+                  "تنظیمات صفحه ذخیره شد.",
+                )
+              }
+            >
+              ذخیره صفحه عمومی
+            </Button>
+            <FormPicker ws={ws} ids={general} change={setGeneral} />
+            <Button
+              disabled={busy || !general.length}
+              onClick={() =>
+                run(
+                  () =>
+                    apiClient.put("/careers/general-forms", {
+                      form_ids: general,
+                    }),
+                  "فرم عمومی ذخیره شد.",
+                )
+              }
+            >
+              ذخیره فرم‌های عمومی
+            </Button>
+          </Stack>
+        )}
+        {tab === "cases" && (
+          <>
+            <Stack direction={{ xs: "column", sm: "row" }} gap={1}>
+              <TextField
+                select
+                label="موقعیت"
+                value={scope}
+                sx={{ minWidth: 200 }}
+                onChange={(e) => {
+                  filter(e.target.value);
+                  pageNum(1);
+                }}
+              >
+                <MenuItem value="">همه</MenuItem>
+                <MenuItem value={0}>همکاری عمومی</MenuItem>
+                {ws?.openings.map((o) => (
+                  <MenuItem key={o.id} value={o.id}>
+                    {o.title} · {o.site_name} · {o.id}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                select
+                label="وضعیت"
+                value={status}
+                sx={{ minWidth: 150 }}
+                onChange={(e) => {
+                  filterStatus(e.target.value);
+                  pageNum(1);
+                }}
+              >
+                <MenuItem value="">همه</MenuItem>
+                {Object.entries(STATUS).map(([k, l]) => (
+                  <MenuItem key={k} value={k}>
+                    {l}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <Button onClick={() => run(load)}>به‌روزرسانی</Button>
+            </Stack>
+            <Typography>{list.total} درخواست</Typography>
+            {list.items.map((a) => (
+              <Card variant="outlined" key={a.id}>
+                <CardContent>
+                  <Stack
+                    direction={{ xs: "column", sm: "row" }}
+                    gap={2}
+                    alignItems={{ sm: "center" }}
+                  >
+                    <Typography fontWeight={650}>{a.full_name}</Typography>
+                    <Typography>{a.requested_position}</Typography>
+                    <Chip size="small" label={STATUS[a.status]} />
+                    <Typography>
+                      {new Date(a.created_at).toLocaleDateString("fa-IR")}
+                    </Typography>
+                    <Button onClick={() => run(() => view(a.id))}>
+                      مشاهده پرونده
+                    </Button>
+                  </Stack>
+                </CardContent>
+              </Card>
+            ))}
+            <Pagination
+              page={num}
+              count={Math.max(1, Math.ceil(list.total / 20))}
+              onChange={(_, v) => pageNum(v)}
+            />
+          </>
+        )}
+      </Stack>
+      <Dialog
+        open={!!selected}
+        onClose={() => open(null)}
+        fullWidth
+        maxWidth="md"
+      >
+        <DialogTitle>پرونده استخدام</DialogTitle>
+        <DialogContent>
+          {selected && (
+            <Stack spacing={2}>
+              {error && <Alert severity="error">{error}</Alert>}
+              {!selected.opening_id && (
+                <Typography>
+                  {selected.claimed_by
+                    ? "مسئول رسیدگی: " +
+                      (selected.claimed_name || selected.claimed_by)
+                    : "در انتظار پذیرش کارشناس"}
+                </Typography>
+              )}
+              {!selected.opening_id && !selected.claimed_by && (
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      await apiClient.post(
+                        "/careers/applications/" + selected.id + "/claim",
+                      );
+                      await view(selected.id);
+                      await load();
+                    })
+                  }
+                >
+                  پذیرش برای بررسی
+                </Button>
+              )}
+              {canReview ? (
+                <>
+                  <TextField
+                    select
+                    label="وضعیت بررسی"
+                    value={selected.status}
+                    onChange={(e) =>
+                      open({ ...selected, status: e.target.value })
+                    }
+                  >
+                    {Object.entries(STATUS).map(([k, l]) => (
+                      <MenuItem key={k} value={k}>
+                        {l}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField
+                    multiline
+                    label="نظر منابع انسانی"
+                    value={selected.hr_note || ""}
+                    onChange={(e) =>
+                      open({ ...selected, hr_note: e.target.value })
+                    }
+                  />
+                  <Button
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await apiClient.put(
+                          "/careers/applications/" + selected.id + "/review",
+                          {
+                            status: selected.status,
+                            hr_note: selected.hr_note || "",
+                          },
+                        );
+                        await load();
+                        open(null);
+                      }, "پرونده به‌روزرسانی شد.")
+                    }
+                  >
+                    ذخیره بررسی
+                  </Button>
+                </>
+              ) : null}
+              {(selected.details.forms || []).flatMap((f) =>
+                f.fields
+                  .filter(
+                    (q) =>
+                      q.type === "pdf" &&
+                      selected.details.answers[f.id]?.[q.key],
+                  )
+                  .map((q) => (
+                    <Button
+                      key={f.id + "." + q.key}
+                      onClick={() => run(() => download(f.id + "." + q.key))}
+                    >
+                      دریافت {q.label}
+                    </Button>
+                  )),
+              )}
+              {selected.details._resume_file && (
+                <Button onClick={() => run(() => download(""))}>
+                  دریافت رزومه
+                </Button>
+              )}
+              <Button
+                href={"/careers/admin/print/" + selected.id}
+                target="_blank"
+                rel="noopener"
+              >
+                چاپ / ذخیره PDF
+              </Button>
+              <CareerPrintDocument record={selected} />
+              <Button onClick={() => open(null)}>بستن</Button>
+            </Stack>
+          )}
+        </DialogContent>
+      </Dialog>
+    </Container>
+  );
 }

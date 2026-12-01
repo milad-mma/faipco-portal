@@ -1,55 +1,88 @@
-"""Recruitment validation security regression tests (run in configured backend venv)."""
 import pytest
 from fastapi import HTTPException
-from app.api.v1.endpoints.careers import CareerSubmitIn, validate_application
+from app.core.career_forms import (
+    Definition,
+    Question,
+    check_fields,
+    validate_answers,
+    jalali,
+)
 
 
-def payload(**changes):
-    data = {
-        "full_name":"علی احمدی", "mobile":"09123456789", "requested_position":"کارشناس",
-        "consent": True,
-        "details": {"gender":"female", "religion":"اسلام", "denomination":"شیعه", "city":"تهران",
-                    "employment_type":"fulltime", "available_from":"فوری", "education":"دیپلم",
-                    "skills":"تولید", "employed_now":"no", "has_work_experience":"no",
-                    "health_status":"healthy", "had_surgery":"no", "smokes":"no", "accuracy_confirmed": True}
+def validate(spec, answers):
+    fields = [Question(**f) for f in spec]
+    check_fields(fields)
+    return validate_answers(fields, answers, {}, {}, "1")
+
+
+def test_local_digits_and_precision():
+    fields = [
+        dict(
+            key="amount", label="معدل", type="number", minimum=0, maximum=20, decimals=2
+        ),
+        dict(key="tel", label="موبایل", type="digits", role="mobile", required=True),
+    ]
+    assert validate(fields, {"amount": "۱۸٫۷۵", "tel": "۰۹۱۲۳۴۵۶۷۸۹"}) == {
+        "amount": "18.75",
+        "tel": "09123456789",
     }
-    data.update(changes)
-    return CareerSubmitIn(**data)
-
-
-def test_valid_anonymous_application():
-    validate_application(payload())
-
-
-def test_military_required_only_for_males():
-    d = dict(payload().details, gender="male")
-    with pytest.raises(HTTPException) as exc:
-        validate_application(payload(details=d))
-    assert exc.value.status_code == 422
-    validate_application(payload(details={**d,"military_status":"completed"}))
-
-
-def test_manual_resume_reference_injection_is_rejected():
-    d = dict(payload().details, _resume_file="arbitrary.pdf")
     with pytest.raises(HTTPException):
-        validate_application(payload(details=d))
+        validate(fields, {"amount": "20.01", "tel": "09123456789"})
 
 
-def test_work_history_required_for_experienced_candidate():
-    d = dict(payload().details, has_work_experience="yes")
-    with pytest.raises(HTTPException):
-        validate_application(payload(details=d))
-    d["work_history"] = [{"company":"شرکت", "position":"اپراتور"}]
-    validate_application(payload(details=d))
-
-
-def test_wrong_honeypot_and_missing_consent_rejected():
-    for item in (payload(website="spam"), payload(consent=False)):
+def test_date_and_repeating_conditions():
+    specs = [
+        dict(key="work", label="سابقه", type="yesno"),
+        dict(
+            key="jobs",
+            label="سوابق",
+            type="group",
+            when="work",
+            equals="بله",
+            required=True,
+            maximum=2,
+            children=[
+                dict(key="start", type="date", label="شروع"),
+                dict(key="end", type="date", label="پایان", after="start"),
+            ],
+        ),
+    ]
+    assert validate(specs, {"work": "خیر", "jobs": [{"start": "bad"}]}) == {
+        "work": "خیر"
+    }
+    for answers in (
+        {"work": "بله"},
+        {"work": "بله", "jobs": [{"start": "1405/05/03", "end": "1405/05/01"}]},
+    ):
         with pytest.raises(HTTPException):
-            validate_application(item)
-
-
-def test_excess_repeating_rows_rejected():
-    d = dict(payload().details, references=[{"full_name":"X"} for _ in range(13)])
+            validate(specs, answers)
     with pytest.raises(HTTPException):
-        validate_application(payload(details=d))
+        jalali("1405/07/31")
+
+
+def test_required_upload_cannot_be_supplied_as_a_string():
+    with pytest.raises(HTTPException):
+        validate(
+            [dict(key="cv", type="pdf", label="رزومه", required=True)],
+            {"cv": "existing.pdf"},
+        )
+
+
+def test_unknown_answers_and_dangling_conditions_rejected():
+    with pytest.raises(HTTPException):
+        validate([], {"_files": {}})
+    with pytest.raises(HTTPException):
+        validate(
+            [dict(key="city", type="text", label="شهر", when="gone", equals="بله")], {}
+        )
+
+
+def test_faipco_template_can_publish():
+    import json
+    from pathlib import Path
+
+    template = (
+        Path(__file__).resolve().parents[2]
+        / "frontend/src/pages/careers/faipco-template.json"
+    )
+    check_fields(Definition.model_validate(json.loads(template.read_text())).fields)

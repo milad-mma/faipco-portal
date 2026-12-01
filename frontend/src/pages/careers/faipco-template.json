@@ -1,0 +1,569 @@
+{
+  "title": "پرسشنامه استخدام فایپکو",
+  "fields": [
+    {
+      "key": "name",
+      "type": "text",
+      "label": "نام و نام خانوادگی",
+      "role": "name",
+      "required": true,
+      "maximum": 160
+    },
+    {
+      "key": "mobile",
+      "type": "digits",
+      "label": "شماره همراه",
+      "role": "mobile",
+      "required": true
+    },
+    {
+      "key": "gender",
+      "label": "جنسیت",
+      "required": true,
+      "type": "select",
+      "options": [
+        "زن",
+        "مرد"
+      ],
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "religion",
+      "label": "دین",
+      "required": true,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "denomination",
+      "label": "مذهب",
+      "required": true,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "birth_date",
+      "label": "تاریخ تولد",
+      "required": false,
+      "type": "date",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "marital_status",
+      "label": "وضعیت تأهل",
+      "required": false,
+      "type": "select",
+      "options": [
+        "مجرد",
+        "متأهل"
+      ],
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "spouse_name",
+      "label": "نام و نام خانوادگی همسر",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "nationality",
+      "label": "ملیت",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "father_name",
+      "label": "نام پدر",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "national_id",
+      "label": "کد ملی",
+      "required": false,
+      "type": "digits",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "birth_certificate_number",
+      "label": "شماره شناسنامه",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "birth_place",
+      "label": "محل تولد",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "birth_certificate_city",
+      "label": "محل صدور شناسنامه",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "city",
+      "label": "شهر محل سکونت",
+      "required": true,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "housing_type",
+      "label": "وضعیت سکونت (شخصی / استیجاری / سایر)",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "address",
+      "label": "آدرس محل سکونت",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "landline",
+      "label": "تلفن ثابت",
+      "required": false,
+      "type": "text",
+      "section": "مشخصات فردی"
+    },
+    {
+      "key": "employment_type",
+      "label": "نوع همکاری",
+      "required": true,
+      "type": "select",
+      "options": [
+        "تمام‌وقت",
+        "پاره‌وقت",
+        "پروژه‌ای / خارج شرکت"
+      ],
+      "section": "شرایط همکاری"
+    },
+    {
+      "key": "available_from",
+      "label": "زمان آمادگی شروع به کار",
+      "required": true,
+      "type": "text",
+      "section": "شرایط همکاری"
+    },
+    {
+      "key": "expected_salary",
+      "label": "حقوق درخواستی (ریال)",
+      "required": false,
+      "type": "number",
+      "section": "شرایط همکاری"
+    },
+    {
+      "key": "night_shift",
+      "label": "آمادگی شیفت شب",
+      "required": false,
+      "type": "select",
+      "options": [
+        "بله",
+        "خیر"
+      ],
+      "section": "شرایط همکاری"
+    },
+    {
+      "key": "travel_ready",
+      "label": "آمادگی مأموریت",
+      "required": false,
+      "type": "select",
+      "options": [
+        "بله",
+        "خیر"
+      ],
+      "section": "شرایط همکاری"
+    },
+    {
+      "key": "referral_source",
+      "label": "نحوه آشنایی با شرکت",
+      "required": false,
+      "type": "text",
+      "section": "شرایط همکاری"
+    },
+    {
+      "key": "referral_name",
+      "label": "نام معرف (در صورت وجود)",
+      "required": false,
+      "type": "text",
+      "section": "شرایط همکاری"
+    },
+    {
+      "key": "education",
+      "label": "آخرین مدرک تحصیلی (در صورت نداشتن: فاقد مدرک)",
+      "required": true,
+      "type": "text",
+      "section": "تحصیلات و مهارت‌ها"
+    },
+    {
+      "key": "field_of_study",
+      "label": "رشته تحصیلی",
+      "required": false,
+      "type": "text",
+      "section": "تحصیلات و مهارت‌ها"
+    },
+    {
+      "key": "university",
+      "label": "دانشگاه / مؤسسه",
+      "required": false,
+      "type": "text",
+      "section": "تحصیلات و مهارت‌ها"
+    },
+    {
+      "key": "skills",
+      "label": "مهارت‌ها و تخصص اصلی",
+      "required": true,
+      "type": "text",
+      "section": "تحصیلات و مهارت‌ها"
+    },
+    {
+      "key": "languages",
+      "label": "زبان‌های خارجی",
+      "required": false,
+      "type": "text",
+      "section": "تحصیلات و مهارت‌ها"
+    },
+    {
+      "key": "computer_skills",
+      "label": "مهارت‌های کامپیوتری",
+      "required": false,
+      "type": "text",
+      "section": "تحصیلات و مهارت‌ها"
+    },
+    {
+      "key": "employed_now",
+      "label": "اکنون شاغل هستید؟",
+      "required": true,
+      "type": "select",
+      "options": [
+        "بله",
+        "خیر"
+      ],
+      "section": "سوابق و بیمه"
+    },
+    {
+      "key": "has_work_experience",
+      "label": "سابقه کار دارید؟",
+      "required": true,
+      "type": "select",
+      "options": [
+        "بله",
+        "خیر"
+      ],
+      "section": "سوابق و بیمه"
+    },
+    {
+      "key": "reason_for_leaving",
+      "label": "علت تمایل به ترک کار",
+      "required": false,
+      "type": "text",
+      "section": "سوابق و بیمه"
+    },
+    {
+      "key": "has_insurance",
+      "label": "سابقه پرداخت حق بیمه",
+      "required": false,
+      "type": "select",
+      "options": [
+        "بله",
+        "خیر"
+      ],
+      "section": "سوابق و بیمه"
+    },
+    {
+      "key": "insurance_duration",
+      "label": "مدت سابقه بیمه",
+      "required": false,
+      "type": "text",
+      "section": "سوابق و بیمه"
+    },
+    {
+      "key": "insurance_number",
+      "label": "شماره بیمه (اختیاری)",
+      "required": false,
+      "type": "text",
+      "section": "سوابق و بیمه"
+    },
+    {
+      "key": "health_status",
+      "label": "وضعیت سلامت جسمانی",
+      "required": true,
+      "type": "select",
+      "options": [
+        "سالم",
+        "دارای بیماری یا محدودیت"
+      ],
+      "section": "وضعیت سلامت"
+    },
+    {
+      "key": "health_details",
+      "label": "شرح بیماری / محدودیت (در صورت تمایل)",
+      "required": false,
+      "type": "text",
+      "section": "وضعیت سلامت"
+    },
+    {
+      "key": "had_surgery",
+      "label": "سابقه عمل جراحی",
+      "required": true,
+      "type": "select",
+      "options": [
+        "بله",
+        "خیر"
+      ],
+      "section": "وضعیت سلامت"
+    },
+    {
+      "key": "surgery_details",
+      "label": "توضیح عمل جراحی (در صورت تمایل)",
+      "required": false,
+      "type": "text",
+      "section": "وضعیت سلامت"
+    },
+    {
+      "key": "smokes",
+      "label": "مصرف سیگار",
+      "required": true,
+      "type": "select",
+      "options": [
+        "بله",
+        "خیر"
+      ],
+      "section": "وضعیت سلامت"
+    },
+    {
+      "key": "work_history",
+      "label": "سوابق کاری",
+      "type": "group",
+      "children": [
+        {
+          "key": "company",
+          "label": "نام سازمان / شرکت",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "position",
+          "label": "سمت",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "start_date",
+          "label": "تاریخ شروع",
+          "required": false,
+          "type": "date"
+        },
+        {
+          "key": "end_date",
+          "label": "تاریخ پایان",
+          "required": false,
+          "type": "date"
+        },
+        {
+          "key": "duration",
+          "label": "مدت سابقه",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "last_salary",
+          "label": "آخرین حقوق",
+          "required": false,
+          "type": "number"
+        },
+        {
+          "key": "phone",
+          "label": "تلفن شرکت",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "leaving_reason",
+          "label": "علت ترک کار",
+          "required": false,
+          "type": "text"
+        }
+      ],
+      "when": "has_work_experience",
+      "equals": "بله",
+      "required": true
+    },
+    {
+      "key": "education_history",
+      "label": "سایر سوابق تحصیلی",
+      "type": "group",
+      "children": [
+        {
+          "key": "degree",
+          "label": "مدرک",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "field",
+          "label": "رشته",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "institution",
+          "label": "مؤسسه",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "average",
+          "label": "معدل",
+          "required": false,
+          "type": "number",
+          "maximum": 20,
+          "minimum": 0,
+          "decimals": 2
+        },
+        {
+          "key": "start_date",
+          "label": "شروع",
+          "required": false,
+          "type": "date"
+        },
+        {
+          "key": "end_date",
+          "label": "پایان",
+          "required": false,
+          "type": "date"
+        }
+      ]
+    },
+    {
+      "key": "training_history",
+      "label": "دوره‌های آموزشی",
+      "type": "group",
+      "children": [
+        {
+          "key": "title",
+          "label": "عنوان دوره",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "institution",
+          "label": "مؤسسه",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "duration",
+          "label": "مدت",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "start_date",
+          "label": "شروع",
+          "required": false,
+          "type": "date"
+        },
+        {
+          "key": "end_date",
+          "label": "پایان",
+          "required": false,
+          "type": "date"
+        }
+      ]
+    },
+    {
+      "key": "references",
+      "label": "معرف‌ها",
+      "type": "group",
+      "children": [
+        {
+          "key": "full_name",
+          "label": "نام و نام خانوادگی",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "relationship",
+          "label": "نسبت / نوع آشنایی",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "address",
+          "label": "نشانی",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "phone",
+          "label": "تلفن",
+          "required": false,
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "key": "dependents",
+      "label": "افراد تحت تکفل (اختیاری)",
+      "type": "group",
+      "children": [
+        {
+          "key": "full_name",
+          "label": "نام و نام خانوادگی",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "gender",
+          "label": "جنسیت",
+          "required": false,
+          "type": "select",
+          "options": [
+            "زن",
+            "مرد"
+          ]
+        },
+        {
+          "key": "relationship",
+          "label": "نسبت",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "birth_date",
+          "label": "تاریخ تولد",
+          "required": false,
+          "type": "date"
+        },
+        {
+          "key": "education",
+          "label": "تحصیلات",
+          "required": false,
+          "type": "text"
+        },
+        {
+          "key": "occupation",
+          "label": "شغل",
+          "required": false,
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "key": "resume",
+      "type": "pdf",
+      "label": "رزومه"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ from app.core import advance_rules, loan_rules
 from app.core.permission_grants import grants_subquery
 from app.core.site_access import all_site_ids, covers_all_sites
 from app.models.advance import AdvanceRequest
+from app.services.career_access import visible_cases
 from app.models.careers import CareerApplication
 from app.models.employee import Employee
 from app.models.family import FamilyProfile
@@ -23,7 +24,7 @@ async def pending_menu_counts(db, user):
     )
     queues = {
         "careers": ("careers.manage", None,
-                    select(func.count(CareerApplication.id)).where(CareerApplication.status == "new")),
+                    select(func.count(CareerApplication.id)).where(CareerApplication.status == "new",visible_cases(user))),
         "family": ("family.manage", Employee.site_id,
                    select(func.count(FamilyProfile.id)).join(Employee, Employee.id == FamilyProfile.employee_id)
                    .where(FamilyProfile.status == "pending", Employee.is_active.is_(True))),
@@ -54,7 +55,8 @@ async def pending_menu_counts(db, user):
     columns = []
     for key, (code, site_column, query) in queues.items():
         sites = scopes.get(code, set())
-        if not user.is_superuser and None not in sites:
+        owner_scoped = key == "careers" and bool(sites)
+        if not owner_scoped and not user.is_superuser and None not in sites:
             if not sites or site_column is None:
                 continue
             query = query.where(site_column.in_(sites))
