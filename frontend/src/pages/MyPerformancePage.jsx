@@ -1,4 +1,4 @@
-import EvaluationAnswerCalculation from "../components/EvaluationAnswerCalculation";
+import EvaluationAnswerCalculation, { EvaluationAnswerGroups } from "../components/EvaluationAnswerCalculation";
 import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی «ارزیابی عملکرد من» برای پرسنل.
@@ -19,7 +19,6 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   MenuItem,
   Stack,
   Table,
@@ -186,8 +185,8 @@ function ResultDetailsDialog({ result, onClose }) {
             جزئیاتی برای این ارزیابی ثبت نشده است.
           </Typography>
         ) : (
-          <Stack divider={<Divider flexItem />} spacing={1.5}>
-            {answers.map((answer) => (
+          <EvaluationAnswerGroups answers={answers}>
+            {(answer) => (
               <Box key={answer.id}>
                 <Stack
                   direction="row"
@@ -201,7 +200,7 @@ function ResultDetailsDialog({ result, onClose }) {
                   {answer.score != null && (
                     <Chip
                       size="small"
-                      label={`${formatEvaluationScore(answer.score)}`}
+                      label={`نمرهٔ پاسخ: ${formatEvaluationScore(answer.score)} از ۱۰۰`}
                       color={scoreColor(answer.score)}
                     />
                   )}
@@ -216,8 +215,8 @@ function ResultDetailsDialog({ result, onClose }) {
                 <AnswerOptionsList options={answer.available_options} />
                 <EvaluationAnswerCalculation answer={answer} />
               </Box>
-            ))}
-          </Stack>
+            )}
+          </EvaluationAnswerGroups>
         )}
       </DialogContent>
       <DialogActions>

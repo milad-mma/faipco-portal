@@ -76,6 +76,7 @@ class AnswerOptionOut(BaseModel):
 
 
 class AnswerCalculation(BaseModel):
+    category_id: int | None = None
     category: str
     category_weight: float
     question_weight: float

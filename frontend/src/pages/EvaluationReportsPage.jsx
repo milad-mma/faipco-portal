@@ -1,4 +1,4 @@
-import EvaluationAnswerCalculation from "../components/EvaluationAnswerCalculation";
+import EvaluationAnswerCalculation, { EvaluationAnswerGroups } from "../components/EvaluationAnswerCalculation";
 import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی گزارش‌های مدیریتی ارزیابی عملکرد.
@@ -19,7 +19,6 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   MenuItem,
   Stack,
   Table,
@@ -314,15 +313,15 @@ function EmployeeAnswersDialog({ siteId, employee, onClose }) {
             جزئیاتی برای این ارزیابی ثبت نشده است.
           </Typography>
         ) : (
-          <Stack divider={<Divider flexItem />} spacing={1.5}>
-            {answers.map((answer) => (
+          <EvaluationAnswerGroups answers={answers}>
+            {(answer) => (
               <Box key={answer.id}>
                 <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={2}>
                   <Typography variant="body2" fontWeight={700} sx={{ flex: 1 }}>
                     {answer.question_text_snapshot}
                   </Typography>
                   {answer.score != null && (
-                    <Chip size="small" label={`${formatEvaluationScore(answer.score)}`} color={scoreColor(answer.score)} />
+                    <Chip size="small" label={`نمرهٔ پاسخ: ${formatEvaluationScore(answer.score)} از ۱۰۰`} color={scoreColor(answer.score)} />
                   )}
                 </Stack>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -336,8 +335,8 @@ function EmployeeAnswersDialog({ siteId, employee, onClose }) {
                   </Typography>
                 )}
               </Box>
-            ))}
-          </Stack>
+            )}
+          </EvaluationAnswerGroups>
         )}
       </DialogContent>
       <DialogActions>
@@ -860,7 +859,7 @@ export default function EvaluationReportsPage() {
       <Box sx={{ mb: 2 }}>
         <Typography variant="subtitle1" fontWeight={700}>نحوه محاسبه نمره ارزیابی</Typography>
         <Typography variant="body2">نمره هر سؤال گزینه‌ای از ۱۰۰ = میانگین امتیاز گزینه‌های انتخاب‌شده ÷ بیشترین امتیاز گزینه‌های همان سؤال × ۱۰۰</Typography>
-        <Typography variant="body2">نمره دسته = مجموعِ (نمره هر سؤال فعال × وزن درصدی آن سؤال ÷ ۱۰۰)</Typography>
+        <Typography variant="body2">نمره دسته = مجموعِ (نمره هر سؤال فعال × سقف امتیاز آن سؤال در دسته ÷ ۱۰۰)</Typography>
         <Typography variant="body2">نمره کل = مجموعِ (نمره هر دسته فعال × وزن درصدی آن دسته ÷ ۱۰۰)</Typography>
       </Box>
       {/* انتخاب سایت */}

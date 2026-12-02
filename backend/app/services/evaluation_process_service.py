@@ -335,7 +335,7 @@ class EvaluationProcessService:
                 answer = answers_by_question.get(question.id)
                 score = self._score_single_answer(question, answer)
                 if answer is not None:
-                    answer.scoring_basis = {"category": category.title, "category_weight": float(category.weight),
+                    answer.scoring_basis = {"category_id": category.id, "category": category.title, "category_weight": float(category.weight),
                                             "question_weight": float(question.weight)}
                     answer.score = score  # ذخیره امتیاز سوال روی پاسخ
                 question_scores.append({"weight": float(question.weight), "score": score})
@@ -751,16 +751,16 @@ class EvaluationProcessService:
             for option in options_result.scalars().all():
                 options_by_question.setdefault(option.question_id, []).append(option)
 
-        legacy_ids = {a.question_id for a in answers if a.scoring_basis is None and a.score is not None and a.question_id}
+        legacy_ids = {a.question_id for a in answers if not (a.scoring_basis or {}).get("category_id") and a.score is not None and a.question_id}
         form_basis = {}
         if legacy_ids:
             rows = await self.db.execute(
-                select(EvaluationQuestion.id, EvaluationCategory.title, EvaluationCategory.weight, EvaluationQuestion.weight)
+                select(EvaluationQuestion.id, EvaluationCategory.id, EvaluationCategory.title, EvaluationCategory.weight, EvaluationQuestion.weight)
                 .join(EvaluationCategory, EvaluationCategory.id == EvaluationQuestion.category_id)
                 .where(EvaluationQuestion.id.in_(legacy_ids))
             )
-            for qid, title, category_weight, question_weight in rows:
-                form_basis[qid] = {"category": title, "category_weight": float(category_weight),
+            for qid, category_id, title, category_weight, question_weight in rows:
+                form_basis[qid] = {"category_id": category_id, "category": title, "category_weight": float(category_weight),
                                    "question_weight": float(question_weight)}
 
         # ساخت dict خروجی هر پاسخ
@@ -769,6 +769,10 @@ class EvaluationProcessService:
             options = options_by_question.get(answer.question_id, [])
             selected_ids = set(answer.selected_option_ids or [])
             basis = answer.scoring_basis or form_basis.get(answer.question_id)
+            if basis and "category_id" not in basis:
+                linked = form_basis.get(answer.question_id)
+                if linked and linked["category"] == basis["category"] and linked["category_weight"] == basis["category_weight"]:
+                    basis = {**basis, "category_id": linked["category_id"]}
             calculation = None
             if basis and answer.score is not None:
                 points = calculate_weighted_average([{"weight": basis["question_weight"], "score": answer.score}])

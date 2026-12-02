@@ -232,7 +232,11 @@ class EvaluationReportsService:
         # یک سطر خروجی برای هر پاسخ هر ارزیابی
         out = []
         for first_name, last_name, personnel_code, dept_name, evaluation_id, total_score in rows:
-            for answer in by_evaluation.get(evaluation_id, []):
+            def category_order(answer):
+                calc = answer.get("calculation") or {}
+                return (calc.get("category") or "", calc.get("category_id") or 0, calc.get("category_weight") or 0)
+
+            for answer in sorted(by_evaluation.get(evaluation_id, []), key=category_order):
                 out.append(
                     {
                         "department": dept_name,
