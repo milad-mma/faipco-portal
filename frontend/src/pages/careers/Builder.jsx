@@ -457,7 +457,7 @@ export default function Builder({ ws, refresh }) {
               ساخت فرم خالی
             </Button>
             <Button variant="outlined" onClick={() => start(template)}>
-              استفاده از الگوی فایپکو
+              استفاده از الگوی نمونه
             </Button>
           </Stack>
           {ws.forms.map((f) => (

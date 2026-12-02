@@ -37,7 +37,6 @@ from app.core.site_access import get_sites_with_permission
 from app.core.oa_html import sanitize_html, plain_text
 from app.core.career_forms import (
     Definition,
-    DEFAULT_FORM,
     normalize_form,
     check_fields,
     validate_answers,
@@ -166,6 +165,7 @@ async def public_page(db: AsyncSession = Depends(get_db)):
     copy = (
         {k: getattr(record, k) for k in DEFAULT_PAGE} if record else dict(DEFAULT_PAGE)
     )
+    fallback = await first_published(db)
     openings = await db.execute(
         select(CareerOpening, Site.name)
         .join(Site)
@@ -179,8 +179,8 @@ async def public_page(db: AsyncSession = Depends(get_db)):
     )
     return {
         **copy,
-        "general_forms": general_forms(record),
-        "openings": [opening_out(o, site) for o, site in openings]
+        "general_forms": available_forms(record.general_forms if record else None, fallback),
+        "openings": [opening_out(o, site, fallback) for o, site in openings]
         if copy["is_open"]
         else [],
     }
@@ -373,8 +373,14 @@ async def review(
     return {"success": True}
 
 
-def general_forms(page):
-    return [normalize_form(f) for f in page.general_forms] if page and page.general_forms else [DEFAULT_FORM]
+async def first_published(db):
+    form = await db.scalar(select(CareerForm).where(CareerForm.revision > 0).order_by(CareerForm.id).limit(1))
+    return [normalize_form({"id": form.id, "revision": form.revision, **form.published})] if form else []
+
+
+def available_forms(stored, fallback):
+    selected = [normalize_form(f) for f in stored or [] if f["id"] > 0]
+    return selected or fallback
 
 
 async def case_for(db, user, case_id, lock=False):
@@ -412,7 +418,7 @@ async def claim(
     return {"ok": True}
 
 
-def opening_out(row, site):
+def opening_out(row, site, fallback):
     return {
         **{
             k: getattr(row, k)
@@ -428,7 +434,7 @@ def opening_out(row, site):
                 "state",
             )
         },
-        "forms": [normalize_form(f) for f in row.forms],
+        "forms": available_forms(row.forms, fallback),
         "site_name": site,
     }
 
@@ -454,6 +460,7 @@ async def workspace(
         oq = oq.where(or_(CareerOpening.owner_id == user.id, CareerOpening.id.in_(assigned_openings(user.id))))
     forms = await db.scalars(select(CareerForm).order_by(CareerForm.id))
     openings = (await db.execute(oq.order_by(CareerOpening.id.desc()))).all()
+    fallback = await first_published(db)
     by_opening = {}
     if openings:
         rows = await db.execute(reviewer_profiles().add_columns(CareerOpeningReviewer.opening_id)
@@ -483,7 +490,7 @@ async def workspace(
             if f.published or user.is_superuser or f.author_id == user.id
         ],
         "openings": [
-            {**opening_out(o, n), "owner_id": o.owner_id, "reviewers": by_opening.get(o.id, [])}
+            {**opening_out(o, n, fallback), "owner_id": o.owner_id, "reviewers": by_opening.get(o.id, [])}
             for o, n in openings
         ],
     }
@@ -543,11 +550,11 @@ async def snapshots(db, ids, previous=()):
         raise HTTPException(422, "فرم تکراری انتخاب شده است")
     result = []
     for fid in ids:
+        if fid <= 0:
+            raise HTTPException(422, "یک فرم منتشرشده انتخاب کنید")
         old = next((s for s in previous if s["id"] == fid), None)
         if old:
             result.append(old)
-        elif fid == 0:
-            result.append(DEFAULT_FORM)
         else:
             f = await db.get(CareerForm, fid)
             if not f or not f.published:
@@ -676,7 +683,8 @@ async def submit(data, request, db, files):
     page = await get_page(db)
     if page and not page.is_open:
         raise HTTPException(403, "ثبت درخواست بسته است")
-    forms = general_forms(page)
+    fallback = await first_published(db)
+    forms = available_forms(page.general_forms if page else None, fallback)
     o = None
     if data.opening_id is not None:
         o = await db.get(CareerOpening, data.opening_id, with_for_update=True)
@@ -687,7 +695,9 @@ async def submit(data, request, db, files):
             or not (await db.get(Site, o.site_id)).is_active
         ):
             raise HTTPException(409, "مهلت ثبت برای این موقعیت پایان یافته است")
-        forms = [normalize_form(f) for f in o.forms]
+        forms = available_forms(o.forms, fallback)
+    if not forms:
+        raise HTTPException(409, "هنوز فرمی برای ثبت درخواست منتشر نشده است")
     if data.versions != [f"{s['id']}:{s['revision']}" for s in forms]:
         raise HTTPException(409, "فرم تغییر کرده است. نسخه جدید را باز کنید")
     if set(data.answers) - {str(s["id"]) for s in forms}:

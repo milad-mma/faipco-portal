@@ -292,31 +292,3 @@ def validate_answers(fields, answers, roles, uploads, prefix):
             roles.setdefault(f.role, v)
         result[f.key] = v
     return result
-
-
-DEFAULT_FORM = {
-    "id": 0,
-    "revision": 1,
-    "title": "درخواست همکاری",
-    "fields": [
-        {
-            "key": "name",
-            "type": "text",
-            "label": "نام و نام خانوادگی",
-            "role": "name",
-            "required": True,
-            "maximum": 160,
-        },
-        {
-            "key": "mobile",
-            "type": "digits",
-            "label": "شماره همراه",
-            "role": "mobile",
-            "required": True,
-            "minimum": 11,
-            "maximum": 11,
-        },
-        {"key": "interest", "type": "text", "label": "زمینهٔ همکاری مورد علاقه"},
-        {"key": "resume", "type": "pdf", "label": "رزومه (PDF)"},
-    ],
-}

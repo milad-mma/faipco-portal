@@ -227,7 +227,7 @@ export default function CareersPage() {
                     <OpeningDescription opening={o} />
                     <Button
                       variant="contained" sx={{ alignSelf: "start" }}
-                      onClick={() => select(o)}
+                      disabled={!o.forms.length} onClick={() => select(o)}
                     >
                       مشاهده و ثبت درخواست
                     </Button>
@@ -235,7 +235,7 @@ export default function CareersPage() {
                 </CardContent>
               </Card>
             ))}
-            <Card variant="outlined">
+            {general.forms.length > 0 ? <Card variant="outlined">
               <CardContent>
                 <Typography variant="h6">همکاری عمومی</Typography>
                 <Typography my={1}>
@@ -246,7 +246,7 @@ export default function CareersPage() {
                   ثبت درخواست همکاری عمومی
                 </Button>
               </CardContent>
-            </Card>
+            </Card> : <Typography color="text.secondary">هنوز فرم همکاری عمومی منتشر نشده است.</Typography>}
           </>
         )}
       </Stack>

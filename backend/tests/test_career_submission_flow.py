@@ -89,13 +89,8 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             return r.json()
 
         page = await req("GET", "page")
-        assert not page["openings"] and len(page["general_forms"]) == 1
-        general = dict(
-            versions=["0:1"],
-            answers={"0": {"name": "آزمایشی", "mobile": "۰۹۱۲۳۴۵۶۷۸۹"}},
-            consent=True,
-        )
-        await req("POST", "apply", body=general, expect=201)
+        assert not page["openings"] and not page["general_forms"]
+        await req("POST", "apply", body={"versions": ["0:1"], "answers": {}, "consent": True}, expect=409)
         f = await req(
             "POST",
             "forms",
@@ -118,6 +113,9 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             ),
         )
         form_id = f["id"]
+        assert (await req("GET", "page"))["general_forms"][0]["id"] == form_id
+        general = dict(versions=[f"{form_id}:1"], answers={str(form_id): {"skill": "آزمون"}}, consent=True)
+        await req("POST", "apply", body=general, expect=201)
         ws = await req("GET", "workspace", 2)
         assert ws["forms"][0]["draft"] is None
         opening = dict(
@@ -226,7 +224,8 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             "apply",
             body={
                 **general,
-                "answers": {"0": {"name": "متقاضی دوم", "mobile": "09123456780"}},
+                "versions": [f"{form_id}:2"],
+                "answers": {str(form_id): {"new": "123"}},
             },
             expect=201,
         )

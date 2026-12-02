@@ -24,9 +24,20 @@ const GridTable = ({columns,rows}) => <table className="career-print-table"><the
 const Block = ({title,children}) => <section className="career-print-section"><h3>{title}</h3>{children}</section>;
 
 function RecordedFields({fields,answers}) {
- return <table className="career-print-table"><tbody>{fields.filter(f=>Object.hasOwn(answers,f.key)).map(f=>
- <tr key={f.key}><th>{f.label}</th><td>{f.type==="group"?answers[f.key].map((row,i)=><RecordedFields key={i} fields={f.children} answers={row}/>):
- f.type==="multi"?answers[f.key].join("، "):f.type==="confirm"?"تأیید شد":String(answers[f.key])}</td></tr>)}</tbody></table>;
+ const recorded = fields.filter(f => Object.hasOwn(answers, f.key));
+ return <div className="career-record-grid">{recorded.map((f, i) => {
+   const value = answers[f.key];
+   const wide = ["longtext", "multi", "group", "confirm"].includes(f.type);
+   return <React.Fragment key={f.key}>
+     {f.section && f.section !== recorded[i-1]?.section && <h4>{f.section}</h4>}
+     <div className={"career-record-cell" + (wide ? " career-record-wide" : "")}>
+       <strong>{f.label}</strong>{" "}
+       {f.type === "group" ? value.map((row, n) =>
+         <RecordedFields key={n} fields={f.children} answers={row}/>)
+         : f.type === "multi" ? value.join("، ") : f.type === "confirm" ? (value ? "تأیید شد" : "خیر") : String(value)}
+     </div>
+   </React.Fragment>;
+ })}</div>;
 }
 export default function CareerPrintDocument({record}) {
  if(record?.details?.forms)return <article className="career-print-document"><header className="career-print-head"><h2>{record.requested_position}</h2>

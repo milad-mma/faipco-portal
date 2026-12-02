@@ -1,6 +1,7 @@
 import { visible } from "./answerErrors";
 import { Fragment } from "react";
 import {
+  Box,
   Button,
   Checkbox,
   FormControlLabel,
@@ -37,7 +38,7 @@ export function Fields({
   onFile = () => {},
 }) {
   return (
-    <Stack spacing={2.5}>
+    <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0,1fr)", sm: "repeat(2,minmax(0,1fr))", md: "repeat(3,minmax(0,1fr))" }, gap: 2 }}>
       {fields
         .filter((f) => visible(f, answers))
         .map((f, i, list) => {
@@ -213,9 +214,9 @@ export function Fields({
           return (
             <Fragment key={f.key}>
               {showSectionTitles && f.section && list[i - 1]?.section !== f.section && (
-                <Typography variant="h6">{f.section}</Typography>
+                <Typography sx={{ gridColumn: "1 / -1" }} variant="h6">{f.section}</Typography>
               )}
-              <div data-career-invalid={error ? "true" : undefined}>
+              <div style={{ minWidth: 0, gridColumn: ["group", "longtext", "confirm", "multi"].includes(f.type) ? "1 / -1" : undefined }} data-career-invalid={error ? "true" : undefined}>
                 {input}
                 {error && ["pdf", "confirm", "group"].includes(f.type) && (
                   <Typography color="error" variant="caption" role="alert">{error}</Typography>
@@ -224,7 +225,7 @@ export function Fields({
             </Fragment>
           );
         })}
-    </Stack>
+    </Box>
   );
 }
 

@@ -182,7 +182,7 @@ export default function CareersAdminPage() {
             <Stack direction={{ xs: "column", sm: "row" }} gap={1}>
               <TextField
                 select
-                label="موقعیت"
+                size="small" label="موقعیت"
                 value={scope}
                 sx={{ minWidth: 200 }}
                 onChange={(e) => {
@@ -200,7 +200,7 @@ export default function CareersAdminPage() {
               </TextField>
               <TextField
                 select
-                label="وضعیت"
+                size="small" label="وضعیت"
                 value={status}
                 sx={{ minWidth: 150 }}
                 onChange={(e) => {
@@ -215,7 +215,7 @@ export default function CareersAdminPage() {
                   </MenuItem>
                 ))}
               </TextField>
-              <Button variant="outlined" onClick={() => run(load)}>به‌روزرسانی</Button>
+              <Button size="small" sx={{ height: 40, px: 2, alignSelf: { xs: "flex-start", sm: "center" } }} variant="outlined" onClick={() => run(load)}>به‌روزرسانی</Button>
             </Stack>
             <Typography>{list.total} درخواست</Typography>
             {list.items.map((a) => (

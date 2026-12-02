@@ -17,14 +17,13 @@ import { apiClient } from "../../api/client";
 import { errorText } from "./Fields";
 export function FormPicker({ ws, ids, change }) {
   const options = [
-    [0, "درخواست همکاری پایه"],
     ...ws.forms
       .filter((f) => f.published)
       .map((f) => [f.id, f.published.title]),
   ];
   return (
     <TextField select required label="فرم متقاضی" value={ids.length === 1 ? ids[0] : ""}
-      helperText={ids.length > 1 ? "برای جایگزینی انتخاب قبلی، یک فرم انتخاب کنید." : undefined}
+      helperText={!options.length ? "ابتدا یک فرم در فرم‌ساز منتشر کنید." : ids.length > 1 ? "برای جایگزینی انتخاب قبلی، یک فرم انتخاب کنید." : undefined}
       onChange={e => change([e.target.value])}>
       {options.map(([id, title]) => <MenuItem key={id} value={id}>{title}</MenuItem>)}
     </TextField>
@@ -158,7 +157,7 @@ export default function Openings({ ws, refresh }) {
                 reviewer_ids: [ws.user_id],
                 starts: "",
                 ends: "",
-                form_ids: [0],
+                form_ids: ws.forms.filter(f => f.published).slice(0, 1).map(f => f.id),
               })
             }
           >
