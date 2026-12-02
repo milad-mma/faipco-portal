@@ -22,7 +22,7 @@ def _score_cell(sheet, score):
     if score is None:
         return "—"
     cell = Cell(sheet, value=score)
-    cell.number_format = "0.00"
+    cell.number_format = "0" if round(float(score), 2).is_integer() else "0.00"
     return cell
 
 

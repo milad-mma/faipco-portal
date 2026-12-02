@@ -43,6 +43,8 @@ class MyEvaluationItemOut(BaseModel):
     """یک ردیف در فهرست «ارزیابی‌هایی که من باید انجام دهم»."""
     assignment_id: int
     target: EmployeeBriefOut
+    period_id: int
+    form_id: int
     period_title: str
     form_title: str
     evaluation_id: int | None  # None یعنی ارزیابی هنوز شروع نشده

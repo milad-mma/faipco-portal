@@ -320,8 +320,8 @@ function EmployeeAnswersDialog({ siteId, employee, onClose }) {
                   <Typography variant="body2" fontWeight={700} sx={{ flex: 1 }}>
                     {answer.question_text_snapshot}
                   </Typography>
-                  {answer.score != null && (
-                    <Chip size="small" label={`نمرهٔ پاسخ: ${formatEvaluationScore(answer.score)} از ۱۰۰`} color={scoreColor(answer.score)} />
+                  {answer.calculation?.total_points != null && (
+                    <Chip size="small" label={`نمره نهایی: ${formatEvaluationScore(answer.calculation.total_points)} از 100`} variant="outlined" />
                   )}
                 </Stack>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>

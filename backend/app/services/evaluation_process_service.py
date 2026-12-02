@@ -642,6 +642,8 @@ class EvaluationProcessService:
                 {
                     "assignment_id": assignment.id,
                     "target": assignment.target_employee,
+                    "period_id": assignment.period_id,
+                    "form_id": assignment.form_id,
                     "period_title": assignment.period.title,
                     "form_title": assignment.form.title,
                     "evaluation_id": evaluation_info["evaluation_id"] if evaluation_info else None,

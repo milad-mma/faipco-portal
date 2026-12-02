@@ -1,8 +1,12 @@
-const scoreFormat = new Intl.NumberFormat("fa-IR", {
+const scoreFormat = new Intl.NumberFormat("en-US", {
+  useGrouping: false,
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
 
 export function formatEvaluationScore(score) {
-  return score == null ? "—" : scoreFormat.format(score);
+  if (score == null) return "—";
+  const formatted = scoreFormat.format(score);
+  const compact = formatted.replace(/\.00$/, "");
+  return compact === "-0" ? "0" : compact;
 }

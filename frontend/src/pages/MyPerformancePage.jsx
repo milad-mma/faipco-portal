@@ -6,7 +6,7 @@ import { formatEvaluationScore } from "../utils/evaluationScore";
  * ارزیابی کند، و ارزیابی‌های سرشیفت‌های واحد (برای سرپرست). تب فعال در پارامتر ?tab= آدرس نگه داشته می‌شود
  * و دسترسی به تب نتایج با دیالوگ AccessGate کنترل می‌شود.
  */
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Alert,
@@ -197,11 +197,11 @@ function ResultDetailsDialog({ result, onClose }) {
                   <Typography variant="body2" fontWeight={700} sx={{ flex: 1 }}>
                     {answer.question_text_snapshot}
                   </Typography>
-                  {answer.score != null && (
+                  {answer.calculation?.total_points != null && (
                     <Chip
                       size="small"
-                      label={`نمرهٔ پاسخ: ${formatEvaluationScore(answer.score)} از ۱۰۰`}
-                      color={scoreColor(answer.score)}
+                      label={`نمره نهایی: ${formatEvaluationScore(answer.calculation.total_points)} از 100`}
+                      variant="outlined"
                     />
                   )}
                 </Stack>
@@ -288,9 +288,17 @@ function MyPersonnelTable({
     () => [...new Set(items.map((i) => i.period_title))],
     [items],
   ); // عناوین یکتای دوره‌ها برای گزینه‌های فیلتر
-  const filteredItems = periodFilter
-    ? items.filter((i) => i.period_title === periodFilter)
-    : items;
+  const filteredItems = useMemo(() => {
+    const groups = new Map();
+    const filtered = items.filter(item => !periodFilter || item.period_title === periodFilter);
+    for (const item of filtered.sort((a, b) => b.assignment_id - a.assignment_id)) {
+      const completed = item.status === "submitted";
+      const group = JSON.stringify([completed, item.period_id ?? item.period_title, item.form_id ?? item.form_title]);
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push({ item, group, completed });
+    }
+    return [...groups.values()].sort((a, b) => Number(a[0].completed) - Number(b[0].completed)).flat();
+  }, [items, periodFilter]);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(25);
 
@@ -324,8 +332,13 @@ function MyPersonnelTable({
       </TextField>
 
       {/* جدول پرسنل با وضعیت، امتیاز و دکمه‌های شروع/ادامه یا ویرایش، به‌همراه صفحه‌بندی */}
-      <TableContainer component={Card} variant="outlined">
-        <Table size="small">
+      <Card variant="outlined" sx={{ width: "100%", minWidth: 0, borderRadius: 2 }}>
+        <TableContainer sx={{ width: "100%", overflowX: "auto" }}>
+        <Table size="small" sx={{
+          "& .MuiTableCell-root": { px: { xs: 0.5, sm: 2 }, py: { xs: 0.75, sm: 1 }, fontSize: { xs: 12, sm: 14 } },
+          "& .MuiChip-label": { px: { xs: 0.6, sm: 1 } },
+          "& .MuiButton-root": { minWidth: { xs: 0, sm: 64 }, lineHeight: 1.5 },
+        }}>
           <TableHead>
             <TableRow>
               <TableCell>نام و نام خانوادگی</TableCell>
@@ -335,7 +348,15 @@ function MyPersonnelTable({
             </TableRow>
           </TableHead>
           <TableBody>
-            {visibleItems.map((item) => (
+            {visibleItems.map(({ item, group, completed }, index) => (
+              <Fragment key={item.assignment_id}>
+                {group !== visibleItems[index - 1]?.group && (
+                  <TableRow sx={{ bgcolor: "action.hover" }}>
+                    <TableCell colSpan={4} component="th" sx={{ fontWeight: 700 }}>
+                      {item.period_title} · {item.form_title} · {completed ? "انجام‌شده" : "در انتظار تکمیل"}
+                    </TableCell>
+                  </TableRow>
+                )}
               <TableRow key={item.assignment_id}>
                 <TableCell>
                   {item.target.first_name} {item.target.last_name}
@@ -381,10 +402,13 @@ function MyPersonnelTable({
                   )}
                 </TableCell>
               </TableRow>
+              </Fragment>
             ))}
           </TableBody>
         </Table>
+        </TableContainer>
         <TablePagination
+          sx={{ "& .MuiToolbar-root": { flexWrap: "wrap", justifyContent: "center", px: 1 }, "& .MuiTablePagination-spacer": { display: { xs: "none", sm: "block" } } }}
           component="div"
           count={filteredItems.length}
           page={page}
@@ -400,7 +424,7 @@ function MyPersonnelTable({
             `${from}–${to} از ${count}`
           }
         />
-      </TableContainer>
+      </Card>
     </Box>
   );
 }
