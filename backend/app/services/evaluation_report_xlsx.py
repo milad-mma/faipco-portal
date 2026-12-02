@@ -113,10 +113,13 @@ def build_site_period_report_xlsx(report: dict, answers: list[dict] | None = Non
                 "گزینه‌های ممکن",
                 "امتیاز سوال",
                 "نظر ارزیاب",
+                "دسته‌بندی", "وزن سؤال در دسته (درصد)", "وزن دسته در کل (درصد)",
+                "سهم سؤال در نمره دسته", "سهم سؤال در نمره کل", "مبنای وزن‌ها",
             ]
         )
-        _style_header_row(answers_ws, 1, 10)
+        _style_header_row(answers_ws, 1, 16)
         for a in answers:
+            calc = a.get("calculation") or {}
             answers_ws.append(
                 [
                     a["department"] or "—",
@@ -129,9 +132,13 @@ def build_site_period_report_xlsx(report: dict, answers: list[dict] | None = Non
                     a["options"] or "—",
                     _score_cell(answers_ws, a["score"]),
                     a["comment"] or "—",
+                    calc.get("category", "—"),
+                    *[_score_cell(answers_ws, calc.get(key)) for key in
+                      ("question_weight", "category_weight", "category_points", "total_points")],
+                    ("فرم مرتبط" if calc["from_form"] else "زمان ثبت نهایی") if calc else "در دسترس نیست",
                 ]
             )
-        _autofit_columns(answers_ws, [18, 14, 14, 12, 10, 45, 28, 38, 10, 30])
+        _autofit_columns(answers_ws, [18, 14, 14, 12, 10, 45, 28, 38, 10, 30, 24, 25, 25, 26, 26, 20])
 
     # ذخیره در حافظه و برگرداندن بایت‌ها
     buffer = io.BytesIO()

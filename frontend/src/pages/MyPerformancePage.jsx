@@ -1,3 +1,4 @@
+import EvaluationAnswerCalculation from "../components/EvaluationAnswerCalculation";
 import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی «ارزیابی عملکرد من» برای پرسنل.
@@ -213,6 +214,7 @@ function ResultDetailsDialog({ result, onClose }) {
                   پاسخ: {formatAnswerValue(answer)}
                 </Typography>
                 <AnswerOptionsList options={answer.available_options} />
+                <EvaluationAnswerCalculation answer={answer} />
               </Box>
             ))}
           </Stack>

@@ -246,6 +246,7 @@ class EvaluationReportsService:
                             f"{o['label']} ({o['score']})" for o in answer["available_options"]
                         ),
                         "score": answer["score"],
+                        "calculation": answer["calculation"],
                         "comment": answer["comment"],
                     }
                 )

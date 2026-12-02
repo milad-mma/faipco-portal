@@ -335,6 +335,8 @@ class EvaluationProcessService:
                 answer = answers_by_question.get(question.id)
                 score = self._score_single_answer(question, answer)
                 if answer is not None:
+                    answer.scoring_basis = {"category": category.title, "category_weight": float(category.weight),
+                                            "question_weight": float(question.weight)}
                     answer.score = score  # ذخیره امتیاز سوال روی پاسخ
                 question_scores.append({"weight": float(question.weight), "score": score})
             if question_scores:
@@ -749,14 +751,35 @@ class EvaluationProcessService:
             for option in options_result.scalars().all():
                 options_by_question.setdefault(option.question_id, []).append(option)
 
+        legacy_ids = {a.question_id for a in answers if a.scoring_basis is None and a.score is not None and a.question_id}
+        form_basis = {}
+        if legacy_ids:
+            rows = await self.db.execute(
+                select(EvaluationQuestion.id, EvaluationCategory.title, EvaluationCategory.weight, EvaluationQuestion.weight)
+                .join(EvaluationCategory, EvaluationCategory.id == EvaluationQuestion.category_id)
+                .where(EvaluationQuestion.id.in_(legacy_ids))
+            )
+            for qid, title, category_weight, question_weight in rows:
+                form_basis[qid] = {"category": title, "category_weight": float(category_weight),
+                                   "question_weight": float(question_weight)}
+
         # ساخت dict خروجی هر پاسخ
         enriched = []
         for answer in answers:
             options = options_by_question.get(answer.question_id, [])
             selected_ids = set(answer.selected_option_ids or [])
+            basis = answer.scoring_basis or form_basis.get(answer.question_id)
+            calculation = None
+            if basis and answer.score is not None:
+                points = calculate_weighted_average([{"weight": basis["question_weight"], "score": answer.score}])
+                calculation = {
+                    **basis, "category_points": points, "from_form": answer.scoring_basis is None,
+                    "total_points": calculate_weighted_average([{"weight": basis["category_weight"], "score": points}]),
+                }
             enriched.append(
                 {
                     "id": answer.id,
+                    "calculation": calculation,
                     "question_id": answer.question_id,
                     "question_text_snapshot": answer.question_text_snapshot,
                     "question_type_snapshot": answer.question_type_snapshot,

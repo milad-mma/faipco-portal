@@ -75,10 +75,20 @@ class AnswerOptionOut(BaseModel):
     is_selected: bool
 
 
+class AnswerCalculation(BaseModel):
+    category: str
+    category_weight: float
+    question_weight: float
+    category_points: float
+    total_points: float
+    from_form: bool
+
+
 class AnswerOut(BaseModel):
     """پاسخ کامل یک سوال (شامل نظر ارزیاب)؛ برای ارزیاب و گزارش‌های مدیریتی."""
     id: int
     question_id: int | None
+    calculation: AnswerCalculation | None = None
     question_text_snapshot: str
     question_type_snapshot: str
     selected_option_ids: list[int] | None
@@ -100,6 +110,7 @@ class MyAnswerOut(BaseModel):
     """
 
     id: int
+    calculation: AnswerCalculation | None = None
     question_text_snapshot: str
     question_type_snapshot: str
     selected_option_ids: list[int] | None

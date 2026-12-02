@@ -1,3 +1,4 @@
+import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی پر کردن فرم ارزیابی عملکرد.
  * ارزیابی را (از طریق assignmentId یا evaluationId) بارگذاری می‌کند، فرم را با پاسخ‌های قبلی نمایش می‌دهد
@@ -222,7 +223,7 @@ export default function EvaluationFillPage() {
       {form.categories.map((category) => (
         <Card key={category.id} variant="outlined" sx={{ p: 2.5, mb: 2 }}>
           <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 2 }}>
-            {category.title}
+            {category.title} · وزن دسته در کل: {formatEvaluationScore(category.weight)}٪
           </Typography>
           <Stack spacing={3}>
             {category.questions.map((question) => (
@@ -233,6 +234,7 @@ export default function EvaluationFillPage() {
                     <Chip label="اجباری" size="small" color="error" variant="outlined" sx={{ ml: 1 }} />
                   )}
                 </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>وزن سؤال در دسته: {formatEvaluationScore(question.weight)}٪</Typography>
                 {question.description && (
                   <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
                     {question.description}

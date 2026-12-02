@@ -18,6 +18,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     ARRAY,
+    JSON,
     Boolean,
     DateTime,
     Enum,
@@ -140,6 +141,7 @@ class EvaluationAnswer(Base, TimestampMixin):
         ForeignKey("evaluation_questions.id", ondelete="SET NULL"), nullable=True
     )  # با حذف سوال NULL می‌شود؛ snapshot باقی می‌ماند
 
+    scoring_basis: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     question_text_snapshot: Mapped[str] = mapped_column(Text(), nullable=False)
     question_type_snapshot: Mapped[str] = mapped_column(String(32), nullable=False)
 

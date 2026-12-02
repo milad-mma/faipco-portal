@@ -1,3 +1,4 @@
+import EvaluationAnswerCalculation from "../components/EvaluationAnswerCalculation";
 import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی گزارش‌های مدیریتی ارزیابی عملکرد.
@@ -328,6 +329,7 @@ function EmployeeAnswersDialog({ siteId, employee, onClose }) {
                   پاسخ: {formatAnswerValue(answer)}
                 </Typography>
                 <AnswerOptionsList options={answer.available_options} />
+                <EvaluationAnswerCalculation answer={answer} />
                 {answer.comment && (
                   <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: "block" }}>
                     نظر ارزیاب: {answer.comment}
