@@ -55,7 +55,7 @@ def _to_e164(mobile: str) -> str:
     return f"+{digits}"
 
 
-async def send_sms_code(db: AsyncSession, *, to_mobile: str, code: str) -> None:
+async def send_sms_code(db: AsyncSession, *, to_mobile: str, code: str, login: bool = False) -> None:
     """
     کد تأیید را از طریق ippanel به شماره موبایل داده‌شده پیامک می‌کند (حالت pattern یا webservice).
     خطا: SmsNotConfiguredError اگر تنظیمات ناقص باشد، SmsError اگر ارسال شکست بخورد.
@@ -82,6 +82,8 @@ async def send_sms_code(db: AsyncSession, *, to_mobile: str, code: str) -> None:
         }
     else:
         template = settings.webservice_message_template or "کد تأیید بازنشانی رمز عبور شما: {code}"
+        if login:
+            template = "کد ورود به پرتال: {code}"
         # اگر قالب جای‌گذار {code} ندارد، کد به انتهای متن اضافه می‌شود
         message = template.replace("{code}", code) if "{code}" in template else f"{template} {code}"
         payload = {

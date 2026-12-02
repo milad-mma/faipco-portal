@@ -6,7 +6,7 @@ Endpointهای احراز هویت (Authentication).
 - forgot-password / verify-reset-code / reset-password: جریان بازنشانی رمز عبور با ایمیل یا پیامک.
 """
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
@@ -37,7 +37,9 @@ from app.services import session_service
 from app.services.auth_service import AuthError, AuthIpBlockedError, AuthLockedError, AuthService
 from app.services.employee_contact_service import ContactInfoUpdateError, normalize_mobile, update_my_contact_info
 from app.core.security import check_password_strength, decode_token
-from app.services import otp_service
+from app.services import mobile_login_service, otp_service
+from app.core.text_normalize import normalize_search_text
+from pydantic import field_validator
 from app.services.password_reset_service import (
     PasswordResetError,
     is_short_code,
@@ -89,6 +91,72 @@ async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depe
             content={"detail": str(e), "captcha_required": bool(getattr(e, "captcha_required", False))},
         )
     return TokenResponse(access_token=access_token, refresh_token=refresh_token)
+
+
+class MobileLoginRequest(BaseModel):
+    mobile: str = Field(pattern=r"^09[0-9]{9}$")
+    captcha_id: str | None = Field(default=None, max_length=36)
+    captcha_answer: str | None = Field(default=None, max_length=20)
+
+    @field_validator("mobile", mode="before")
+    @classmethod
+    def normalize_number(cls, value):
+        return normalize_search_text(value)
+
+
+class MobileLoginVerify(MobileLoginRequest):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def normalize_digits(cls, value):
+        return normalize_search_text(value)
+
+
+async def mobile_login_access(payload, request, db, action, limit):
+    ip = get_client_ip(request)
+    agent = request.headers.get("user-agent")
+    try:
+        cfg = await AuthService(db).check_login_access(
+            payload.mobile, ip, payload.captcha_id, payload.captcha_answer, agent)
+    except AuthIpBlockedError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except AuthLockedError as exc:
+        raise HTTPException(429, str(exc), headers={"Retry-After": str(exc.retry_after_seconds)}) from exc
+    except AuthError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc), "captcha_required": True})
+    if not await mobile_login_service.take_request_slot(db, ip, action, limit):
+        raise HTTPException(429, "تعداد درخواست‌ها زیاد است. یک دقیقه دیگر دوباره تلاش کنید.")
+    return cfg
+
+
+@router.post("/login/mobile/request", status_code=202)
+async def request_mobile_login(payload: MobileLoginRequest, request: Request, background: BackgroundTasks,
+                               db: AsyncSession = Depends(get_db)):
+    access = await mobile_login_access(payload, request, db, "send", 30)
+    if isinstance(access, JSONResponse):
+        return access
+    background.add_task(mobile_login_service.send_code, payload.mobile)
+    return {"resend_after": otp_service.RESEND_COOLDOWN_SECONDS}
+
+
+@router.post("/login/mobile/verify", response_model=TokenResponse)
+async def verify_mobile_login(payload: MobileLoginVerify, request: Request, db: AsyncSession = Depends(get_db)):
+    cfg = await mobile_login_access(payload, request, db, "verify", 60)
+    if isinstance(cfg, JSONResponse):
+        return cfg
+    ip = get_client_ip(request)
+    agent = request.headers.get("user-agent")
+    tokens = await mobile_login_service.verify_code(
+        db, payload.mobile, payload.code, ip, agent,
+        (request.headers.get("x-client-app") or "").strip().lower()[:20] or None)
+    if tokens is None:
+        await login_security.record_login_failure(db, cfg, payload.mobile, ip or "unknown", agent)
+        required = await login_security.captcha_required_for_login(db, cfg, payload.mobile, ip or "unknown")
+        return JSONResponse(status_code=400, content={
+            "detail": "کد ورود اشتباه یا منقضی شده است.", "captcha_required": required})
+    await reset_login_attempts(db, payload.mobile)
+    return TokenResponse(access_token=tokens[0], refresh_token=tokens[1])
 
 
 @router.get("/captcha-status")

@@ -5,7 +5,7 @@
  * retrying /auth/me, and show a recoverable UI instead of navigating to /login.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { fetchCurrentUser, loginRequest } from "../api/auth";
+import { fetchCurrentUser, loginRequest, verifyMobileCode } from "../api/auth";
 import { apiClient } from "../api/client";
 import { useOnlineStatus } from "./OnlineStatusContext";
 import { useMenuCounts } from "./useMenuCounts";
@@ -142,7 +142,14 @@ export function AuthProvider({ children }) {
   }, [isOnline, restoreError, tryRestoreSession]);
 
   async function login(username, password, captcha = null) {
-    const tokens = await loginRequest(username, password, captcha);
+    return completeLogin(await loginRequest(username, password, captcha));
+  }
+
+  async function loginWithMobile(mobile, code, captcha) {
+    return completeLogin(await verifyMobileCode(mobile, code, captcha));
+  }
+
+  async function completeLogin(tokens) {
     sessionEpochRef.current += 1;
     localStorage.setItem("access_token", tokens.access_token);
     localStorage.setItem("refresh_token", tokens.refresh_token);
@@ -189,7 +196,7 @@ export function AuthProvider({ children }) {
   return (
     <AuthContext.Provider value={{
       user, menuCounts, isLoading, restoreError, isRecovering, tryRestoreSession,
-      login, logout, refetchUser,
+      login, loginWithMobile, logout, refetchUser,
     }}>
       {children}
     </AuthContext.Provider>

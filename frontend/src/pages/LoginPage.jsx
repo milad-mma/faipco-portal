@@ -58,7 +58,7 @@ import BrandLogo, {
   surfaceTitleSx,
 } from "../components/BrandLogo";
 import CaptchaField from "../components/CaptchaField";
-import { fetchCaptchaStatus } from "../api/auth";
+import { fetchCaptchaStatus, requestMobileCode } from "../api/auth";
 import { fetchLatestRelease } from "../api/mobile";
 import { isAndroidBrowser } from "../utils/androidApp";
 
@@ -75,11 +75,18 @@ const PROMO_FEATURES = [
   },
 ];
 
+function latinDigits(value) {
+  return value
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .trim();
+}
+
 const REMEMBERED_USERNAME_KEY = "faipco_remembered_username"; // کلید localStorage برای نام کاربری ذخیره‌شده
 
 // کامپوننت صفحه ورود؛ ورودی ندارد. پس از ورود موفق به صفحه اصلی هدایت می‌کند
 export default function LoginPage() {
-  const { login, user } = useAuth();
+  const { login, loginWithMobile, user } = useAuth();
   const { loginTitle, loginSubtitle, surfaces } = useBranding();
   const cfg = surfaces.login; // تنظیمات برندینگ سطح «login» (پس‌زمینه، نمایش عنوان/زیرعنوان)
   const headerTitle = loginTitle;
@@ -94,6 +101,25 @@ export default function LoginPage() {
   const [username, setUsername] = useState(
     () => localStorage.getItem(REMEMBERED_USERNAME_KEY) || "",
   ); // مقدار اولیه از نام کاربری ذخیره‌شده
+  const [step, setStep] = useState("mobile");
+  const [mobile, setMobile] = useState("");
+  const [code, setCode] = useState("");
+  const [retryAt, setRetryAt] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const identifier = step === "password" ? username : mobile;
+
+  useEffect(() => {
+    if (!retryAt) return;
+    function tick() {
+      const seconds = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+      setSecondsLeft(seconds);
+      if (!seconds) setRetryAt(0);
+    }
+    tick();
+    const timer = setInterval(tick, 500);
+    return () => clearInterval(timer);
+  }, [retryAt]);
+
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true); // «مرا به خاطر بسپار»؛ پیش‌فرض روشن
@@ -109,14 +135,14 @@ export default function LoginPage() {
   useEffect(() => {
     if (captchaVisible) return undefined;
     const timer = setTimeout(() => {
-      fetchCaptchaStatus(username.trim())
+      fetchCaptchaStatus(identifier.trim())
         .then(({ required }) => {
           if (required) setCaptchaVisible(true);
         })
         .catch(() => {});
     }, 500);
     return () => clearTimeout(timer);
-  }, [username, captchaVisible]);
+  }, [identifier, captchaVisible]);
   const [canInstall, setCanInstall] = useState(getIsInstallable()); // مرورگر امکان نصب PWA را اعلام کرده است
   const [appVersion, setAppVersion] = useState("");
   // مرورگر گوشی اندروید و اپ اندروید منتشر شده: به‌جای «نصب اپلیکیشن» (PWA)، دانلود اپ اندروید (پرتال روی
@@ -168,21 +194,42 @@ export default function LoginPage() {
 
   // ارسال فرم ورود: ورود، ذخیره/حذف نام کاربری طبق «مرا به خاطر بسپار»، درخواست مجوز اعلان
   // و هدایت به صفحه اصلی؛ خطای ۴۰۳ (IP غیرمجاز) در دیالوگ جدا و بقیه خطاها بالای فرم نمایش داده می‌شوند
-  async function handleSubmit(e) {
-    e.preventDefault();
+  function changeStep(next) {
+    setStep(next);
+    setCode("");
     setError("");
+    setCaptcha(null);
+    setCaptchaVisible(false);
+    setCaptchaReload((k) => k + 1);
+  }
+
+  async function handleSubmit(e, resend = false) {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setError("");
+    if (step !== "password" && !/^09[0-9]{9}$/.test(mobile)) {
+      setError("شماره موبایل را ۱۱ رقمی و با ۰۹ وارد کنید.");
+      return;
+    }
     setIsSubmitting(true);
     try {
-      // فرم ورود یکپارچه است: همین دو فیلد هم برای مدیریت (نام کاربری/رمز عبور)
-      // و هم برای پرسنل (کد پرسنلی/کد ملی) کار می‌کند — Backend خودش تشخیص می‌دهد.
-      await login(username, password, captchaVisible ? captcha : null);
-
-      // «مرا به خاطر بسپار» — فقط نام کاربری (هرگز رمز عبور، به دلایل
-      // امنیتی) در همین دستگاه ذخیره می‌شود تا دفعه بعد از‌پیش پر شده باشد.
-      if (rememberMe) {
-        localStorage.setItem(REMEMBERED_USERNAME_KEY, username);
+      const challenge = captchaVisible ? captcha : null;
+      if (step === "mobile" || resend) {
+        const { resend_after } = await requestMobileCode(mobile, challenge);
+        setRetryAt(Date.now() + resend_after * 1000);
+        changeStep("code");
+        return;
+      }
+      if (step === "code") {
+        if (!/^[0-9]{6}$/.test(code)) {
+          setError("کد ۶ رقمی پیامک را وارد کنید.");
+          return;
+        }
+        await loginWithMobile(mobile, code, challenge);
       } else {
-        localStorage.removeItem(REMEMBERED_USERNAME_KEY);
+        await login(username, password, challenge);
+        if (rememberMe) localStorage.setItem(REMEMBERED_USERNAME_KEY, username);
+        else localStorage.removeItem(REMEMBERED_USERNAME_KEY);
       }
 
       // چون این یک سیستم اطلاع‌رسانی است، همین لحظه ورود موفق از کاربر
@@ -204,7 +251,8 @@ export default function LoginPage() {
         );
       } else {
         setError(
-          err.response?.data?.detail ||
+          (typeof err.response?.data?.detail === "string" &&
+            err.response.data.detail) ||
             "ورود با خطا مواجه شد. اطلاعات وارد‌شده را بررسی کنید.",
         );
       }
@@ -321,55 +369,118 @@ export default function LoginPage() {
       onSubmit={handleSubmit}
       sx={{ display: "flex", flexDirection: "column", gap: 2 }}
     >
-      <TextField
-        label="کد پرسنلی / نام کاربری"
-        value={username}
-        onChange={(e) => setUsername(e.target.value)}
-        required
-        autoFocus
-        fullWidth
-        InputLabelProps={{ sx: { color: "text.primary", fontWeight: 600 } }}
-        InputProps={{
-          startAdornment: (
-            <InputAdornment position="start">
-              <PersonOutlineIcon fontSize="small" color="action" />
-            </InputAdornment>
-          ),
-        }}
-      />
-      <TextField
-        label="رمز عبور"
-        type={showPassword ? "text" : "password"}
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        required
-        fullWidth
-        InputLabelProps={{ sx: { color: "text.primary", fontWeight: 600 } }}
-        InputProps={{
-          startAdornment: (
-            <InputAdornment position="start">
-              <LockOutlinedIcon fontSize="small" color="action" />
-            </InputAdornment>
-          ),
-          endAdornment: (
-            <InputAdornment position="end">
-              <IconButton
-                size="small"
-                edge="end"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label="نمایش رمز عبور"
-                tabIndex={-1}
-              >
-                {showPassword ? (
-                  <VisibilityOffOutlinedIcon fontSize="small" />
-                ) : (
-                  <VisibilityOutlinedIcon fontSize="small" />
-                )}
-              </IconButton>
-            </InputAdornment>
-          ),
-        }}
-      />
+      {step === "password" ? (
+        <>
+          <TextField
+            label="کد پرسنلی / نام کاربری"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            required
+            autoFocus
+            fullWidth
+            InputLabelProps={{ sx: { color: "text.primary", fontWeight: 600 } }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <PersonOutlineIcon fontSize="small" color="action" />
+                </InputAdornment>
+              ),
+            }}
+          />
+          <TextField
+            label="رمز عبور"
+            type={showPassword ? "text" : "password"}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            fullWidth
+            InputLabelProps={{ sx: { color: "text.primary", fontWeight: 600 } }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <LockOutlinedIcon fontSize="small" color="action" />
+                </InputAdornment>
+              ),
+              endAdornment: (
+                <InputAdornment position="end">
+                  <IconButton
+                    size="small"
+                    edge="end"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label="نمایش رمز عبور"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? (
+                      <VisibilityOffOutlinedIcon fontSize="small" />
+                    ) : (
+                      <VisibilityOutlinedIcon fontSize="small" />
+                    )}
+                  </IconButton>
+                </InputAdornment>
+              ),
+            }}
+          />
+          <Stack
+            direction="row"
+            justifyContent="space-between"
+            alignItems="center"
+          >
+            <FormControlLabel
+              control={
+                <Checkbox
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  size="small"
+                />
+              }
+              label={<Typography variant="body2">مرا به خاطر بسپار</Typography>}
+              sx={{ mr: 0 }}
+            />
+            <Link component={RouterLink} to="/forgot-password" variant="body2">
+              فراموشی رمز عبور
+            </Link>
+          </Stack>
+        </>
+      ) : step === "mobile" ? (
+        <TextField
+          disabled={isSubmitting}
+          key="mobile"
+          label="شماره موبایل"
+          type="tel"
+          value={mobile}
+          onChange={(e) => setMobile(latinDigits(e.target.value))}
+          autoComplete="tel-national"
+          inputProps={{ dir: "ltr", inputMode: "tel", maxLength: 16 }}
+          autoFocus
+          fullWidth
+          required
+          error={Boolean(error)}
+          helperText={error || undefined}
+        />
+      ) : (
+        <>
+          <Stack direction="row" alignItems="center" spacing={1}>
+            <Typography dir="ltr">{mobile}</Typography>
+            <Button
+              disabled={isSubmitting}
+              onClick={() => changeStep("mobile")}
+            >
+              ویرایش شماره
+            </Button>
+          </Stack>
+          <TextField
+            key="code"
+            label="کد ۶ رقمی"
+            autoFocus
+            fullWidth
+            required
+            value={code}
+            onChange={(e) => setCode(latinDigits(e.target.value))}
+            autoComplete="one-time-code"
+            inputProps={{ dir: "ltr", inputMode: "numeric", maxLength: 6 }}
+          />
+        </>
+      )}
       {captchaVisible && (
         <CaptchaField
           purpose="login"
@@ -379,23 +490,7 @@ export default function LoginPage() {
           disabled={isSubmitting}
         />
       )}
-      <Stack direction="row" justifyContent="space-between" alignItems="center">
-        <FormControlLabel
-          control={
-            <Checkbox
-              checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
-              size="small"
-            />
-          }
-          label={<Typography variant="body2">مرا به خاطر بسپار</Typography>}
-          sx={{ mr: 0 }}
-        />
-        <Link component={RouterLink} to="/forgot-password" variant="body2">
-          فراموشی رمز عبور
-        </Link>
-      </Stack>
-      {error && <Alert severity="error">{error}</Alert>}
+      {error && step !== "mobile" && <Alert severity="error">{error}</Alert>}
       <Button
         type="submit"
         variant="contained"
@@ -403,7 +498,33 @@ export default function LoginPage() {
         disabled={isSubmitting}
         sx={{ mt: 1, borderRadius: 999, height: 48 }}
       >
-        {isSubmitting ? "در حال ورود..." : "ورود به پرتال"}
+        {isSubmitting
+          ? "لطفاً صبر کنید…"
+          : {
+              mobile: "دریافت کد پیامکی",
+              code: "تأیید و ورود",
+              password: "ورود به پرتال",
+            }[step]}
+      </Button>
+      {step === "code" && (
+        <Button
+          disabled={isSubmitting || secondsLeft > 0}
+          onClick={(e) => handleSubmit(e, true)}
+        >
+          {secondsLeft
+            ? `ارسال مجدد کد در ${secondsLeft.toLocaleString("fa-IR")} ثانیه`
+            : "ارسال مجدد کد"}
+        </Button>
+      )}
+      <Button
+        variant="outlined"
+        disabled={isSubmitting}
+        sx={{ borderRadius: 999 }}
+        onClick={() => changeStep(step === "password" ? "mobile" : "password")}
+      >
+        {step === "password"
+          ? "ورود با شماره موبایل"
+          : "ورود با کد پرسنلی و رمز عبور"}
       </Button>
     </Box>
   );
@@ -509,7 +630,7 @@ export default function LoginPage() {
               }}
             >
               <Typography variant="h4" fontWeight={800} sx={{ mb: 1 }}>
-                ورود به حساب کاربری
+                {step === "code" ? "تأیید شماره موبایل" : "ورود به حساب کاربری"}
               </Typography>
               <Typography
                 variant="body2"
@@ -517,7 +638,15 @@ export default function LoginPage() {
                 color="text.primary"
                 sx={{ mb: 3, lineHeight: 1.9 }}
               >
-                برای دسترسی به داشبورد، کد پرسنلی و رمز عبور خود را وارد کنید.
+                {
+                  {
+                    mobile:
+                      "شماره موبایل ثبت‌شده در پرونده پرسنلی خود را وارد کنید.",
+                    code: "اگر این شماره در سامانه ثبت شده باشد، کد ورود برایتان پیامک می‌شود. اگر پیامکی دریافت نکردید، شماره را بررسی کنید یا با کد پرسنلی و رمز عبور وارد شوید.",
+                    password:
+                      "برای دسترسی به داشبورد، کد پرسنلی و رمز عبور خود را وارد کنید.",
+                  }[step]
+                }
               </Typography>
 
               {isOnline ? (

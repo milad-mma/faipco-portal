@@ -122,21 +122,8 @@ class AuthService:
         await self.db.commit()
         return user
 
-    async def login(
-        self,
-        identifier: str,
-        credential: str,
-        client_ip: str | None = None,
-        captcha_id: str | None = None,
-        captcha_answer: str | None = None,
-        user_agent: str | None = None,
-        client_app: str | None = None,
-    ) -> tuple[str, str]:
-        """
-        ورود یکپارچه؛ ورودی: شناسه (یوزرنیم/کد پرسنلی)، اعتبار (رمز/کد ملی) و IP کلاینت. خروجی: (access_token, refresh_token).
-        ترتیب: بررسی IP مجاز (AuthIpBlockedError) ← قفل موقت این شناسه (AuthLockedError، حتی با رمز درست)
-        ← یوزرنیم/رمز ← کد پرسنلی/کد ملی؛ در شکست، تلاش ناموفق ثبت و AuthError داده می‌شود.
-        """
+    async def check_login_access(self, identifier, client_ip, captcha_id, captcha_answer, user_agent):
+        """سیاست مشترک شبکه، قفل و کپچا برای هر دو روش ورود."""
         # بررسی IP فقط وقتی فهرست IP مجاز در پنل تعریف شده باشد
         if client_ip is not None and await is_ip_allowlist_enforced(self.db):
             if not await is_ip_allowed(self.db, client_ip):
@@ -165,6 +152,25 @@ class AuthService:
                 await login_security.record_other_failure(self.db, cfg, "captcha_failed", ip, identifier, user_agent)
                 raise AuthCaptchaError("کد امنیتی اشتباه یا منقضی است؛ کد جدید را وارد کنید.")
 
+        return cfg
+
+    async def login(
+        self,
+        identifier: str,
+        credential: str,
+        client_ip: str | None = None,
+        captcha_id: str | None = None,
+        captcha_answer: str | None = None,
+        user_agent: str | None = None,
+        client_app: str | None = None,
+    ) -> tuple[str, str]:
+        """
+        ورود یکپارچه؛ ورودی: شناسه (یوزرنیم/کد پرسنلی)، اعتبار (رمز/کد ملی) و IP کلاینت. خروجی: (access_token, refresh_token).
+        ترتیب: بررسی IP مجاز (AuthIpBlockedError) ← قفل موقت این شناسه (AuthLockedError، حتی با رمز درست)
+        ← یوزرنیم/رمز ← کد پرسنلی/کد ملی؛ در شکست، تلاش ناموفق ثبت و AuthError داده می‌شود.
+        """
+        ip = client_ip or "unknown"
+        cfg = await self.check_login_access(identifier, client_ip, captcha_id, captcha_answer, user_agent)
         user = await self.authenticate(identifier, credential)
 
         # اگر یوزرنیم/رمز تطبیق نداشت، ورود پرسنل با کد پرسنلی + کد ملی امتحان می‌شود
@@ -190,6 +196,11 @@ class AuthService:
             user = await self.repo.get_or_create_employee_user(employee)  # حساب پرسنل در اولین ورود ساخته می‌شود
 
         await reset_login_attempts(self.db, identifier)  # ورود موفق: شمارنده‌ی تلاش‌ها صفر می‌شود
+        return await self.issue_login_session(user, client_ip, user_agent, client_app)
+
+    async def issue_login_session(self, user, client_ip, user_agent, client_app):
+        """ثبت زمان ورود و صدور جفت توکن متصل به نشست دستگاه."""
+        user.last_login_at = datetime.now(timezone.utc)
         # نشست دستگاه (Migration 115): sid داخل توکن‌ها؛ اگر سقف نشست پر باشد قدیمی‌ترین دستگاه خارج می‌شود
         session = await session_service.create_session(
             self.db, user, ip=client_ip, user_agent=user_agent, client_app=client_app

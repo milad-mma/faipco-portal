@@ -15,6 +15,16 @@ export async function loginRequest(username, password, captcha = null) {
   return data; // { access_token, refresh_token, token_type }
 }
 
+export async function requestMobileCode(mobile, captcha) {
+  const { data } = await apiClient.post("/auth/login/mobile/request", { mobile, ...captcha });
+  return data;
+}
+
+export async function verifyMobileCode(mobile, code, captcha) {
+  const { data } = await apiClient.post("/auth/login/mobile/verify", { mobile, code, ...captcha });
+  return data;
+}
+
 // GET /auth/me؛ خروجی: اطلاعات و مجوزهای کاربر واردشده
 export async function fetchCurrentUser() {
   const { data } = await apiClient.get("/auth/me");

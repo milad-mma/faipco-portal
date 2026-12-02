@@ -128,7 +128,7 @@ class UserRepository:
         )
         return result.scalars().first()
 
-    async def get_or_create_employee_user(self, employee: Employee) -> User:
+    async def get_or_create_employee_user(self, employee: Employee, *, commit: bool = True) -> User:
         """
         حساب User متصل به پرسنل (از طریق employee_id) را برمی‌گرداند و اگر نبود می‌سازد؛ حساب غیرفعال دوباره فعال می‌شود.
         username همان کد پرسنلی است (در تداخل بین سایت‌ها با پسوند site_id)؛
@@ -160,7 +160,10 @@ class UserRepository:
             is_superuser=False,
         )
         self.db.add(user)
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
+        else:
+            await self.db.flush()
         await self.db.refresh(user)
         return user
 
