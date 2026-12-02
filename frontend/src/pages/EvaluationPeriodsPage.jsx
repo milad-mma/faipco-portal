@@ -1,3 +1,4 @@
+import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی مدیریت دوره‌های ارزیابی عملکرد.
  * فهرست دوره‌ها را با سایت، بازه، وضعیت و تعداد ارزیابی‌های منتشرشده نشان می‌دهد و امکان ساخت/ویرایش/تمدید،
@@ -297,7 +298,7 @@ function PublishedEvaluationsDialog({ period, onClose, onChanged }) {
                         label={EVALUATION_STATUS_LABELS[item.status] || item.status}
                       />
                     </TableCell>
-                    <TableCell>{item.total_score != null ? Number(item.total_score).toFixed(1) : "—"}</TableCell>
+                    <TableCell>{item.total_score != null ? formatEvaluationScore(item.total_score) : "—"}</TableCell>
                     <TableCell>
                       <IconButton
                         size="small"

@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 
 from openpyxl import Workbook
+from openpyxl.cell import Cell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -15,6 +16,14 @@ from openpyxl.utils import get_column_letter
 _HEADER_FILL = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
 _HEADER_FONT = Font(color="FFFFFF", bold=True)
 _RTL_ALIGNMENT = Alignment(horizontal="right", readingOrder=2)  # readingOrder=2 یعنی RTL
+
+
+def _score_cell(sheet, score):
+    if score is None:
+        return "—"
+    cell = Cell(sheet, value=score)
+    cell.number_format = "0.00"
+    return cell
 
 
 def _style_header_row(ws, row: int, column_count: int) -> None:
@@ -50,7 +59,7 @@ def build_site_period_report_xlsx(report: dict, answers: list[dict] | None = Non
     summary_ws.append(
         [
             "میانگین کل سایت",
-            round(report["overall_average_score"], 1) if report["overall_average_score"] is not None else "—",
+            _score_cell(summary_ws, report["overall_average_score"]),
         ]
     )
     summary_ws.append(["تعداد ارزیابی ثبت‌شده", report["overall_count"]])
@@ -62,10 +71,10 @@ def build_site_period_report_xlsx(report: dict, answers: list[dict] | None = Non
         summary_ws.append(
             [
                 dept["department_name"],
-                round(dept["average_score"], 1) if dept["average_score"] is not None else "—",
+                _score_cell(summary_ws, dept["average_score"]),
                 dept["count"],
-                round(dept["min_score"], 1) if dept["min_score"] is not None else "—",
-                round(dept["max_score"], 1) if dept["max_score"] is not None else "—",
+                _score_cell(summary_ws, dept["min_score"]),
+                _score_cell(summary_ws, dept["max_score"]),
             ]
         )
     _autofit_columns(summary_ws, [24, 12, 10, 10, 10])
@@ -83,7 +92,7 @@ def build_site_period_report_xlsx(report: dict, answers: list[dict] | None = Non
                     emp["first_name"],
                     emp["last_name"],
                     emp["personnel_code"],
-                    round(emp["score"], 1) if emp["score"] is not None else "—",
+                    _score_cell(detail_ws, emp["score"]),
                 ]
             )
     _autofit_columns(detail_ws, [20, 16, 16, 14, 10])
@@ -114,11 +123,11 @@ def build_site_period_report_xlsx(report: dict, answers: list[dict] | None = Non
                     a["first_name"],
                     a["last_name"],
                     a["personnel_code"],
-                    round(a["total_score"], 1) if a["total_score"] is not None else "—",
+                    _score_cell(answers_ws, a["total_score"]),
                     a["question"],
                     a["answer"],
                     a["options"] or "—",
-                    round(a["score"], 1) if a["score"] is not None else "—",
+                    _score_cell(answers_ws, a["score"]),
                     a["comment"] or "—",
                 ]
             )
@@ -149,8 +158,8 @@ def build_period_comparison_xlsx(comparison: dict) -> bytes:
     ws.append(
         [
             "میانگین کل سایت",
-            round(avg_a_overall, 1) if avg_a_overall is not None else "—",
-            round(avg_b_overall, 1) if avg_b_overall is not None else "—",
+            _score_cell(ws, avg_a_overall),
+            _score_cell(ws, avg_b_overall),
         ]
     )
     ws.append([])
@@ -163,12 +172,12 @@ def build_period_comparison_xlsx(comparison: dict) -> bytes:
     for dept in comparison["departments"]:
         avg_a = dept["period_a_average"]
         avg_b = dept["period_b_average"]
-        change = round(avg_b - avg_a, 1) if (avg_a is not None and avg_b is not None) else "—"  # فقط اگر هر دو مقدار باشند
+        change = _score_cell(ws, avg_b - avg_a) if (avg_a is not None and avg_b is not None) else "—"  # فقط اگر هر دو مقدار باشند
         ws.append(
             [
                 dept["department_name"],
-                round(avg_a, 1) if avg_a is not None else "—",
-                round(avg_b, 1) if avg_b is not None else "—",
+                _score_cell(ws, avg_a),
+                _score_cell(ws, avg_b),
                 change,
             ]
         )
@@ -196,7 +205,7 @@ def build_period_comparison_xlsx(comparison: dict) -> bytes:
                 score_a = emp.get("period_a_score")
                 score_b = emp.get("period_b_score")
                 change = (
-                    round(score_b - score_a, 1)
+                    _score_cell(trend_ws, score_b - score_a)
                     if (score_a is not None and score_b is not None)
                     else "—"
                 )
@@ -206,8 +215,8 @@ def build_period_comparison_xlsx(comparison: dict) -> bytes:
                         emp["first_name"],
                         emp["last_name"],
                         emp["personnel_code"],
-                        round(score_a, 1) if score_a is not None else "—",
-                        round(score_b, 1) if score_b is not None else "—",
+                        _score_cell(trend_ws, score_a),
+                        _score_cell(trend_ws, score_b),
                         change,
                     ]
                 )

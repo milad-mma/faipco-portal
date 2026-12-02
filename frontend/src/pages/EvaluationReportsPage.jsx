@@ -1,3 +1,4 @@
+import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی گزارش‌های مدیریتی ارزیابی عملکرد.
  * دو تب دارد: «گزارش یک دوره» (میانگین هر واحد و امتیاز هر پرسنل) و «مقایسه دوره‌ها» (امتیاز دو دوره و تغییر).
@@ -99,7 +100,7 @@ function ScoreCell({ score, evaluationId, onClick }) {
     <Chip
       size="small"
       color={scoreColor(score)}
-      label={Math.round(score)}
+      label={formatEvaluationScore(score)}
       onClick={evaluationId ? onClick : undefined}
       sx={{ cursor: evaluationId ? "pointer" : "default" }}
     />
@@ -167,9 +168,9 @@ function EmployeeTrendDialog({ siteId, personnelCode, onClose }) {
           <Stack spacing={2}>
             {/* آمار خلاصه‌ی روند */}
             <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
-              <Chip size="small" label={`میانگین: ${Math.round(trend.average_score)}`} color={scoreColor(trend.average_score)} />
-              <Chip size="small" label={`بهترین: ${Math.round(trend.best_score)}`} color="success" variant="outlined" />
-              <Chip size="small" label={`ضعیف‌ترین: ${Math.round(trend.worst_score)}`} color="error" variant="outlined" />
+              <Chip size="small" label={`میانگین: ${formatEvaluationScore(trend.average_score)}`} color={scoreColor(trend.average_score)} />
+              <Chip size="small" label={`بهترین: ${formatEvaluationScore(trend.best_score)}`} color="success" variant="outlined" />
+              <Chip size="small" label={`ضعیف‌ترین: ${formatEvaluationScore(trend.worst_score)}`} color="error" variant="outlined" />
               <Chip size="small" label={`${points.length} دوره`} variant="outlined" />
             </Stack>
 
@@ -204,7 +205,7 @@ function EmployeeTrendDialog({ siteId, personnelCode, onClose }) {
                     <g key={point.period_id}>
                       <circle cx={c.x} cy={c.y} r="4" fill="#1976d2" />
                       <text x={c.x} y={c.y - 9} fontSize="10" textAnchor="middle" fill="#424242">
-                        {Math.round(point.score)}
+                        {formatEvaluationScore(point.score)}
                       </text>
                     </g>
                   );
@@ -226,7 +227,7 @@ function EmployeeTrendDialog({ siteId, personnelCode, onClose }) {
                   {trend.points.map((point, i) => {
                     const prev = i > 0 ? trend.points[i - 1].score : null;
                     const change =
-                      prev != null && point.score != null ? Math.round(point.score - prev) : null;
+                      prev != null && point.score != null ? (point.score - prev) : null;
                     return (
                       <TableRow key={point.period_id}>
                         <TableCell>{point.period_title}</TableCell>
@@ -234,7 +235,7 @@ function EmployeeTrendDialog({ siteId, personnelCode, onClose }) {
                           <Chip
                             size="small"
                             color={scoreColor(point.score)}
-                            label={point.score != null ? Math.round(point.score) : "—"}
+                            label={point.score != null ? formatEvaluationScore(point.score) : "—"}
                           />
                         </TableCell>
                         <TableCell>
@@ -242,7 +243,7 @@ function EmployeeTrendDialog({ siteId, personnelCode, onClose }) {
                             <Chip
                               size="small"
                               color={change > 0 ? "success" : change < 0 ? "error" : "default"}
-                              label={`${change > 0 ? "+" : ""}${change}`}
+                              label={`${change > 0 ? "+" : ""}${formatEvaluationScore(change)}`}
                             />
                           )}
                         </TableCell>
@@ -293,7 +294,7 @@ function EmployeeAnswersDialog({ siteId, employee, onClose }) {
         </Typography>
         <Typography variant="caption" color="text.secondary">
           کد پرسنلی: {employee.personnel_code} — امتیاز کل:{" "}
-          {employee.score != null ? Math.round(employee.score) : "—"}
+          {employee.score != null ? formatEvaluationScore(employee.score) : "—"}
         </Typography>
       </DialogTitle>
       <DialogContent dividers>
@@ -320,7 +321,7 @@ function EmployeeAnswersDialog({ siteId, employee, onClose }) {
                     {answer.question_text_snapshot}
                   </Typography>
                   {answer.score != null && (
-                    <Chip size="small" label={`${Math.round(answer.score)}`} color={scoreColor(answer.score)} />
+                    <Chip size="small" label={`${formatEvaluationScore(answer.score)}`} color={scoreColor(answer.score)} />
                   )}
                 </Stack>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -481,7 +482,7 @@ function SinglePeriodReportTab({ siteId, periods }) {
           <Stack direction="row" spacing={2} sx={{ mb: 2 }}>
             <Typography variant="body2" color="text.secondary">
               میانگین کل سایت:{" "}
-              <b>{report.overall_average_score != null ? Math.round(report.overall_average_score) : "—"}</b>
+              <b>{report.overall_average_score != null ? formatEvaluationScore(report.overall_average_score) : "—"}</b>
             </Typography>
             <Typography variant="body2" color="text.secondary">
               تعداد ارزیابی ثبت‌شده: <b>{report.overall_count}</b>
@@ -502,7 +503,7 @@ function SinglePeriodReportTab({ siteId, periods }) {
                     <Chip
                       size="small"
                       color={scoreColor(dept.average_score)}
-                      label={`میانگین: ${Math.round(dept.average_score)}`}
+                      label={`میانگین: ${formatEvaluationScore(dept.average_score)}`}
                     />
                     <Chip size="small" label={`${dept.count} نفر`} />
                   </Stack>
@@ -534,7 +535,7 @@ function SinglePeriodReportTab({ siteId, periods }) {
                               <Chip
                                 size="small"
                                 color={scoreColor(emp.score)}
-                                label={emp.score != null ? Math.round(emp.score) : "—"}
+                                label={emp.score != null ? formatEvaluationScore(emp.score) : "—"}
                               />
                             </TableCell>
                             <TableCell>
@@ -684,11 +685,11 @@ function ComparisonTab({ siteId, periods }) {
           <Stack direction="row" spacing={3} sx={{ mb: 2 }}>
             <Typography variant="body2">
               {comparison.period_a.title}:{" "}
-              <b>{comparison.period_a.average_score != null ? Math.round(comparison.period_a.average_score) : "—"}</b>
+              <b>{comparison.period_a.average_score != null ? formatEvaluationScore(comparison.period_a.average_score) : "—"}</b>
             </Typography>
             <Typography variant="body2">
               {comparison.period_b.title}:{" "}
-              <b>{comparison.period_b.average_score != null ? Math.round(comparison.period_b.average_score) : "—"}</b>
+              <b>{comparison.period_b.average_score != null ? formatEvaluationScore(comparison.period_b.average_score) : "—"}</b>
             </Typography>
           </Stack>
 
@@ -697,7 +698,7 @@ function ComparisonTab({ siteId, periods }) {
           {comparison.departments.map((dept) => {
             const deptChange =  // تغییر میانگین واحد (دوره‌ی دوم منهای اول)
               dept.period_a_average != null && dept.period_b_average != null
-                ? Math.round(dept.period_b_average - dept.period_a_average)
+                ? (dept.period_b_average - dept.period_a_average)
                 : null;
             return (
               <Accordion key={dept.department_id} variant="outlined" disableGutters sx={{ mb: 1 }}>
@@ -707,20 +708,20 @@ function ComparisonTab({ siteId, periods }) {
                     <Chip
                       size="small"
                       label={`${comparison.period_a.title}: ${
-                        dept.period_a_average != null ? Math.round(dept.period_a_average) : "—"
+                        dept.period_a_average != null ? formatEvaluationScore(dept.period_a_average) : "—"
                       }`}
                     />
                     <Chip
                       size="small"
                       label={`${comparison.period_b.title}: ${
-                        dept.period_b_average != null ? Math.round(dept.period_b_average) : "—"
+                        dept.period_b_average != null ? formatEvaluationScore(dept.period_b_average) : "—"
                       }`}
                     />
                     {deptChange != null && (
                       <Chip
                         size="small"
                         color={deptChange > 0 ? "success" : deptChange < 0 ? "error" : "default"}
-                        label={`${deptChange > 0 ? "+" : ""}${deptChange}`}
+                        label={`${deptChange > 0 ? "+" : ""}${formatEvaluationScore(deptChange)}`}
                       />
                     )}
                   </Stack>
@@ -742,7 +743,7 @@ function ComparisonTab({ siteId, periods }) {
                           {dept.employees.map((emp) => {
                             const empChange =  // تغییر امتیاز پرسنل (دوره‌ی دوم منهای اول)
                               emp.period_a_score != null && emp.period_b_score != null
-                                ? Math.round(emp.period_b_score - emp.period_a_score)
+                                ? (emp.period_b_score - emp.period_a_score)
                                 : null;
                             return (
                               <TableRow key={emp.personnel_code}>
@@ -785,7 +786,7 @@ function ComparisonTab({ siteId, periods }) {
                                     <Chip
                                       size="small"
                                       color={empChange > 0 ? "success" : empChange < 0 ? "error" : "default"}
-                                      label={`${empChange > 0 ? "+" : ""}${empChange}`}
+                                      label={`${empChange > 0 ? "+" : ""}${formatEvaluationScore(empChange)}`}
                                     />
                                   )}
                                 </TableCell>
@@ -854,6 +855,12 @@ export default function EvaluationReportsPage() {
         گزارش‌های مدیریتی ارزیابی عملکرد
       </Typography>
 
+      <Box sx={{ mb: 2 }}>
+        <Typography variant="subtitle1" fontWeight={700}>نحوه محاسبه نمره ارزیابی</Typography>
+        <Typography variant="body2">نمره هر سؤال گزینه‌ای از ۱۰۰ = میانگین امتیاز گزینه‌های انتخاب‌شده ÷ بیشترین امتیاز گزینه‌های همان سؤال × ۱۰۰</Typography>
+        <Typography variant="body2">نمره دسته = مجموعِ (نمره هر سؤال فعال × وزن درصدی آن سؤال ÷ ۱۰۰)</Typography>
+        <Typography variant="body2">نمره کل = مجموعِ (نمره هر دسته فعال × وزن درصدی آن دسته ÷ ۱۰۰)</Typography>
+      </Box>
       {/* انتخاب سایت */}
       <TextField
         select

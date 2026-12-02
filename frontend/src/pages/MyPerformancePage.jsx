@@ -1,3 +1,4 @@
+import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی «ارزیابی عملکرد من» برای پرسنل.
  * سه تب دارد: نتایج ارزیابی خود کاربر (با میانگین سالانه و جزئیات سؤال‌به‌سؤال)، ارزیابی پرسنلی که کاربر باید
@@ -81,7 +82,7 @@ function YearlyAverageCard({ yearlyAverage }) {
           </Typography>
         </Box>
         <Chip
-          label={Math.round(yearlyAverage.average_score)}
+          label={formatEvaluationScore(yearlyAverage.average_score)}
           color={scoreColor(yearlyAverage.average_score)}
           sx={{ fontSize: 18, height: 36, px: 1 }}
         />
@@ -165,7 +166,7 @@ function ResultDetailsDialog({ result, onClose }) {
         <Typography fontWeight={700}>{result.period_title_snapshot}</Typography>
         <Typography variant="caption" color="text.secondary">
           ارزیاب: {result.evaluator_name_snapshot} — امتیاز کل:{" "}
-          {Math.round(result.total_score)}
+          {formatEvaluationScore(result.total_score)}
         </Typography>
       </DialogTitle>
       <DialogContent dividers>
@@ -199,7 +200,7 @@ function ResultDetailsDialog({ result, onClose }) {
                   {answer.score != null && (
                     <Chip
                       size="small"
-                      label={`${Math.round(answer.score)}`}
+                      label={`${formatEvaluationScore(answer.score)}`}
                       color={scoreColor(answer.score)}
                     />
                   )}
@@ -251,7 +252,7 @@ function ResultCard({ result, onClick }) {
           </Typography>
         </Box>
         <Chip
-          label={`امتیاز: ${Math.round(result.total_score)}`}
+          label={`امتیاز: ${formatEvaluationScore(result.total_score)}`}
           color={scoreColor(result.total_score)}
         />
       </Stack>
@@ -350,7 +351,7 @@ function MyPersonnelTable({
                     <Chip
                       size="small"
                       color={scoreColor(item.total_score)}
-                      label={Math.round(item.total_score)}
+                      label={formatEvaluationScore(item.total_score)}
                     />
                   ) : (
                     "—"
@@ -431,7 +432,7 @@ function ShiftLeadEvaluationsTable({ items, onEdit }) {
                   <Chip
                     size="small"
                     color={scoreColor(item.total_score)}
-                    label={Math.round(item.total_score)}
+                    label={formatEvaluationScore(item.total_score)}
                   />
                 ) : (
                   "—"
