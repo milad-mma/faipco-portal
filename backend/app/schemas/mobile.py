@@ -157,6 +157,7 @@ class ExemptionIn(BaseModel):
 
 
 class UnlinkedEmployeeOut(BaseModel):
+    row_kind: str = "unlinked"
     id: None = None
     employee_id: int
     employee_name: str

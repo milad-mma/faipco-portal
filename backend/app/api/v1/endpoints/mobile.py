@@ -327,20 +327,32 @@ async def mobile_summary(
 async def list_devices(
     site_id: int | None = Query(default=None),
     search: str | None = Query(default=None, max_length=100),
-    health: str | None = Query(default=None, pattern="^(healthy|unhealthy)$"),
+    health: str | None = Query(default=None, pattern="^(healthy|unhealthy|installed|no_install_record|iphone)$"),
     include_revoked: bool = False,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("mobile.devices")),
 ):
     """اتصال دستگاه‌ها و پرسنل فعال بدون دستگاه متصل، در دامنهٔ سایت‌های مجاز."""
     sites = await _sites(db, user, site_id)
+    term = normalize_search_text(search)
+    if health in ("iphone", "no_install_record"):
+        query = svc.admin_platform_employees(sites, health)
+        if term:
+            pattern = f"%{term}%"
+            query = query.where(or_(Employee.first_name.ilike(pattern), Employee.last_name.ilike(pattern),
+                                    Employee.personnel_code.ilike(pattern)))
+        return [
+            UnlinkedEmployeeOut(employee_id=e.id, employee_name=f"{e.first_name} {e.last_name}",
+                                personnel_code=e.personnel_code, site_name=name, row_kind=health)
+            for e, name in await db.execute(query.order_by(Employee.last_name, Employee.first_name, Employee.id))
+        ]
     stmt = svc.admin_device_rows(sites)
     if health == "healthy":
         stmt = stmt.where(MobileDevice.id.is_not(None))
     elif health == "unhealthy":
         stmt = stmt.where(MobileDevice.id.is_(None))
-    statements = [stmt]
-    if sites is None and health != "unhealthy":
+    statements = [svc.admin_installation_rows(sites)] if health == "installed" else [stmt]
+    if sites is None and health in (None, "healthy"):
         statements.append(select(Employee, MobileDevice, Site.name).select_from(MobileDevice).outerjoin(
             Employee, Employee.id == MobileDevice.employee_id
         ).outerjoin(Site, Site.id == Employee.site_id).where(
@@ -354,7 +366,6 @@ async def list_devices(
             history = history.where(Employee.site_id.in_(sites))
         statements.append(history)
 
-    term = normalize_search_text(search)
     rows = []
     for query in statements:
         if term:
@@ -363,7 +374,7 @@ async def list_devices(
                                     Employee.personnel_code.ilike(pattern), MobileDevice.model.ilike(pattern)))
         rows.extend((await db.execute(query.order_by(MobileDevice.created_at.desc().nullslast(), Employee.id))).all())
     out = []
-    for emp, device, site_name in rows:
+    for emp, device, site_name, *connection in rows:
         if device is None:
             out.append(UnlinkedEmployeeOut(employee_id=emp.id, employee_name=f"{emp.first_name} {emp.last_name}",
                                           personnel_code=emp.personnel_code, site_name=site_name))
@@ -394,7 +405,7 @@ async def list_devices(
                 status_reported_at=device.status_reported_at,
                 last_event_at=device.last_event_at,
                 revoked_at=device.revoked_at,
-                healthy=device.revoked_at is None,
+                healthy=bool(connection[0]) if connection else device.revoked_at is None,
                 perm_coarse_location=device.perm_coarse_location,
                 keep_permissions=device.keep_permissions,
                 issues=[],

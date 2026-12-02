@@ -5,7 +5,7 @@
  * - معافیت‌ها: پرسنل معاف از پیش‌نیاز اپ
  * - تنظیمات و نسخه‌ها: پارامترهای Geofencing و بارگذاری APK (system.mobile_app)
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -145,6 +145,14 @@ function StatTile({ label, value, tone }) {
   );
 }
 
+const DEVICE_STATUS = [
+  ["installed", "نصب‌های ثبت‌شدهٔ اپ اندروید"],
+  ["no_install_record", "پرسنل اندرویدی بدون سابقهٔ نصب اپ"],
+  ["healthy", "گوشی‌های متصل به حساب", "success"],
+  ["unhealthy", "پرسنل بدون گوشی اندرویدی متصل", "warning"],
+  ["iphone", "پرسنل با سابقهٔ ورود از آیفون"],
+];
+
 function DevicesTab() {
   const [siteId, setSiteId] = useState(null);
   const [searchInput, setSearchInput] = useState("");
@@ -156,23 +164,27 @@ function DevicesTab() {
   const [error, setError] = useState("");
   const [page, setPage] = useState(0);
 
+  const generation = useRef(0);
   const load = useCallback(async () => {
+    const request = ++generation.current;
     setError("");
     try {
       const [s, d] = await Promise.all([
         fetchMobileSummary(siteId),
         fetchMobileDevices({ siteId, search, health, includeRevoked }),
       ]);
+      if (request !== generation.current) return;
       setSummary(s);
       setDevices(d);
       setPage(0);
     } catch (err) {
-      setError(errorText(err, "دریافت فهرست گوشی‌ها ناموفق بود."));
+      if (request === generation.current) setError(errorText(err, "دریافت فهرست گوشی‌ها ناموفق بود."));
     }
   }, [siteId, search, health, includeRevoked]);
 
   useEffect(() => {
     load();
+    return () => { generation.current += 1; };
   }, [load]);
 
   async function handleRevoke(d) {
@@ -199,20 +211,11 @@ function DevicesTab() {
         <Grid item xs={6} md={3}>
           <StatTile label="پرسنل فعال" value={summary?.active_employees} />
         </Grid>
-        <Grid item xs={6} md={3}>
-          <StatTile
-            label="گوشی متصل به حساب"
-            value={summary?.healthy}
-            tone="success"
-          />
-        </Grid>
-        <Grid item xs={6} md={3}>
-          <StatTile
-            label="پرسنل بدون گوشی متصل"
-            value={summary?.unhealthy}
-            tone="warning"
-          />
-        </Grid>
+        {DEVICE_STATUS.map(([key, label, tone]) => (
+          <Grid item xs={6} md={3} key={key}>
+            <StatTile label={label} value={summary?.[key]} tone={tone} />
+          </Grid>
+        ))}
         <Grid item xs={6} md={3}>
           <Card
             variant="outlined"
@@ -230,6 +233,10 @@ function DevicesTab() {
         </Grid>
       </Grid>
 
+      <Typography variant="body2" color="text.secondary">
+        هر شناسهٔ نصب ثبت‌شده یک‌بار شمرده می‌شود. «بدون سابقهٔ نصب» یعنی پرسنل با مرورگر اندروید وارد شده‌اند و پرتال از اپ آن‌ها سابقهٔ ورود یا ثبت دستگاه ندارد.
+        آیفون از مشخصات مرورگر هنگام ورود شناسایی می‌شود. اتصال، اعتبار ارتباط گوشی با حساب را نشان می‌دهد؛ زمان آخرین گزارش را جداگانه ببینید.
+      </Typography>
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
@@ -260,13 +267,13 @@ function DevicesTab() {
           sx={{ minWidth: 160 }}
         >
           <MenuItem value="">همه</MenuItem>
-          <MenuItem value="healthy">متصل به حساب</MenuItem>
-          <MenuItem value="unhealthy">نیازمند بررسی (بدون اتصال)</MenuItem>
+          {DEVICE_STATUS.map(([key, label]) => <MenuItem key={key} value={key}>{label}</MenuItem>)}
         </TextField>
         <FormControlLabel
           control={
             <Switch
-              checked={includeRevoked}
+              disabled={!!health}
+              checked={!health && includeRevoked}
               onChange={(e) => setIncludeRevoked(e.target.checked)}
             />
           }
@@ -337,14 +344,14 @@ function DevicesTab() {
                           <Typography variant="body2">
                             {[d.manufacturer, d.model]
                               .filter(Boolean)
-                              .join(" ") || "—"}
+                              .join(" ") || (d.row_kind === "iphone" ? "آیفون" : d.row_kind === "no_install_record" ? "اندروید" : "—")}
                           </Typography>
                           <Typography variant="caption" color="text.secondary">
                             {d.id != null && `اندروید ${d.os_version || "؟"} · اپ ${d.app_version_name || "؟"}`}
                           </Typography>
                         </TableCell>
                         <TableCell sx={{ maxWidth: 320 }}>
-                          {d.revoked_at ? (
+                          {["iphone", "no_install_record"].includes(d.row_kind) ? "—" : d.revoked_at ? (
                             <Chip size="small" label="باطل‌شده" />
                           ) : d.healthy ? (
                             <Chip size="small" color="success" label="متصل" />

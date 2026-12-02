@@ -8,5 +8,5 @@ export function formatEvaluationScore(score) {
   if (score == null) return "—";
   const formatted = scoreFormat.format(score);
   const compact = formatted.replace(/\.00$/, "");
-  return compact === "-0" ? "0" : compact;
+  return (compact === "-0" ? "0" : compact).replace(/\d/g, digit => "۰۱۲۳۴۵۶۷۸۹"[digit]);
 }

@@ -1112,6 +1112,35 @@ def admin_device_rows(site_ids):
     return stmt
 
 
+def admin_installation_rows(site_ids):
+    # One row per installation, even if it was paired with multiple accounts.
+    latest = select(func.max(MobileDevice.id)).group_by(MobileDevice.device_uid)
+    stmt = select(Employee, MobileDevice, Site.name, MobileDevice.id.in_(linked_device_ids())).select_from(
+        MobileDevice
+    ).outerjoin(Employee, Employee.id == MobileDevice.employee_id).outerjoin(Site, Site.id == Employee.site_id).where(
+        MobileDevice.id.in_(latest),
+        MobileDevice.employee_id.is_(None) | (Employee.is_active.is_(True) & Employee.is_enabled.is_(True)),
+    )
+    return stmt if site_ids is None else stmt.where(Employee.site_id.in_(site_ids))
+
+
+def admin_platform_employees(site_ids, status):
+    from app.models.user_session import UserSession
+
+    sessions = select(UserSession.id).join(User, User.id == UserSession.user_id).where(User.employee_id == Employee.id)
+    if status == "iphone":
+        criterion = sessions.where(UserSession.user_agent.ilike("%iphone%")).exists()
+    else:
+        android = sessions.where(UserSession.user_agent.ilike("%android%")).exists()
+        used_app = sessions.where(UserSession.client_app == "android").exists()
+        registered = select(MobileDevice.id).where(MobileDevice.employee_id == Employee.id).exists()
+        criterion = android & ~used_app & ~registered
+    stmt = select(Employee, Site.name).join(Site, Site.id == Employee.site_id).where(
+        Employee.is_active.is_(True), Employee.is_enabled.is_(True), criterion
+    )
+    return stmt if site_ids is None else stmt.where(Employee.site_id.in_(site_ids))
+
+
 async def count_devices_by_health(db: AsyncSession, site_ids: set[int] | None) -> dict:
     stmt = admin_device_rows(site_ids).with_only_columns(
         func.count(func.distinct(Employee.id)), func.count(MobileDevice.id),
@@ -1122,4 +1151,11 @@ async def count_devices_by_health(db: AsyncSession, site_ids: set[int] | None) -
         linked += await db.scalar(select(func.count(MobileDevice.id)).where(
             MobileDevice.employee_id.is_(None), MobileDevice.id.in_(linked_device_ids())
         ))
-    return {"healthy": linked, "unhealthy": missing, "active_employees": employees}
+    counts = {"healthy": linked, "unhealthy": missing, "active_employees": employees}
+    for key, query in (
+        ("installed", admin_installation_rows(site_ids)),
+        ("no_install_record", admin_platform_employees(site_ids, "no_install_record")),
+        ("iphone", admin_platform_employees(site_ids, "iphone")),
+    ):
+        counts[key] = await db.scalar(select(func.count()).select_from(query.subquery()))
+    return counts

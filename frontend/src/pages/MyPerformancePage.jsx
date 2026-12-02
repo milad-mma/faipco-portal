@@ -200,7 +200,7 @@ function ResultDetailsDialog({ result, onClose }) {
                   {answer.calculation?.total_points != null && (
                     <Chip
                       size="small"
-                      label={`نمره نهایی: ${formatEvaluationScore(answer.calculation.total_points)} از 100`}
+                      label={`نمره نهایی: ${formatEvaluationScore(answer.calculation.total_points)} از ۱۰۰`}
                       variant="outlined"
                     />
                   )}

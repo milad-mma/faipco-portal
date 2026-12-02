@@ -321,7 +321,7 @@ function EmployeeAnswersDialog({ siteId, employee, onClose }) {
                     {answer.question_text_snapshot}
                   </Typography>
                   {answer.calculation?.total_points != null && (
-                    <Chip size="small" label={`نمره نهایی: ${formatEvaluationScore(answer.calculation.total_points)} از 100`} variant="outlined" />
+                    <Chip size="small" label={`نمره نهایی: ${formatEvaluationScore(answer.calculation.total_points)} از ۱۰۰`} variant="outlined" />
                   )}
                 </Stack>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
