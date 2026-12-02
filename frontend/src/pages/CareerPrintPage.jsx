@@ -13,15 +13,38 @@ export default function CareerPrintPage() {
    const container = sheet.current;
    const doc = container.firstElementChild;
    function fit() {
-     // The print area is 186 × 273 mm after the two 12 mm margins.
-     const available = 272 * 96 / 25.4;
-     container.style.setProperty("--career-scale", Math.min(1, available / doc.offsetHeight));
+     const style = getComputedStyle(container);
+     const height = container.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - 1;
+     if (height <= 0) return;
+     doc.style.minHeight = "0";
+     const width = container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+     function applyScale(scale) {
+       doc.style.width = (width / scale) + "px";
+       doc.style.transform = "scale(" + scale + ")";
+     }
+     applyScale(1);
+     let scale = 1;
+     if (doc.getBoundingClientRect().height > height) {
+       // At each size let the grid reflow across the entire printable width.
+       let low = Math.min(1, height / doc.getBoundingClientRect().height), high = 1;
+       for (let n = 0; n < 12; n++) {
+         const mid = (low + high) / 2;
+         applyScale(mid);
+         if (doc.getBoundingClientRect().height <= height) low = mid;
+         else high = mid;
+       }
+       scale = low;
+     }
+     applyScale(scale);
+     doc.style.minHeight = (height / scale) + "px";
    }
    const observer = new ResizeObserver(fit);
-   observer.observe(doc);
+   observer.observe(container);
+   let mounted = true;
+   document.fonts.ready.then(() => { if (mounted) fit(); });
    fit();
    window.addEventListener("beforeprint", fit);
-   return () => { observer.disconnect(); window.removeEventListener("beforeprint", fit); };
+   return () => { mounted = false; observer.disconnect(); window.removeEventListener("beforeprint", fit); };
  }, [item]);
  return <Box className="career-print-page" dir="rtl" sx={{p:2,backgroundColor:"#eee",minHeight:"100vh"}}>
   <Stack className="print-toolbar" direction="row" spacing={1} useFlexGap mb={2} alignItems="center"><Button variant="contained" disabled={!item} onClick={()=>window.print()}>چاپ / ذخیره PDF</Button><Button onClick={()=>window.close()}>بستن</Button><Typography variant="caption">پیش‌نمایش چاپ A4 پرسشنامه استخدامی؛ انتخاب چاپگر یا ذخیره PDF</Typography></Stack>
