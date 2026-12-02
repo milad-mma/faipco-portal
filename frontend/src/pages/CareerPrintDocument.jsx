@@ -45,7 +45,7 @@ function RecordedFields({fields, answers = {}}) {
    return <React.Fragment key={f.key}>
      {f.section && f.section !== fields[i-1]?.section && <h4>{f.section}</h4>}
      <div className={"career-record-cell" + (wide ? " career-record-wide" : "")}>
-       <strong>{f.label}</strong>{" "}{content}
+       <strong>{f.label}:</strong>{" "}{f.type === "group" ? content : <bdi className="career-record-value">{content}</bdi>}
      </div>
    </React.Fragment>;
  })}</div>;

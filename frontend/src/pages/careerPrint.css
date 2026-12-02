@@ -18,7 +18,8 @@
 .career-record-grid h4,.career-record-wide{grid-column:1/-1}
 .career-record-grid h4{margin:0;padding:3px 6px;background:#f1f1f1}
 .career-record-cell{min-width:0;background:white;padding:4px 6px;overflow-wrap:anywhere;white-space:pre-wrap}
-.career-record-cell strong{display:block;font-size:.9em}
+.career-record-cell strong{font-size:inherit;font-weight:700}
+.career-record-value{font-weight:400}
 .career-record-cell .career-record-grid{margin-top:3px}
 @media screen and (max-width:600px){.career-record-grid{grid-template-columns:minmax(0,1fr)}}
 
@@ -27,7 +28,7 @@
 .career-print-page{overflow-x:auto}
 .career-print-sheet{position:relative;overflow:hidden;width:210mm;height:297mm;box-sizing:border-box;padding:5mm;margin:0 auto;background:white;color:#222}
 .career-print-sheet>.career-print-document{position:absolute;top:5mm;right:5mm;transform-origin:top right;width:calc(100% - 10mm);max-width:none;margin:0;padding:0;box-shadow:none;display:flow-root}
-.career-print-sheet>.career-versioned-form{display:flex;flex-direction:column}
+.career-print-sheet>.career-versioned-form{display:flex;flex-direction:column;font-size:12pt;line-height:1.45}
 .career-print-sheet .career-versioned-form>.career-print-section{display:flex;flex:1;flex-direction:column;margin:0 0 3px}
 .career-print-sheet .career-print-section>.career-record-grid{flex:1;grid-auto-rows:auto}
 .career-print-sheet .career-record-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -40,3 +41,5 @@
  .career-print-page .print-toolbar{display:none!important}
  .career-print-sheet{margin:0;print-color-adjust:exact}
 }
+
+.career-print-sheet .career-print-table{font-size:11pt;line-height:1.4}
