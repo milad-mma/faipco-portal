@@ -40,6 +40,7 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
         "career_applications",
         "career_page_settings",
         "push_dispatch_jobs",
+        "system_settings",
     ]
     async with eng.begin() as conn:
         await conn.run_sync(
@@ -48,6 +49,7 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             )
         )
     sessions = async_sessionmaker(eng, expire_on_commit=False)
+    monkeypatch.setattr("app.db.session.AsyncSessionLocal", sessions)
     async with sessions() as db:
         for n in (1, 2):
             db.add(Site(id=n, name=f"site{n}", code=str(n)))
@@ -88,6 +90,9 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             assert r.status_code == expect, (method, path, r.status_code, r.text)
             return r.json()
 
+        await req("GET", "notification-templates", 1, expect=403)
+        await req("PUT", "notification-templates?site_id=2", 1, {"texts": {}}, expect=403)
+        await req("PUT", "notification-templates?site_id=1", 1, {"texts": {"careers.submitted":"{position} / {case_id}"}})
         page = await req("GET", "page")
         assert not page["openings"] and not page["general_forms"]
         await req("POST", "apply", body={"versions": ["0:1"], "answers": {}, "consent": True}, expect=409)
@@ -171,6 +176,7 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
         assert download.status_code == 200 and download.content == pdf
         assert (await req("GET", "applications", 3))["total"] == 2
         assert (await req("GET", "latest", 3))["latest_id"] == 2
+        assert (await req("GET", "latest?after=1", 3))["message"] == "کارشناس تست / 2"
         for user in (2,):
             assert (await req("GET", "applications", user))["total"] == 1
             for path in ["applications/2", "applications/2/resume"]:
@@ -181,6 +187,7 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             jobs = (
                 await db.scalars(select(PushDispatchJob).order_by(PushDispatchJob.id))
             ).all()
+            assert "همکاری عمومی" in jobs[0].body and jobs[1].body == "کارشناس تست / 2"
             assert jobs[0].user_ids == [1, 2, 3, 4] and set(jobs[1].user_ids) == {1, 3}
 
         async def claim(u):

@@ -103,12 +103,13 @@ export default function Layout() {
     const key = `careers-last-alert-${user.id}`;
     const check = async () => {
       try {
-        const { data } = await apiClient.get("/careers/latest");
+        const saved = localStorage.getItem(key);
+        const { data } = await apiClient.get("/careers/latest", { params: { after: saved ?? undefined } });
         if (!running) return;
         const value = Number(data.latest_id || 0);
-        const previous = Number(localStorage.getItem(key) || 0);
-        if (previous && value > previous) setSnackbar("درخواست استخدام جدیدی دریافت شد. برای بررسی به بخش استخدام مراجعه کنید.");
-        if (value > previous) localStorage.setItem(key, String(value));
+        const previous = localStorage.getItem(key);
+        if (previous !== null && value > Number(previous)) setSnackbar(data.message || "درخواست استخدام جدیدی دریافت شد.");
+        if (previous === null || value > Number(previous)) localStorage.setItem(key, String(value));
       } catch { /* notifications are best effort; backend enforces authorization */ }
     };
     check();

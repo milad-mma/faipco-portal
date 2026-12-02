@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import NotificationTemplatesEditor from "../components/NotificationTemplatesEditor";
+import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Button,
@@ -32,6 +33,22 @@ const STATUS = {
   rejected: "رد شده",
   archived: "بایگانی",
 };
+function CareerNotificationTexts({ ws }) {
+  const [scope, setScope] = useState(ws.global ? "general" : ws.sites[0]?.id);
+  const siteId = scope === "general" ? undefined : scope;
+  const url = "/careers/notification-templates";
+  const load = useCallback(() => apiClient.get(url, { params: { site_id: siteId } }).then(r => r.data), [siteId]);
+  const save = texts => apiClient.put(url, { texts }, { params: { site_id: siteId } }).then(r => r.data);
+  if (scope == null) return null;
+  return <Stack spacing={2}>
+    <TextField select size="small" label="محدودهٔ اعلان" value={scope} onChange={e => setScope(e.target.value)}>
+      {ws.global && <MenuItem value="general">درخواست‌های همکاری عمومی</MenuItem>}
+      {ws.sites.map(site => <MenuItem key={site.id} value={site.id}>{site.name}</MenuItem>)}
+    </TextField>
+    <NotificationTemplatesEditor key={scope} load={load} save={save}/>
+  </Stack>;
+}
+
 export default function CareersAdminPage() {
   const [ws, setWs] = useState(null),
     [page, setPage] = useState({}),
@@ -116,11 +133,13 @@ export default function CareersAdminPage() {
           { key: "cases", label: "درخواست‌ها" },
           { key: "openings", label: "موقعیت‌های شغلی" },
           { key: "forms", label: "فرم‌ساز" },
+          { key: "texts", label: "متن اعلان‌ها" },
           ...(ws?.global ? [{ key: "general", label: "صفحه و فرم عمومی" }] : []),
         ]} onChange={t => { setTab(t); fail(""); notify(""); }} />
         <Paper component={Stack} spacing={2} variant="outlined" sx={{ borderRadius: 2, p: { xs: 2, md: 3 }, minWidth: 0 }}>
         {error && <Alert severity="error">{error}</Alert>}
         {message && <Alert severity="success">{message}</Alert>}
+        {ws && tab === "texts" && <CareerNotificationTexts ws={ws} />}
         {ws && tab === "forms" && <Builder ws={ws} refresh={refresh} />}
         {ws && tab === "openings" && <Openings ws={ws} refresh={refresh} />}
         {ws && tab === "general" && (

@@ -43,6 +43,8 @@ from app.core.career_forms import (
     jalali,
     today,
 )
+from app.services import notification_templates
+from app.api.v1.endpoints.notification_templates import TemplatesIn
 from app.services.career_access import visible_cases, recipients, grant_users, assigned_openings
 from app.models.user import User
 
@@ -241,9 +243,8 @@ async def download_resume(
 
 @router.get("/latest")
 async def latest_application(
-    db: AsyncSession = Depends(get_db), _user: User = Depends(require_hr)
+    after: int | None = None, db: AsyncSession = Depends(get_db), _user: User = Depends(require_hr)
 ):
-    # Only a numeric id; no PII appears in polling/notifications.
     owned = assigned_openings(_user.id)
     latest = await db.scalar(
         select(func.max(CareerApplication.id)).where(
@@ -254,7 +255,14 @@ async def latest_application(
             ),
         )
     )
-    return {"latest_id": latest or 0}
+    message = None
+    if after is not None and latest and latest > after:
+        from app.models.push_dispatch import PushDispatchJob
+        from app.services.push_dispatch import business_event_key
+        message = await db.scalar(select(PushDispatchJob.body).where(
+            PushDispatchJob.key == business_event_key("careers", latest, "submitted", "new")
+        ))
+    return {"latest_id": latest or 0, "message": message}
 
 
 @router.get("/access")
@@ -503,6 +511,29 @@ def reviewer_profiles():
 def reviewer_info(row):
     name = " ".join(part for part in (row.first_name, row.last_name) if part)
     return {"id": row.id, "username": row.username, "name": name or row.username, "personnel_code": row.personnel_code}
+
+
+async def check_template_scope(db, user, site_id):
+    sites = await get_sites_with_permission(db, user, "careers.manage")
+    if sites is not None and (site_id is None or site_id not in sites):
+        raise HTTPException(403, "دسترسی ویرایش متن اعلان در این محدوده را ندارید")
+    if site_id is not None and not await db.get(Site, site_id):
+        raise HTTPException(404, "سایت یافت نشد")
+
+
+@router.get("/notification-templates")
+async def get_templates(site_id: int | None = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
+    await check_template_scope(db, user, site_id)
+    return await notification_templates.list_templates(db, "careers", site_id)
+
+
+@router.put("/notification-templates")
+async def put_templates(data: TemplatesIn, site_id: int | None = None, db: AsyncSession = Depends(get_db), user: User = Depends(require_hr)):
+    await check_template_scope(db, user, site_id)
+    try:
+        return await notification_templates.save_templates(db, "careers", site_id, data.texts)
+    except notification_templates.TemplateError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.get("/reviewers/{site_id}")
@@ -779,7 +810,8 @@ async def submit(data, request, db, files):
             db,
             await recipients(db, o),
             "/careers/admin",
-            "درخواست استخدام جدیدی ثبت شده است.",
+            await notification_templates.render(db, o.site_id if o else None, "careers.submitted",
+                position=case.requested_position, case_id=case.id),
             event_key=business_event_key("careers", case.id, "submitted", "new"),
         )
         await db.commit()

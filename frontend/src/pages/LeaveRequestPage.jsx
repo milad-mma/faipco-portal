@@ -547,6 +547,32 @@ function SubmitRequestForm({ onSubmitted }) {
  * در موبایل به صورت کارت و در دسکتاپ به صورت جدول؛ درخواست‌های در حال بررسی قابل حذف‌اند.
  */
 function MyRequestsTable({ items, onDeleted }) {
+  const [selected, setSelected] = useState("");
+  const [page, setPage] = useState(0);
+  const [size, setSize] = useState(10);
+  const typeKey = item => item.type_id == null ? "label:" + (item.type_title || "") : String(item.type_id);
+  const types = new Map(items.map(item => [typeKey(item), item.type_title || "نوع نامشخص"]));
+  const filter = types.has(selected) ? selected : "";
+  const filtered = items.filter(item => !filter || typeKey(item) === filter).sort(
+    (a, b) => new Date(b.submitted_at || 0) - new Date(a.submitted_at || 0) || b.request_id - a.request_id
+  );
+  const current = Math.min(page, Math.max(0, Math.ceil(filtered.length / size) - 1));
+  return <Stack spacing={1.5}>
+    <TextField select size="small" label="نوع درخواست" value={filter} sx={{width:{xs:"100%",sm:260}}}
+      onChange={e => { setSelected(e.target.value); setPage(0); }} SelectProps={{displayEmpty:true}} InputLabelProps={{shrink:true}}>
+      <MenuItem value="">همهٔ انواع درخواست</MenuItem>
+      {[...types].map(([id,title]) => <MenuItem key={id} value={id}>{title}</MenuItem>)}
+    </TextField>
+    <MyRequestRows items={filtered.slice(current * size, (current + 1) * size)} onDeleted={onDeleted}/>
+    {filtered.length > 0 && <TablePagination component="div" count={filtered.length} page={current} rowsPerPage={size}
+      rowsPerPageOptions={[10,25,50]} onPageChange={(_, next) => setPage(next)}
+      onRowsPerPageChange={e => { setSize(Number(e.target.value)); setPage(0); }}
+      labelRowsPerPage="تعداد در صفحه" labelDisplayedRows={({from,to,count}) => toPersianDigits(from + "–" + to + " از " + count)}
+      sx={{"& .MuiTablePagination-toolbar":{flexWrap:"wrap", justifyContent:"end"}}}/>}
+  </Stack>;
+}
+
+function MyRequestRows({ items, onDeleted }) {
   const isMobile = useMediaQuery((theme) => theme.breakpoints.down("sm"));
   const [deletingId, setDeletingId] = useState(null); // شناسه‌ی درخواستی که در حال حذف است
   const [error, setError] = useState("");
@@ -574,17 +600,12 @@ function MyRequestsTable({ items, onDeleted }) {
     );
   }
 
-  // مرتب‌سازی: جدیدترین‌ها (بر اساس تاریخ ثبت) بالا
-  const sortedItems = [...items].sort(
-    (a, b) => new Date(b.submitted_at || 0).getTime() - new Date(a.submitted_at || 0).getTime()
-  );
-
   // نمایش کارتی در موبایل: عنوان نوع، تاریخ‌ها، چیپ وضعیت، دکمه‌ی حذف، توضیحات، مدت و نظر تأییدکننده
   if (isMobile) {
     return (
       <Stack spacing={1.5}>
         {error && <Alert severity="error">{error}</Alert>}
-        {sortedItems.map((item) => (
+        {items.map((item) => (
           <Card key={item.request_id} variant="outlined" sx={{ borderRadius: 2, p: 2 }}>
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start" sx={{ mb: 1 }}>
               <Box sx={{ minWidth: 0 }}>
@@ -664,7 +685,7 @@ function MyRequestsTable({ items, onDeleted }) {
             </TableRow>
           </TableHead>
           <TableBody>
-            {sortedItems.map((item) => (
+            {items.map((item) => (
               <TableRow key={item.request_id}>
                 <TableCell>{item.type_title || "—"}</TableCell>
                 <TableCell>{item.description || "—"}</TableCell>

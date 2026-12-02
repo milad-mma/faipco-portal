@@ -1,5 +1,5 @@
 {
-  "count": 568,
+  "count": 570,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -124,6 +124,7 @@
     "GET /api/v1/careers/applications/{application_id}",
     "GET /api/v1/careers/applications/{application_id}/resume",
     "GET /api/v1/careers/latest",
+    "GET /api/v1/careers/notification-templates",
     "GET /api/v1/careers/page",
     "GET /api/v1/careers/reviewers/{site_id}",
     "GET /api/v1/careers/workspace",
@@ -506,6 +507,7 @@
     "PUT /api/v1/bank-accounts/me/{bank_id}",
     "PUT /api/v1/careers/applications/{application_id}/review",
     "PUT /api/v1/careers/general-forms",
+    "PUT /api/v1/careers/notification-templates",
     "PUT /api/v1/careers/page",
     "PUT /api/v1/departments/{department_id}/supervisor",
     "PUT /api/v1/employees/{employee_id}/password",
