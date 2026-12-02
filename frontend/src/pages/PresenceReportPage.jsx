@@ -40,6 +40,7 @@ function formatDuration(seconds) {
 // کامپوننت صفحه؛ فیلترها و جدول جلسات حضور را مدیریت می‌کند
 export default function PresenceReportPage() {
   const [sessions, setSessions] = useState(null); // جلسات صفحه فعلی؛ null = در حال بارگذاری
+  const [refreshError, setRefreshError] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1); // شماره صفحه از ۱
   const [selectedEmployee, setSelectedEmployee] = useState(null); // گزینه‌ی {id, label} از EmployeeSearchField؛ فقط .id برای فیلتر لازم است
@@ -51,19 +52,24 @@ export default function PresenceReportPage() {
   useEffect(() => {
     let current = true;
     setSessions(null);
-    fetchPresenceSessions({
-      page,
-      pageSize: PAGE_SIZE,
-      employeeId: selectedEmployee?.id,
-      siteId: selectedSiteId,
-      onlyOnline,
-      kind,
-    }).then((data) => {
-      if (!current) return;
-      setSessions(data.items);
-      setTotal(data.total);
-    });
-    return () => { current = false; };
+    let timer;
+    async function refresh() {
+      try {
+        const data = await fetchPresenceSessions({ page, pageSize: PAGE_SIZE, employeeId: selectedEmployee?.id,
+          siteId: selectedSiteId, onlyOnline, kind });
+        if (current) {
+          setSessions(data.items);
+          setTotal(data.total);
+          setRefreshError(false);
+        }
+      } catch {
+        if (current) setRefreshError(true);
+      } finally {
+        if (current) timer = setTimeout(refresh, 15000);
+      }
+    }
+    refresh();
+    return () => { current = false; clearTimeout(timer); };
   }, [page, selectedEmployee, selectedSiteId, onlyOnline, kind]);
 
   return (
@@ -123,12 +129,12 @@ export default function PresenceReportPage() {
               }}
             />
           }
-          label="فقط کسانی که همین الان آنلاین‌اند"
+          label={kind === "gps" ? "فقط ارتباط‌های تأییدشده در ۹۰ ثانیهٔ اخیر" : "فقط کسانی که همین الان آنلاین‌اند"}
         />
       </Stack>
 
       {/* جدول جلسات حضور (یا حالت بارگذاری/خالی) و صفحه‌بندی */}
-      {sessions === null ? (
+      {refreshError ? <Alert severity="warning">ارتباط با پرتال برقرار نیست. وضعیت حضور پس از اتصال دوباره بررسی می‌شود.</Alert> : sessions === null ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
           <CircularProgress />
         </Box>
@@ -174,15 +180,16 @@ export default function PresenceReportPage() {
                         <Chip
                           size="small"
                           color="success"
-                          label="الان آنلاین"
+                          label={s.kind === "gps" ? "ارتباط در ۹۰ ثانیهٔ اخیر" : "الان آنلاین"}
                         />
                       ) : (
                         <Chip
                           size="small"
                           variant="outlined"
-                          label="آفلاین شده"
+                          label={s.kind === "gps" ? "بدون تأیید تازه" : "آفلاین شده"}
                         />
                       )}
+                      {s.kind === "gps" && <Typography variant="caption" display="block">آخرین گزارش: {new Date(s.last_seen_at || s.connected_at).toLocaleString("fa-IR")}</Typography>}
                     </TableCell>
                     <TableCell>
                       {(kind === "app" ? s.client : s.matched_site_name) || "—"}
@@ -247,7 +254,7 @@ export default function PresenceReportPage() {
                     <TableCell sx={monoFontSx}>
                       {s.disconnected_at
                         ? `${s.source === "background" ? "حداقل " : ""}${formatDuration(s.duration_seconds)}`
-                        : `${formatDuration(Math.max(0, Math.round((Date.now() - new Date(s.connected_at).getTime()) / 1000)))} تا الان`}
+                        : s.source === "background" ? formatDuration(Math.max(0, Math.round((new Date(s.last_seen_at || s.connected_at) - new Date(s.connected_at)) / 1000))) : `${formatDuration(Math.max(0, Math.round((Date.now() - new Date(s.connected_at).getTime()) / 1000)))} تا الان`}
                     </TableCell>
                   </TableRow>
                 ))}

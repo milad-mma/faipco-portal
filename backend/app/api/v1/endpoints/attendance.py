@@ -392,8 +392,6 @@ async def presence_websocket(websocket: WebSocket, token: str = Query(...), app:
                 # هر Heartbeat یعنی اپ هنوز باز است
                 seen = datetime.now(timezone.utc)
                 app_session.last_seen_at = seen
-                if session is not None:
-                    session.last_seen_at = seen  # نشست GPS باز هم با هر Heartbeat زنده می‌ماند
 
                 # صفحه‌ی فعلی پرتال (هر Heartbeat و هر جابه‌جایی بین صفحه‌ها)؛ فقط مسیر، بدون پارامتر
                 page = _clean_page(data.get("page"))
@@ -432,6 +430,7 @@ async def presence_websocket(websocket: WebSocket, token: str = Query(...), app:
                                 client=app_session.client, matched_site_id=native_site_id, is_within_geofence=True,
                             )
                             db.add(session)
+                        session.last_seen_at = seen
                         await db.commit()
                         await websocket.send_json({"status": "logged", "source": "native_geofence"})
                         continue
@@ -456,7 +455,7 @@ async def presence_websocket(websocket: WebSocket, token: str = Query(...), app:
                     continue
 
                 # بررسی محدوده‌ی سایت با مختصات این Heartbeat
-                geofence = await check_geofence(db, data.get("site_id"), latitude, longitude)
+                geofence = await check_geofence(db, data.get("site_id"), latitude, longitude, accuracy_meters)
 
                 if not geofence.is_within:
                     payload = {
@@ -472,6 +471,9 @@ async def presence_websocket(websocket: WebSocket, token: str = Query(...), app:
                     await websocket.send_json(payload)
                     continue
 
+                if session is not None and session.matched_site_id != geofence.matched_site.id:
+                    await close_gps_session()
+
                 # داخل محدوده: اگر نشست GPS بازی نیست، همین لحظه یکی ساخته می‌شود
                 if session is None:
                     session = PresenceSession(
@@ -481,6 +483,7 @@ async def presence_websocket(websocket: WebSocket, token: str = Query(...), app:
                     db.add(session)
 
                 # آخرین موقعیت و سایت منطبق روی نشست به‌روز می‌شود
+                session.last_seen_at = seen
                 session.last_latitude = latitude
                 session.last_longitude = longitude
                 session.last_accuracy_meters = data.get("accuracy_meters")

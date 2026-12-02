@@ -261,6 +261,7 @@ function LogCell({ log, type, canManage, row, onEdit, onAdd, onDelete }) {
         label={
           <Stack direction="row" spacing={0.25} alignItems="center">
             <span>{timeLabel}</span>
+            {log.matched_site_name && <span> · {log.matched_site_name}</span>}
             {log.is_manual && (
               <Tooltip title="این رکورد دستی ثبت/ویرایش شده">
                 <StarIcon sx={{ fontSize: 14 }} />
@@ -532,7 +533,6 @@ export default function ClockInOutReportPage() {
                       </TableCell>,
                     ],
                   )}
-                  <TableCell>سایت مطابق</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -587,11 +587,7 @@ export default function ClockInOutReportPage() {
                         ];
                       },
                     )}
-                    <TableCell>
-                      {row.sessions[0]?.checkIn?.matched_site_name ||
-                        row.sessions[0]?.checkOut?.matched_site_name ||
-                        "—"}
-                    </TableCell>
+
                   </TableRow>
                 ))}
               </TableBody>

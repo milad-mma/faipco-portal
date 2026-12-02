@@ -87,6 +87,8 @@ STATUS_LABELS = {
     "out_of_range": "خارج از محدوده‌ی سایت",
     "bad_time": "زمان رویداد نامعتبر",
     "flap": "خروج کوتاه (لغو شد)",
+    "ambiguous_site": "محدودهٔ سایت با موقعیت گوشی تطبیق قطعی ندارد",
+    "no_open_entry": "خروج بدون ورود ثبت‌شده در همان سایت",
     "other_site_open": "خروج از سایت دیگر (ورود باز در سایت فعلی)",
 }
 # «آنلاین در محیط کار» با اپ بسته: نرسیدن گزارش «هنوز آنلاین» بیش از این = نشست قبلی تمام شده و آنلاین شدن بعدی
@@ -102,8 +104,8 @@ EXIT_OK_STATUSES = ("logged", "already_out", "duplicate", "disabled")  # other_s
 # EVENT_MAX_FUTURE پذیرفته نمی‌شود
 EVENT_TRUST_ACCURACY_METERS = 150.0
 EVENT_DISTANCE_MARGIN_METERS = 300.0
-# رویدادها در گوشی صف می‌شوند و با WorkManager (قطع شبکه، Doze) ممکن است ساعت‌ها بعد برسند؛ سقف ۴۸ ساعت
-EVENT_MAX_AGE = timedelta(hours=48)
+# رویدادها در گوشی صف می‌شوند و با WorkManager (قطع شبکه، Doze) ممکن است ساعت‌ها بعد برسند؛ سقف ۳۰ روز
+EVENT_MAX_AGE = timedelta(days=30)
 EVENT_MAX_FUTURE = timedelta(minutes=2)
 
 
@@ -568,6 +570,26 @@ def _event_rejection(
     return None
 
 
+def ambiguous_site_entry(ev, site, sites, distance):
+    if ev.transition == "exit" or len(sites) < 2:
+        return False
+    for other in sites.values():
+        if other.id == site.id:
+            continue
+        if distance is None or ev.accuracy is None or ev.accuracy > EVENT_TRUST_ACCURACY_METERS:
+            centers = haversine_distance_meters(site.gps_latitude, site.gps_longitude, other.gps_latitude, other.gps_longitude)
+            if centers <= site.gps_radius_meters + other.gps_radius_meters:
+                return True
+            continue
+        other_distance = haversine_distance_meters(ev.latitude, ev.longitude, other.gps_latitude, other.gps_longitude)
+        # A fix inside another site's circle must distinguish the claimed site.
+        if other_distance <= other.gps_radius_meters and (
+            distance > site.gps_radius_meters or distance + ev.accuracy >= other_distance
+        ):
+            return True
+    return False
+
+
 async def process_geofence_events(
     db: AsyncSession, device: MobileDevice, events: list[GeofenceEventIn] | GeofenceEventsIn
 ) -> list[dict]:
@@ -629,6 +651,8 @@ async def process_geofence_events(
                 None if distance is None else round(distance),
                 ev.accuracy,
             )
+        elif ambiguous_site_entry(ev, site, sites, distance):
+            status = "ambiguous_site"
         elif not cfg.auto_clock_enabled:
             status = "disabled"
         else:
@@ -638,34 +662,31 @@ async def process_geofence_events(
                     .where(
                         GpsActivityLog.employee_id == device.employee_id,
                         GpsActivityLog.log_type != GpsLogType.presence,
-                        GpsActivityLog.created_at <= occurred + timedelta(minutes=1),
+                        GpsActivityLog.created_at <= occurred,
                     )
-                    .order_by(GpsActivityLog.created_at.desc())
+                    .order_by(GpsActivityLog.created_at.desc(), GpsActivityLog.id.desc())
                     .limit(1)
                 )
             ).scalar_one_or_none()
-            if last is not None and last.log_type == log_type:
+            if log_type == GpsLogType.check_out and (last is None or last.matched_site_id != site.id):
+                status = "other_site_open" if last and last.log_type == GpsLogType.check_in else "no_open_entry"
+            elif last is not None and last.log_type == log_type and last.matched_site_id == site.id:
                 gap = occurred - last.created_at
                 if gap < timedelta(minutes=2):
                     status = "duplicate"
-                elif gap < timedelta(hours=cfg.repeat_guard_hours):
+                elif log_type == GpsLogType.check_out or gap < timedelta(hours=cfg.repeat_guard_hours):
                     status = "already_in" if log_type == GpsLogType.check_in else "already_out"
-            elif (
-                last is not None
-                and log_type == GpsLogType.check_out
-                and last.log_type == GpsLogType.check_in
-                and last.matched_site_id is not None
-                and last.matched_site_id != site.id
-            ):
-                # خروج از سایت B وقتی ورودِ باز در سایت A است (سرویس گوگل با ثبت دوباره‌ی محدوده‌ها گاهی برای سایتِ
-                # دیگری که کاربر اصلاً آن‌جا نیست «خروج» می‌فرستد): حضور در A نباید بسته شود؛ ثبت نمی‌شود
-                status = "other_site_open"
             elif (
                 last is not None
                 and log_type == GpsLogType.check_in
                 and last.log_type == GpsLogType.check_out
                 and last.source == "geofence"
                 and last.matched_site_id == site.id
+                and not (
+                    last.distance_meters is not None and last.accuracy_meters is not None
+                    and last.accuracy_meters <= EVENT_TRUST_ACCURACY_METERS
+                    and last.distance_meters - last.accuracy_meters > site.gps_radius_meters
+                )
                 and occurred - last.created_at < FLAP_WINDOW
             ):
                 # خروج و ورود دوباره‌ی کوتاه (خاموش/روشن کردن GPS، لبه‌ی محدوده، پرش موقعیت داخل سالن): خروج قبلی لغو

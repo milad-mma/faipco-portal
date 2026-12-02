@@ -31,40 +31,23 @@ class GeofenceCheckResult:
         self.is_within = is_within
 
 
-async def check_geofence(db: AsyncSession, site_id: int | None, latitude: float, longitude: float) -> GeofenceCheckResult:
-    """
-    مختصات داده‌شده را با محدوده‌ی GPS سایت‌ها مقایسه می‌کند.
-    اگر site_id مشخص باشد فقط همان سایت، وگرنه نزدیک‌ترین سایتِ دارای موقعیت GPS بررسی می‌شود.
-    اگر هیچ سایتی موقعیت تنظیم‌شده نداشته باشد، بدون محدودیت (is_within=True، بدون سایت منطبق) برمی‌گردد.
-    """
-    # انتخاب سایت‌های کاندید
-    if site_id is not None:
-        sites = [await db.get(Site, site_id)]
-        sites = [s for s in sites if s is not None]
-    else:
-        result = await db.execute(
-            select(Site).where(
-                Site.gps_latitude.is_not(None), Site.gps_longitude.is_not(None), Site.gps_radius_meters.is_not(None)
-            )
-        )
-        sites = list(result.scalars().all())
-
-    configured_sites = [s for s in sites if s.gps_latitude is not None and s.gps_longitude is not None and s.gps_radius_meters]  # فقط سایت‌های با موقعیت و شعاع
-    # بدون تنظیمات GPS، هیچ محدودیتی اعمال نمی‌شود
-    if not configured_sites:
-        return GeofenceCheckResult(matched_site=None, distance_meters=None, is_within=True)
-
-    # نزدیک‌ترین سایت با فاصله‌ی کروی (haversine)
-    best_site = None
-    best_distance = None
-    for site in configured_sites:
-        distance = haversine_distance_meters(latitude, longitude, site.gps_latitude, site.gps_longitude)
-        if best_distance is None or distance < best_distance:
-            best_distance = distance
-            best_site = site
-
-    is_within = best_distance is not None and best_distance <= best_site.gps_radius_meters
-    return GeofenceCheckResult(matched_site=best_site, distance_meters=best_distance, is_within=is_within)
+async def check_geofence(db: AsyncSession, site_id: int | None, latitude: float, longitude: float,
+                         accuracy: float | None = None) -> GeofenceCheckResult:
+    result = await db.execute(select(Site).where(
+        Site.gps_latitude.is_not(None), Site.gps_longitude.is_not(None), Site.gps_radius_meters > 0
+    ))
+    distances = sorted((
+        (haversine_distance_meters(latitude, longitude, site.gps_latitude, site.gps_longitude), site)
+        for site in result.scalars()
+    ), key=lambda pair: pair[0])
+    matches = [(distance, site) for distance, site in distances if distance <= site.gps_radius_meters]
+    if not matches:
+        distance, nearest = distances[0] if distances else (None, None)
+        return GeofenceCheckResult(nearest, distance, False)
+    distance, nearest = matches[0]
+    if len(matches) > 1 and (accuracy is None or distance + accuracy >= matches[1][0]):
+        return GeofenceCheckResult(None, None, False)
+    return GeofenceCheckResult(nearest, distance, site_id is None or site_id == nearest.id)
 
 
 class GpsAttendanceService:
@@ -206,7 +189,7 @@ class GpsAttendanceService:
         if only_online:
             # نشست باز و زنده: بدون زمان قطع و با Heartbeat اخیر (نشست رهاشده‌ای که هنوز Job نبسته، آنلاین نیست)
             filters.append(PresenceSession.disconnected_at.is_(None))
-            filters.append(_alive_condition())
+            filters.append(_alive_condition(for_display=True))
         if site_ids is not None:
             filters.append(
                 PresenceSession.employee_id.in_(select(Employee.id).where(Employee.site_id.in_(site_ids)))
@@ -243,21 +226,28 @@ def presence_alive_since(source: str = "portal") -> datetime:
     return datetime.now(timezone.utc) - timedelta(seconds=seconds)
 
 
-def _alive_condition():
-    """شرط SQL «آخرین Heartbeat اخیر است» با مرز جدا برای نشست‌های پرتال و پس‌زمینه."""
+WORKPLACE_FRESH_SECONDS = 90
+
+
+def _alive_condition(for_display=False):
     last_seen = func.coalesce(PresenceSession.last_seen_at, PresenceSession.connected_at)
-    return or_(
+    limits = or_(
         and_(PresenceSession.source == "background", last_seen >= presence_alive_since("background")),
         and_(PresenceSession.source != "background", last_seen >= presence_alive_since("portal")),
     )
+    if for_display:
+        fresh = datetime.now(timezone.utc) - timedelta(seconds=WORKPLACE_FRESH_SECONDS)
+        return and_(limits, or_(PresenceSession.kind != "gps", last_seen >= fresh))
+    return limits
 
 
 def is_presence_alive(session: PresenceSession) -> bool:
-    """آیا نشست همین الان آنلاین است (باز و با Heartbeat اخیر)."""
     if session.disconnected_at is not None:
         return False
     last = session.last_seen_at or session.connected_at
-    return last is not None and last >= presence_alive_since(session.source or "portal")
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=WORKPLACE_FRESH_SECONDS)
+              if session.kind == "gps" else presence_alive_since(session.source))
+    return last is not None and last >= cutoff
 
 
 async def close_stale_presence_sessions(db: AsyncSession) -> int:

@@ -104,7 +104,7 @@ def test_geofence_event_rejection_rules():
     # زمان: رویداد صف‌شده‌ی ۱۰ ساعته پذیرفته، ۳ روزه یا آینده رد
     old = int((now - timedelta(hours=10)).timestamp() * 1000)
     assert svc._event_rejection(_ev(occurred_at=old), site, 10.0, now) is None
-    too_old = int((now - timedelta(days=3)).timestamp() * 1000)
+    too_old = int((now - timedelta(days=31)).timestamp() * 1000)
     assert svc._event_rejection(_ev(occurred_at=too_old), site, 10.0, now) == "bad_time"
     future = int((now + timedelta(minutes=10)).timestamp() * 1000)
     assert svc._event_rejection(_ev(occurred_at=future), site, 10.0, now) == "bad_time"
@@ -134,9 +134,9 @@ def test_resolve_event_time_uses_device_stopwatch_not_clock():
     # عدد خیلی بزرگ (درخواست دستکاری‌شده) خطا نمی‌دهد، فقط نامعتبر است
     _, _, valid = svc.resolve_event_time(real, 0, 7, 10**13, 7, received)
     assert not valid
-    # قدیمی‌تر از ۴۸ ساعت ← نامعتبر
+    # قطعی چندروزه در صف پذیرفته می‌شود
     _, _, valid = svc.resolve_event_time(real, 0, 7, 49 * 3600_000, 7, received)
-    assert not valid
+    assert valid
     # نسخه‌ی قدیمی اپ (بدون کرنومتر) ← رفتار قبلی
     at, uncertain, valid = svc.resolve_event_time(real, None, None, None, None, received)
     assert at == received - timedelta(minutes=10) and not uncertain and valid
@@ -148,3 +148,26 @@ def test_other_site_exit_is_not_a_real_exit():
     assert "other_site_open" in svc.STATUS_LABELS
     assert "other_site_open" not in svc.EXIT_OK_STATUSES
     assert "other_site_open" not in svc.PRESENCE_OK_STATUSES
+
+
+def test_overlapping_sites_require_distinguishable_entry():
+    svc = _svc()
+    a = SimpleNamespace(id=1, gps_latitude=35., gps_longitude=51., gps_radius_meters=100.)
+    b = SimpleNamespace(id=2, gps_latitude=35.0006, gps_longitude=51., gps_radius_meters=100.)
+    sites = {1: a, 2: b}
+    assert not svc.ambiguous_site_entry(_ev(), a, sites, 0.)
+    assert svc.ambiguous_site_entry(_ev(), b, sites, 67.)
+    assert svc.ambiguous_site_entry(_ev(latitude=35.0003), a, sites, 33.)
+    assert svc.ambiguous_site_entry(_ev(accuracy=None), a, sites, None)
+    b.gps_latitude = 36.
+    assert not svc.ambiguous_site_entry(_ev(accuracy=None), a, sites, None)
+
+
+def test_background_report_freshness_is_separate_from_session_cleanup():
+    from app.services.gps_attendance_service import is_presence_alive, presence_alive_since
+    now = datetime.now(timezone.utc)
+    row = SimpleNamespace(kind="gps", source="background", connected_at=now, last_seen_at=now, disconnected_at=None)
+    assert is_presence_alive(row)
+    row.connected_at = row.last_seen_at = now - timedelta(seconds=95)
+    assert not is_presence_alive(row)
+    assert row.last_seen_at > presence_alive_since("background")
