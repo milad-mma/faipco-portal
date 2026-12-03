@@ -43,6 +43,7 @@ export default function BackupPage() {
   const canDestinations = canBackup;
 
   const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadWarning, setDownloadWarning] = useState("");
   const [downloadError, setDownloadError] = useState("");
 
   const [restoreFile, setRestoreFile] = useState(null);
@@ -72,9 +73,10 @@ export default function BackupPage() {
 
   async function handleDownload() {
     setDownloadError("");
+    setDownloadWarning("");
     setIsDownloading(true);
     try {
-      const blob = await downloadBackupArchive();
+      const blob = await downloadBackupArchive(setDownloadWarning);
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
@@ -176,6 +178,7 @@ export default function BackupPage() {
             رمز فایل بکاپ اختیاری است. رمزهای اتصال روی همین سرور یا یک نصب تازه بازیابی می‌شوند. هر کس فایل بکاپِ بدون رمز را داشته باشد، می‌تواند به رمزهای اتصال آن دسترسی پیدا کند.
           </Typography>
           <Divider sx={{ my: 2.5 }} />
+          {downloadWarning && <Alert severity="warning" sx={{ mb: 2 }}>{downloadWarning}</Alert>}
           {downloadError && <Alert severity="error" sx={{ mb: 2 }}>{downloadError}</Alert>}
           <Button
             variant="contained"

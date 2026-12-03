@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -31,6 +32,24 @@ BUNDLE_FIELD = "credential_bundle_v1"
 STAGED_MAP = "credential-map.json"
 
 
+def credential_warning(unavailable):
+    labels = {
+        "site_connections.password_encrypted": "اتصال سایت",
+        "sms_settings.api_key_encrypted": "پیامک",
+        "smtp_settings.password_encrypted": "ایمیل",
+        "backup_settings.smb_password_encrypted": "SMB",
+        "backup_settings.ftp_password_encrypted": "FTP",
+        "backup_settings.sftp_password_encrypted": "SFTP",
+        "backup_settings.s3_secret_key_encrypted": "S3",
+        "backup_settings.archive_password_encrypted": "رمز فایل بکاپ",
+        "backup_keys.encrypted_private_key": "کلید خصوصی بکاپ",
+    }
+    if not unavailable:
+        return ""
+    fields = "، ".join(f"{labels[field]} ({count})" for field, count in unavailable.items())
+    return "رمزهای ناخوانا در مبدأ: " + fields + ". مقدار رمز‌شده در بکاپ حفظ شده است."
+
+
 def _columns(connection):
     inspector = inspect(connection)
     available = set(inspector.get_table_names(schema="public"))
@@ -53,7 +72,7 @@ def _password_cipher(password, salt):
     return Fernet(base64.urlsafe_b64encode(key))
 
 
-def export_bundle(connection, key, password):
+def export_bundle(connection, key, password, unavailable=None):
     """Collect the credentials from the same DB snapshot as pg_dump."""
     cipher = Fernet(key.encode())
     entries = {}
@@ -63,7 +82,11 @@ def export_bundle(connection, key, password):
                 try:
                     entries[_reference(col, token)] = cipher.decrypt(token.encode()).decode()
                 except InvalidToken:
-                    raise CredentialMismatch(f"رمز مبدأ قابل خواندن نیست: {col.table.name}.{col.name}") from None
+                    field = f"{col.table.name}.{col.name}"
+                    if unavailable is None:  # Standalone recovery exports are intentionally strict.
+                        raise CredentialMismatch(f"رمز مبدأ قابل خواندن نیست: {field}") from None
+                    unavailable[field] = unavailable.get(field, 0) + 1
+                    entries[_reference(col, token)] = None  # Exact ciphertext remains in database.dump.
     payload = json.dumps(entries).encode()
     if not password:
         # In an unprotected archive possession of the file grants access to
@@ -88,12 +111,13 @@ def destination_map(bundle, password, key):
         data = reader.decrypt(bundle["sealed"].encode())
         entries = json.loads(data)
         cipher = Fernet(key.encode())
-        return {ref: cipher.encrypt(value.encode()).decode() for ref, value in entries.items()}
+        return {ref: None if value is None else cipher.encrypt(value.encode()).decode()
+                for ref, value in entries.items()}
     except (KeyError, TypeError, ValueError, AttributeError, InvalidToken):
         raise CredentialMismatch("رمز فایل اشتباه است یا اطلاعات انتقال رمزها معتبر نیست.") from None
 
 
-def apply_credentials(connection, key, replacements):
+def apply_credentials(connection, key, replacements, *, preserve_source_failures=False):
     """Retain readable values; change only rows with an exact match to the source ciphertext."""
     cipher = Fernet(key.encode())
     failures = []
@@ -106,7 +130,13 @@ def apply_credentials(connection, key, replacements):
                 cipher.decrypt(token.encode())
                 continue
             except InvalidToken:
-                replacement = replacements.get(_reference(col, token))
+                ref = _reference(col, token)
+                replacement = replacements.get(ref)
+            if preserve_source_failures and ref in replacements and replacement is None:
+                logging.getLogger("faipco.restore").warning(
+                    "رمز در مبدأ هم ناخوانا بوده و مقدار رمز‌شدهٔ آن حفظ شد: %s.%s", col.table.name, col.name
+                )
+                continue
             if replacement is None:
                 failures.append(f"{col.table.name}.{col.name}")
                 continue
@@ -128,7 +158,7 @@ def validate_credentials(connection, key):
 def restore_credentials(connection, key, staging):
     path = staging / STAGED_MAP
     replacements = json.loads(path.read_bytes()) if path.is_file() else {}
-    return apply_credentials(connection, key, replacements)
+    return apply_credentials(connection, key, replacements, preserve_source_failures=True)
 
 
 def main():

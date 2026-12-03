@@ -6,11 +6,12 @@
 import { apiClient } from "./client";
 
 // GET /backup/export؛ خروجی: فایل پشتیبان کامل به صورت Blob (zip)
-export async function downloadBackupArchive() {
-  const { data } = await apiClient.get("/backup/export", {
+export async function downloadBackupArchive(onWarning) {
+  const { data, headers } = await apiClient.get("/backup/export", {
     responseType: "blob",
     timeout: 30 * 60 * 1000, // دیتابیس و فایل‌های آپلودی؛ ممکن است چند دقیقه طول بکشد
   });
+  if (headers["x-backup-warning"]) onWarning?.(decodeURIComponent(headers["x-backup-warning"]));
   return data; // Blob از نوع application/zip
 }
 

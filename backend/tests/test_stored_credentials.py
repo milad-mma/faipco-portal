@@ -69,3 +69,28 @@ def test_passwordless_bundle_is_portable_without_source_installation_key():
         assert apply_credentials(conn, target, destination_map(bundle, None, target)) == 1
         saved = conn.scalar(text("SELECT api_key_encrypted FROM public.sms_settings"))
         assert Fernet(target).decrypt(saved.encode()) == b"saved sms credential"
+
+
+@pytest.mark.parametrize("password", [None, "example archive password"])
+def test_archive_keeps_unreadable_source_token_and_transfers_readable_credentials(password):
+    from app.core.stored_credentials import apply_credentials, destination_map, export_bundle
+
+    source = Fernet.generate_key().decode()
+    target = Fernet.generate_key().decode()
+    invalid = Fernet(Fernet.generate_key()).encrypt(b"previous key").decode()
+    valid = Fernet(source).encrypt(b"valid").decode()
+    with create_engine("sqlite://").begin() as conn:
+        conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS public")
+        conn.exec_driver_sql("CREATE TABLE public.site_connections (id INTEGER, password_encrypted TEXT)")
+        conn.execute(text("INSERT INTO public.site_connections VALUES (:id,:token)"),
+                     [{"id": 1, "token": invalid}, {"id": 2, "token": valid}])
+        warnings = {}
+        bundle = export_bundle(conn, source, password, warnings)
+        assert warnings == {"site_connections.password_encrypted": 1}
+        replacements = destination_map(bundle, password, target)
+        assert apply_credentials(conn, target, replacements, preserve_source_failures=True) == 1
+        first, second = conn.scalars(text("SELECT password_encrypted FROM public.site_connections ORDER BY id"))
+        assert first == invalid
+        assert Fernet(target).decrypt(second.encode()) == b"valid"
+        with pytest.raises(CredentialMismatch):
+            apply_credentials(conn, target, replacements)

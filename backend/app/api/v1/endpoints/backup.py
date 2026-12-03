@@ -57,6 +57,7 @@ async def export_backup(
     یک ZIP بکاپ کامل (دیتابیس + فایل‌های آپلودی، با رمز فایل بکاپ اگر تعیین شده) می‌سازد و دانلود می‌شود؛ فایل موقت
     روی سرور بعد از تحویل پاک می‌شود. مجوز system.backup.
     """
+    from urllib.parse import quote
     from fastapi.responses import FileResponse
     from starlette.background import BackgroundTask
 
@@ -79,6 +80,7 @@ async def export_backup(
     path = backup_dir() / run["filename"]
     return FileResponse(
         path, filename=run["filename"], media_type="application/zip",
+        headers={"X-Backup-Warning": quote(run["credential_warning"])} if run.get("credential_warning") else {},
         background=BackgroundTask(lambda: path.unlink(missing_ok=True)),
     )
 

@@ -302,6 +302,11 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
             await db.commit()
         return {"ok": False, "filename": None, "message": msg}
 
+    from app.core.stored_credentials import credential_warning
+
+    warning = credential_warning(built["manifest"].get("unreadable_credentials"))
+    if warning:
+        logger.warning("%s", warning)
     file_count = built["manifest"]["files"]["count"]
     local_path: Path = built["path"]
     filename = built["filename"]
@@ -336,6 +341,8 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
     parts = [f"{LABELS[k]}: {v['message']}" for k, v in results.items()]
     if not parts:
         parts = [f"بکاپ ساخته شد ({file_count} فایل آپلودی، {built['size'] / 2**20:.1f} مگابایت)"]
+    if warning:
+        parts.insert(0, warning)
     any_failure = any(not v["ok"] for v in results.values())
     message = " | ".join(parts)[:2000]
     if trigger != "download":
@@ -343,4 +350,4 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
             datetime.now(timezone.utc), not any_failure, message
         )
         await db.commit()
-    return {"ok": not any_failure, "filename": filename, "message": message}
+    return {"ok": not any_failure, "filename": filename, "message": message, "credential_warning": warning}

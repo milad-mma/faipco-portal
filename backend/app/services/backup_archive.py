@@ -93,7 +93,7 @@ def _pg_dump_version(pg_dump: str) -> str | None:
         return None
 
 
-def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, meta: dict, bundle=None) -> dict:
+def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, meta: dict, bundle=None, unavailable=None) -> dict:
     """
     ZIP بکاپ را در out می‌نویسد: database.dump، فایل‌های rows (هر ردیف: id، storage_key، sha256، status، state) و در آخر
     manifest.json. path_of(key) مسیر فایل را می‌دهد. فایل دائم ناموجود یا هش ناهم‌خوان → ArchiveError؛ فایل آلوده و فایل
@@ -120,6 +120,8 @@ def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, m
             **meta, finished_at=datetime.now(timezone.utc), dump_sha256=dump_sha, dump_size=dump_size,
             files=files, excluded=excluded,
         )
+        if unavailable:
+            manifest["unreadable_credentials"] = unavailable
         stored_manifest = manifest
         if bundle is not None:
             stored_manifest = {**manifest, BUNDLE_FIELD: bundle}
@@ -185,7 +187,8 @@ async def build_archive(*, password: str | None = None) -> dict:
                 db_size = 0
             if not snapshot:
                 raise ArchiveError("تهیه نسخهٔ همزمان از اطلاعات اتصال ممکن نشد؛ بکاپ را دوباره اجرا کنید.")
-            bundle = await conn.run_sync(export_bundle, settings.DB_CREDENTIALS_ENCRYPTION_KEY, password)
+            unavailable = {}
+            bundle = await conn.run_sync(export_bundle, settings.DB_CREDENTIALS_ENCRYPTION_KEY, password, unavailable)
             free = shutil.disk_usage(out_dir).free
             needed = int((db_size * 0.6 + sum(int(r.size or 0) for r in rows)) * 1.3) + 100 * 1024 * 1024
             if free < needed:
@@ -213,7 +216,7 @@ async def build_archive(*, password: str | None = None) -> dict:
             "alembic_head": alembic_head, "pg_dump_version": _pg_dump_version(pg_dump),
             "encrypted": bool(password), "consistency_method": consistency,
         }
-        manifest = await asyncio.to_thread(write_zip, part, password, dump_path, rows, storage.path_of, meta, bundle)
+        manifest = await asyncio.to_thread(write_zip, part, password, dump_path, rows, storage.path_of, meta, bundle, unavailable)
         os.replace(part, final)
         os.chmod(final, 0o600)
         return {"path": final, "filename": filename, "size": final.stat().st_size, "manifest": manifest}
