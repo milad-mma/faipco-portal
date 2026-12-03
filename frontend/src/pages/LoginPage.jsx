@@ -277,8 +277,7 @@ export default function LoginPage() {
     <>
       {signedOutRemotely && (
         <Alert severity="info" sx={{ mb: 2, fontSize: 13 }}>
-          از این دستگاه خارج شده‌اید — ورود از دستگاه دیگر، خروج از راه دور یا
-          تغییر رمز. دوباره وارد شوید.
+          شما از حساب کاربری خود خارج شده اید. لطفا دوباره وارد شوید.
         </Alert>
       )}
       {androidRelease && (
