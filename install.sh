@@ -1202,10 +1202,6 @@ main() {
     err "Panel update requires the existing backend/.env."
     return 1
   fi
-  if [[ -f "$INSTALL_DIR/backend/.env" && -f "$INSTALL_DIR/backend/app/core/stored_credentials.py" ]]; then
-    (cd "$INSTALL_DIR/backend" && .venv/bin/python -m app.core.stored_credentials)
-  fi
-
   stage "Verifying and fetching the selected source"
   fetch_source
 

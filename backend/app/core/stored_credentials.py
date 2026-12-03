@@ -1,6 +1,12 @@
-"""Read-only deployment check, compatible with databases from before each credential column existed."""
+"""Transfer only the credentials in a backup, never an installation's encryption key."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import create_engine, inspect, select, table, column
+from sqlalchemy import create_engine, inspect, select, table, column, update
 from sqlalchemy.engine import make_url
 
 # Only values written by encrypt_secret(). Password hashes and portable backup
@@ -21,42 +27,132 @@ class CredentialMismatch(RuntimeError):
     """Safe to display in the deployment log, without keys, ciphertext or passwords."""
 
 
-def validate_credentials(connection, key):
-    cipher = Fernet(key.encode())
+BUNDLE_FIELD = "credential_bundle_v1"
+STAGED_MAP = "credential-map.json"
+
+
+def _columns(connection):
     inspector = inspect(connection)
     available = set(inspector.get_table_names(schema="public"))
-    failures = []
     for name, candidates in CREDENTIAL_COLUMNS.items():
         if name not in available:
             continue
         present = {c["name"] for c in inspector.get_columns(name, schema="public")}
         for field in candidates:
-            if field not in present:
+            if field in present:
+                yield table(name, column(field), schema="public").c[field]
+
+
+def _reference(col, token):
+    return hashlib.sha256(f"{col.table.name}.{col.name}:{token}".encode()).hexdigest()
+
+
+def _password_cipher(password, salt):
+    key = hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, dklen=32,
+                         maxmem=64*1024*1024)
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def export_bundle(connection, key, password):
+    """Collect secrets from the same DB snapshot as pg_dump, seal with the backup password."""
+    if not password:
+        raise ValueError("برای انتقال رمزهای اتصال، رمز فایل بکاپ لازم است.")
+    cipher = Fernet(key.encode())
+    entries = {}
+    for col in _columns(connection):
+        for token in connection.scalars(select(col).where(col.is_not(None))):
+            if token:
+                try:
+                    entries[_reference(col, token)] = cipher.decrypt(token.encode()).decode()
+                except InvalidToken:
+                    raise CredentialMismatch(f"رمز مبدأ قابل خواندن نیست: {col.table.name}.{col.name}") from None
+    salt = os.urandom(16)
+    sealed = _password_cipher(password, salt).encrypt(json.dumps(entries).encode())
+    return {"salt": salt.hex(), "sealed": sealed.decode()}
+
+
+def destination_map(bundle, password, key):
+    """Seal entries for the destination before writing any staging file."""
+    try:
+        salt = bytes.fromhex(bundle["salt"])
+        if len(salt) != 16:
+            raise ValueError
+        data = _password_cipher(password, salt).decrypt(bundle["sealed"].encode())
+        entries = json.loads(data)
+        cipher = Fernet(key.encode())
+        return {ref: cipher.encrypt(value.encode()).decode() for ref, value in entries.items()}
+    except (KeyError, TypeError, ValueError, AttributeError, InvalidToken):
+        raise CredentialMismatch("رمز فایل اشتباه است یا اطلاعات انتقال رمزها معتبر نیست.") from None
+
+
+def apply_credentials(connection, key, replacements):
+    """Retain readable values; change only rows with an exact match to the source ciphertext."""
+    cipher = Fernet(key.encode())
+    failures = []
+    count = 0
+    for col in _columns(connection):
+        for token in set(connection.scalars(select(col).where(col.is_not(None)))):
+            if not token:
                 continue
-            source = table(name, column(field), schema="public")
-            value_column = source.c[field]
-            values = connection.scalars(select(value_column).where(value_column.is_not(None)))
-            for value in values:
-                if value:
-                    try:
-                        cipher.decrypt(value.encode())
-                    except InvalidToken:
-                        failures.append(f"{name}.{field}")
-                        break
+            try:
+                cipher.decrypt(token.encode())
+                continue
+            except InvalidToken:
+                replacement = replacements.get(_reference(col, token))
+            if replacement is None:
+                failures.append(f"{col.table.name}.{col.name}")
+                continue
+            cipher.decrypt(replacement.encode())
+            changed = connection.execute(update(col.table).where(col == token).values({col: replacement}))
+            count += changed.rowcount
     if failures:
         raise CredentialMismatch(
-            "کلید رمزنگاری این نصب با اطلاعات ذخیره‌شده سازگار نیست. "
-            "کلید متناظر با دیتابیس را بررسی کنید. فیلدها: " + ", ".join(failures)
+            "برای این رمزهای ذخیره‌شده، بکاپ رمزدار جدید از سرور مبدأ یا اطلاعات بازیابی همان مبدأ لازم است: "
+            + ", ".join(sorted(set(failures)))
         )
+    return count
+
+
+def validate_credentials(connection, key):
+    apply_credentials(connection, key, {})
+
+
+def restore_credentials(connection, key, staging):
+    path = staging / STAGED_MAP
+    replacements = json.loads(path.read_bytes()) if path.is_file() else {}
+    return apply_credentials(connection, key, replacements)
 
 
 def main():
+    # Older installed versions of install.sh call this exact module before checkout.
+    # No-argument invocation deliberately has no credential prerequisite.
+    import argparse
+    from getpass import getpass
     from app.core.config import get_settings
 
+    parser = argparse.ArgumentParser()
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--export", type=Path, metavar="FILE")
+    group.add_argument("--recover", type=Path, metavar="FILE")
+    args = parser.parse_args()
+    if not args.export and not args.recover:
+        return
+    password = getpass("رمز فایل انتقال: ")
+    if args.export and (len(password) < 8 or password != getpass("تکرار رمز فایل انتقال: ")):
+        parser.error("یک رمز حداقل ۸ نویسه‌ای را دو بار یکسان وارد کنید.")
     settings = get_settings()
     url = make_url(settings.DATABASE_URL).set(drivername="postgresql+psycopg2")
-    with create_engine(url, hide_parameters=True).connect() as connection:
-        validate_credentials(connection, settings.DB_CREDENTIALS_ENCRYPTION_KEY)
+    with create_engine(url, hide_parameters=True).begin() as connection:
+        if args.export:
+            bundle = export_bundle(connection, settings.DB_CREDENTIALS_ENCRYPTION_KEY, password)
+            with open(args.export, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
+                json.dump(bundle, out)
+        else:
+            mapped = destination_map(json.loads(args.recover.read_bytes()), password,
+                                     settings.DB_CREDENTIALS_ENCRYPTION_KEY)
+            count = apply_credentials(connection, settings.DB_CREDENTIALS_ENCRYPTION_KEY, mapped)
+    if args.recover:
+        print(f"تعداد رمزهای بازیابی‌شده: {count}")
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.core import backup_rules as rules
+from app.core.stored_credentials import BUNDLE_FIELD, STAGED_MAP, destination_map, export_bundle, CredentialMismatch
 
 logger = logging.getLogger("faipco.backup")
 
@@ -92,7 +93,7 @@ def _pg_dump_version(pg_dump: str) -> str | None:
         return None
 
 
-def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, meta: dict) -> dict:
+def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, meta: dict, bundle=None) -> dict:
     """
     ZIP بکاپ را در out می‌نویسد: database.dump، فایل‌های rows (هر ردیف: id، storage_key، sha256، status، state) و در آخر
     manifest.json. path_of(key) مسیر فایل را می‌دهد. فایل دائم ناموجود یا هش ناهم‌خوان → ArchiveError؛ فایل آلوده و فایل
@@ -119,7 +120,12 @@ def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, m
             **meta, finished_at=datetime.now(timezone.utc), dump_sha256=dump_sha, dump_size=dump_size,
             files=files, excluded=excluded,
         )
-        zf.writestr(rules.MANIFEST_MEMBER, json.dumps(manifest, ensure_ascii=False, indent=2))
+        stored_manifest = manifest
+        if bundle is not None:
+            if not password:
+                raise ArchiveError("رمز فایل برای انتقال اطلاعات اتصال لازم است.")
+            stored_manifest = {**manifest, BUNDLE_FIELD: bundle}
+        zf.writestr(rules.MANIFEST_MEMBER, json.dumps(stored_manifest, ensure_ascii=False, indent=2))
     return manifest
 
 
@@ -179,6 +185,11 @@ async def build_archive(*, password: str | None = None) -> dict:
                 db_size = (await conn.execute(text("SELECT pg_database_size(current_database())"))).scalar() or 0
             except Exception:  # noqa: BLE001
                 db_size = 0
+            bundle = None
+            if password:
+                if not snapshot:
+                    raise ArchiveError("تهیه نسخهٔ همزمان از اطلاعات اتصال ممکن نشد؛ بکاپ را دوباره اجرا کنید.")
+                bundle = await conn.run_sync(export_bundle, settings.DB_CREDENTIALS_ENCRYPTION_KEY, password)
             free = shutil.disk_usage(out_dir).free
             needed = int((db_size * 0.6 + sum(int(r.size or 0) for r in rows)) * 1.3) + 100 * 1024 * 1024
             if free < needed:
@@ -206,7 +217,7 @@ async def build_archive(*, password: str | None = None) -> dict:
             "alembic_head": alembic_head, "pg_dump_version": _pg_dump_version(pg_dump),
             "encrypted": bool(password), "consistency_method": consistency,
         }
-        manifest = await asyncio.to_thread(write_zip, part, password, dump_path, rows, storage.path_of, meta)
+        manifest = await asyncio.to_thread(write_zip, part, password, dump_path, rows, storage.path_of, meta, bundle)
         os.replace(part, final)
         os.chmod(final, 0o600)
         return {"path": final, "filename": filename, "size": final.stat().st_size, "manifest": manifest}
@@ -320,6 +331,16 @@ def stage_zip(path: Path, staging: Path, password: str | None) -> dict:
                 raise ArchiveError(
                     f"این بکاپ از نسخه‌ی جدیدتر پرتال است (Migration {head})؛ اول پرتال را به همان نسخه یا بالاتر آپدیت کنید"
                 )
+            if BUNDLE_FIELD in manifest:
+                from app.core.config import get_settings
+                if not encrypted or not password:
+                    raise ArchiveError("اطلاعات انتقال رمزها باید داخل بکاپ رمزدار باشد.")
+                try:
+                    mapped = destination_map(manifest[BUNDLE_FIELD], password, get_settings().DB_CREDENTIALS_ENCRYPTION_KEY)
+                except CredentialMismatch as exc:
+                    raise ArchiveError(str(exc)) from None
+                with open(staging / STAGED_MAP, "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:
+                    json.dump(mapped, out)
         files_dir = staging / "files" / "objects"
         return {
             "dump": staging / rules.DUMP_MEMBER,

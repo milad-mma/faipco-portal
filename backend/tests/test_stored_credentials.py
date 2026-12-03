@@ -22,3 +22,32 @@ def test_older_schema_and_mixed_keys():
         assert "backup_settings.smb_password_encrypted" in str(exc.value)
         assert foreign not in str(exc.value)
         assert list(connection.scalars(text("SELECT * FROM public.backup_settings"))) == [None, original, foreign]
+
+
+def test_recovery_uses_matching_ciphertext_and_rolls_back_partial_repairs():
+    from app.core.stored_credentials import export_bundle, destination_map, apply_credentials
+
+    source = Fernet.generate_key().decode()
+    target = Fernet.generate_key().decode()
+    password = "example archive password"
+    old = Fernet(source).encrypt(b"original").decode()
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS public")
+        conn.exec_driver_sql("CREATE TABLE public.sms_settings (api_key_encrypted TEXT)")
+        insert = text("INSERT INTO public.sms_settings VALUES (:v)")
+        conn.execute(insert, {"v": old})
+        bundle = export_bundle(conn, source, password)
+        with pytest.raises(CredentialMismatch):
+            destination_map(bundle, "wrong password", target)
+        replacements = destination_map(bundle, password, target)
+        conn.execute(insert, {"v": Fernet(source).encrypt(b"different").decode()})
+    with pytest.raises(CredentialMismatch), engine.begin() as conn:
+        apply_credentials(conn, target, replacements)
+    with engine.begin() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM public.sms_settings WHERE api_key_encrypted=:v"), {"v": old}) == 1
+        conn.execute(text("DELETE FROM public.sms_settings WHERE api_key_encrypted<>:v"), {"v": old})
+        assert apply_credentials(conn, target, replacements) == 1
+        assert apply_credentials(conn, target, replacements) == 0
+        restored = conn.scalar(text("SELECT api_key_encrypted FROM public.sms_settings"))
+        assert Fernet(target).decrypt(restored.encode()) == b"original"

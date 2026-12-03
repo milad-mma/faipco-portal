@@ -296,7 +296,7 @@ fi
 if [ "$restore_exit" -eq 0 ]; then
   echo "Running alembic upgrade head..."
   cd {backend_dir}
-  {alembic_path} upgrade head
+  {alembic_path} -x "restore_staging={staging_dir}" upgrade head
   migrate_exit=$?
 else
   echo "pg_restore failed with exit code $restore_exit — skipping migrations."
