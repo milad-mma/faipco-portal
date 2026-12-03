@@ -16,7 +16,7 @@ from app.models.user import User
 from app.models.verification_code import mobile_login_codes as codes
 from app.services.auth_service import AuthService
 from app.services.otp_service import CODE_TTL_SECONDS, MAX_ATTEMPTS, RESEND_COOLDOWN_SECONDS, generate_code
-from app.services.sms_service import send_sms_code
+from app.services.sms_service import SmsNotConfiguredError, send_sms_code
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,8 @@ async def send_code(mobile):
         if issued is not None:
             try:
                 await send_sms_code(db, to_mobile=mobile, code=code, login=True)
+            except SmsNotConfiguredError as exc:
+                logger.error("ارسال کد ورود انجام نشد: %s", exc)
             except Exception:
                 logger.warning("ارسال پیامک ورود از درگاه ناموفق بود")
 

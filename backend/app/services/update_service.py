@@ -30,6 +30,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 
 from app.core.config import get_settings
 
@@ -158,6 +160,12 @@ def schedule_update(confirm_phrase: str, target_ref: str, target_commit: str, si
         raise UpdateError("مقصد تأیید نشد. نسخه را دوباره بررسی کنید.")
 
     install_dir = Path(__file__).resolve().parent.parent.parent.parent  # ریشه پروژه
+    # The updater starts in a new systemd unit. Verify that the key it
+    # will read from disk still matches the key used by this worker.
+    env_key = dotenv_values(install_dir / "backend/.env").get("DB_CREDENTIALS_ENCRYPTION_KEY")
+    if env_key != get_settings().DB_CREDENTIALS_ENCRYPTION_KEY:
+        raise UpdateError("کلید رمزنگاری فایل تنظیمات با سرویس فعال یکسان نیست. آپدیت شروع نشد.")
+
     install_script = install_dir / "install.sh"
     if not install_script.exists():
         raise UpdateError(f"فایل install.sh پیدا نشد: {install_script}")

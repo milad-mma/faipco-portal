@@ -244,18 +244,29 @@ exec > {log_path} 2>&1
 export PGPASSFILE={pgpass_path}
 echo "=== Restore started: $(date -Iseconds) ==="
 
+exec 9>/run/lock/faipco-install.lock
+if ! flock -n 9; then
+  echo "=== Restore FAILED: another installation or restore is active. ==="
+  exit 1
+fi
+
+if [ -n "{files_src}" ] && [ -e "{oa_objects}.prerestore" ]; then
+  echo "=== Restore FAILED: previous office files are awaiting recovery. ==="
+  exit 1
+fi
+
 echo "Stopping faipco-backend..."
-systemctl stop faipco-backend
+systemctl stop faipco-backend || {{ echo "=== Restore FAILED: could not stop the backend. ==="; exit 1; }}
 sleep 2
 
 # ⚠️ داده فعلی پاک نمی‌شود - Schema فعلی فقط تغییر نام می‌دهد تا اگر بازیابی
 # یا Migration شکست خورد، دقیقاً همان داده قبلی برگردانده شود.
 files_exit=0
 FILES_SWAPPED=0
+FILES_SAVED=0
 if [ -n "{files_src}" ] && [ -d "{files_src}" ]; then
   echo "Swapping office-automation files ({oa_objects})..."
-  rm -rf "{oa_objects}.prerestore"
-  if [ -d "{oa_objects}" ]; then mv "{oa_objects}" "{oa_objects}.prerestore" || files_exit=1; fi
+  if [ -d "{oa_objects}" ]; then mv "{oa_objects}" "{oa_objects}.prerestore" && FILES_SAVED=1 || files_exit=1; fi
   if [ "$files_exit" -eq 0 ]; then
     mkdir -p "$(dirname "{oa_objects}")" && mv "{files_src}" "{oa_objects}" && FILES_SWAPPED=1 || files_exit=1
     chown -R www-data:www-data "{oa_objects}" 2>/dev/null
@@ -266,7 +277,7 @@ fi
 
 echo "Moving current data aside (public -> {_PRERESTORE_SCHEMA}) before restoring..."
 if [ "$files_exit" -eq 0 ]; then
-  {psql_path} -v ON_ERROR_STOP=1 "{libpq_url}" -c "DROP SCHEMA IF EXISTS {_PRERESTORE_SCHEMA} CASCADE; ALTER SCHEMA public RENAME TO {_PRERESTORE_SCHEMA}; CREATE SCHEMA public; ALTER SCHEMA public OWNER TO {db_user}; GRANT ALL ON SCHEMA public TO {db_user};"
+  {psql_path} -v ON_ERROR_STOP=1 "{libpq_url}" -c "ALTER SCHEMA public RENAME TO {_PRERESTORE_SCHEMA}; CREATE SCHEMA public; ALTER SCHEMA public OWNER TO {db_user}; GRANT ALL ON SCHEMA public TO {db_user};"
   reset_exit=$?
 else
   reset_exit=1
@@ -297,11 +308,20 @@ if [ "$reset_exit" -eq 0 ]; then
   if [ "$restore_exit" -eq 0 ] && [ "$migrate_exit" -eq 0 ]; then
     echo "Dropping previous data ({_PRERESTORE_SCHEMA})..."
     {psql_path} "{libpq_url}" -c "DROP SCHEMA IF EXISTS {_PRERESTORE_SCHEMA} CASCADE;"
-    rm -rf "{oa_objects}.prerestore"
+    if [ "$FILES_SWAPPED" -eq 1 ]; then rm -rf "{oa_objects}.prerestore"; fi
   else
     echo "Restore failed — putting the previous data back..."
     {psql_path} -v ON_ERROR_STOP=1 "{libpq_url}" -c "DROP SCHEMA public CASCADE; ALTER SCHEMA {_PRERESTORE_SCHEMA} RENAME TO public;"
     rollback_exit=$?
+  fi
+fi
+
+# فایل‌ها: در هر شکست (دیتابیس برگشت یا جابه‌جایی فایل ناموفق) نسخه‌ی قبلی برمی‌گردد
+if ! {{ [ "$restore_exit" -eq 0 ] && [ "$migrate_exit" -eq 0 ]; }}; then
+  if [ "$FILES_SWAPPED" -eq 1 ]; then rm -rf "{oa_objects}"; fi
+  if [ "$FILES_SAVED" -eq 1 ]; then
+    echo "Putting the previous office-automation files back..."
+    mv "{oa_objects}.prerestore" "{oa_objects}"
   fi
 fi
 
@@ -311,14 +331,6 @@ systemctl start faipco-backend
 rm -rf {staging_dir}
 rm -f {pgpass_path}
 
-# فایل‌ها: در هر شکست (دیتابیس برگشت یا جابه‌جایی فایل ناموفق) نسخه‌ی قبلی برمی‌گردد
-if ! {{ [ "$restore_exit" -eq 0 ] && [ "$migrate_exit" -eq 0 ]; }}; then
-  if [ -d "{oa_objects}.prerestore" ]; then
-    echo "Putting the previous office-automation files back..."
-    if [ "$FILES_SWAPPED" -eq 1 ]; then rm -rf "{oa_objects}"; fi
-    mv "{oa_objects}.prerestore" "{oa_objects}"
-  fi
-fi
 
 if [ "$restore_exit" -eq 0 ] && [ "$migrate_exit" -eq 0 ]; then
   echo "=== Restore finished successfully: $(date -Iseconds) ==="

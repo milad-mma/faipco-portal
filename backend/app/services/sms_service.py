@@ -15,6 +15,7 @@ httpx به‌صورت Async است - نیازی به asyncio.to_thread نیست 
 from __future__ import annotations
 
 import httpx
+from cryptography.fernet import InvalidToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_secret
@@ -66,7 +67,13 @@ async def send_sms_code(db: AsyncSession, *, to_mobile: str, code: str, login: b
     if not (settings.api_key_encrypted and settings.from_number):
         raise SmsNotConfiguredError("تنظیمات پیامک کامل نیست - API Key یا شماره فرستنده خالی است")
 
-    api_key = decrypt_secret(settings.api_key_encrypted)
+    try:
+        api_key = decrypt_secret(settings.api_key_encrypted)
+    except InvalidToken:
+        raise SmsNotConfiguredError(
+            "کلید ذخیره‌شدهٔ پیامک با کلید رمزنگاری فعلی پرتال قابل خواندن نیست. "
+            "سازگاری کلید این نصب با دیتابیس را بررسی کنید."
+        ) from None
     recipient = _to_e164(to_mobile)
 
     # ساخت payload بر اساس نوع ارسال: الگو (کد به‌عنوان پارامتر) یا متن آزاد

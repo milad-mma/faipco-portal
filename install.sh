@@ -300,21 +300,22 @@ install_postgresql() {
 setup_database() {
   log "Setting up PostgreSQL role and database..."
 
-  # اگر نصب موجودی از قبل هست، پسورد فعلی دیتابیس را از همان .env می‌خوانیم
-  # تا با آن هماهنگ بمانیم — هرگز پسورد یک نصب موجود را عوض نمی‌کنیم (طبق
-  # همان قانون کلی این اسکریپت: در حالت Update، هیچ Secret ای دست‌نخورده نمی‌ماند).
-  DB_PASSWORD=""
+  # The existing DATABASE_URL may point to another host or use an escaped
+  # password. Updates must never reset a PostgreSQL role from a parsed URL.
   if [[ -f "$INSTALL_DIR/backend/.env" ]]; then
-    DB_PASSWORD="$(grep '^DATABASE_URL=' "$INSTALL_DIR/backend/.env" 2>/dev/null | sed -E 's#.*://[^:]+:([^@]+)@.*#\1#')"
+    log "Existing database configuration retained."
+    return
   fi
-  if [[ -z "$DB_PASSWORD" ]]; then
-    DB_PASSWORD="$(openssl rand -hex 16)"
-  fi
+  DB_PASSWORD="$(openssl rand -hex 16)"
 
   local role_exists db_exists
   role_exists="$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'")"
   db_exists="$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'")"
 
+  if [[ "$db_exists" == "1" ]] && [[ "$(sudo -u postgres psql -d "$DB_NAME" -tAc "SELECT to_regclass('public.alembic_version') IS NOT NULL")" == "t" ]]; then
+    err "Existing portal database without backend/.env. Restore its configuration before continuing."
+    return 1
+  fi
   if [[ "$role_exists" == "1" ]]; then
     sudo -u postgres psql -c "ALTER ROLE ${DB_USER} WITH PASSWORD '${DB_PASSWORD}';" >/dev/null
   else
@@ -384,6 +385,10 @@ checkout_channel_target() {
   head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null || true)"
   if [[ -n "$head" ]] && ! git -C "$INSTALL_DIR" merge-base --is-ancestor "$head" "$TARGET_SHA"; then
     err "Target is older than or diverges from installed HEAD; stopping."
+    return 1
+  fi
+  if git -C "$INSTALL_DIR" cat-file -e "$TARGET_SHA:backend/.env" 2>/dev/null; then
+    err "The target release tracks the private backend/.env; update stopped."
     return 1
   fi
   log "Deploying approved ${UPDATE_CHANNEL}: ${TARGET_REF} (${TARGET_SHA})"
@@ -1191,6 +1196,14 @@ main() {
   if [[ -n "$PIN_SHA" ]]; then
     [[ "$PIN_REF" == "$TARGET_REF" && ( "$UPDATE_CHANNEL" == branch || "$PIN_SHA" == "$TARGET_SHA" ) ]] || { err "Approved target changed"; return 1; }
     TARGET_SHA="$PIN_SHA"
+  fi
+
+  if [[ -n "$PIN_SHA" && ! -s "$INSTALL_DIR/backend/.env" ]]; then
+    err "Panel update requires the existing backend/.env."
+    return 1
+  fi
+  if [[ -f "$INSTALL_DIR/backend/.env" && -f "$INSTALL_DIR/backend/app/core/stored_credentials.py" ]]; then
+    (cd "$INSTALL_DIR/backend" && .venv/bin/python -m app.core.stored_credentials)
   fi
 
   stage "Verifying and fetching the selected source"

@@ -16,6 +16,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.config import get_settings  # noqa: E402
+from app.core.stored_credentials import validate_credentials
 from app.db.session import Base  # noqa: E402
 import app.models  # noqa: E402,F401  -- ضروری تا همه مدل‌ها در Base.metadata ثبت شوند
 
@@ -53,7 +54,15 @@ def run_migrations_online() -> None:
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
+            # Both the existing panel installer and the restore job execute this
+            # CLI command, including when the dump is already at head.
+            command = getattr(config.cmd_opts, "cmd", None)
+            upgrading = command and command[0].__name__ == "upgrade"
+            if upgrading:
+                validate_credentials(connection, settings.DB_CREDENTIALS_ENCRYPTION_KEY)
             context.run_migrations()
+            if upgrading:
+                validate_credentials(connection, settings.DB_CREDENTIALS_ENCRYPTION_KEY)
 
 
 if context.is_offline_mode():
