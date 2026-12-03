@@ -122,8 +122,6 @@ def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, m
         )
         stored_manifest = manifest
         if bundle is not None:
-            if not password:
-                raise ArchiveError("رمز فایل برای انتقال اطلاعات اتصال لازم است.")
             stored_manifest = {**manifest, BUNDLE_FIELD: bundle}
         zf.writestr(rules.MANIFEST_MEMBER, json.dumps(stored_manifest, ensure_ascii=False, indent=2))
     return manifest
@@ -150,7 +148,7 @@ async def build_archive(*, password: str | None = None) -> dict:
     work.mkdir(mode=0o700)
     filename = f"faipco-backup-{started:%Y%m%d-%H%M%S}.zip"
     final = out_dir / filename
-    part = out_dir / f".{filename}.part"
+    part = work / "archive.part"
     storage = LocalStorage()
     try:
         libpq_url, _user, db_password = _split_db_url(_to_libpq_url(settings.DATABASE_URL))
@@ -185,11 +183,9 @@ async def build_archive(*, password: str | None = None) -> dict:
                 db_size = (await conn.execute(text("SELECT pg_database_size(current_database())"))).scalar() or 0
             except Exception:  # noqa: BLE001
                 db_size = 0
-            bundle = None
-            if password:
-                if not snapshot:
-                    raise ArchiveError("تهیه نسخهٔ همزمان از اطلاعات اتصال ممکن نشد؛ بکاپ را دوباره اجرا کنید.")
-                bundle = await conn.run_sync(export_bundle, settings.DB_CREDENTIALS_ENCRYPTION_KEY, password)
+            if not snapshot:
+                raise ArchiveError("تهیه نسخهٔ همزمان از اطلاعات اتصال ممکن نشد؛ بکاپ را دوباره اجرا کنید.")
+            bundle = await conn.run_sync(export_bundle, settings.DB_CREDENTIALS_ENCRYPTION_KEY, password)
             free = shutil.disk_usage(out_dir).free
             needed = int((db_size * 0.6 + sum(int(r.size or 0) for r in rows)) * 1.3) + 100 * 1024 * 1024
             if free < needed:
@@ -333,10 +329,8 @@ def stage_zip(path: Path, staging: Path, password: str | None) -> dict:
                 )
             if BUNDLE_FIELD in manifest:
                 from app.core.config import get_settings
-                if not encrypted or not password:
-                    raise ArchiveError("اطلاعات انتقال رمزها باید داخل بکاپ رمزدار باشد.")
                 try:
-                    mapped = destination_map(manifest[BUNDLE_FIELD], password, get_settings().DB_CREDENTIALS_ENCRYPTION_KEY)
+                    mapped = destination_map(manifest[BUNDLE_FIELD], password if encrypted else None, get_settings().DB_CREDENTIALS_ENCRYPTION_KEY)
                 except CredentialMismatch as exc:
                     raise ArchiveError(str(exc)) from None
                 with open(staging / STAGED_MAP, "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:

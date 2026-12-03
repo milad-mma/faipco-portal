@@ -51,3 +51,21 @@ def test_recovery_uses_matching_ciphertext_and_rolls_back_partial_repairs():
         assert apply_credentials(conn, target, replacements) == 0
         restored = conn.scalar(text("SELECT api_key_encrypted FROM public.sms_settings"))
         assert Fernet(target).decrypt(restored.encode()) == b"original"
+
+
+def test_passwordless_bundle_is_portable_without_source_installation_key():
+    from app.core.stored_credentials import apply_credentials, destination_map, export_bundle
+
+    source = Fernet.generate_key().decode()
+    target = Fernet.generate_key().decode()
+    token = Fernet(source).encrypt(b"saved sms credential").decode()
+    with create_engine("sqlite://").begin() as conn:
+        conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS public")
+        conn.exec_driver_sql("CREATE TABLE public.sms_settings (api_key_encrypted TEXT)")
+        conn.execute(text("INSERT INTO public.sms_settings VALUES (:token)"), {"token": token})
+        bundle = export_bundle(conn, source, None)
+        assert source not in str(bundle)
+        assert apply_credentials(conn, source, destination_map(bundle, None, source)) == 0
+        assert apply_credentials(conn, target, destination_map(bundle, None, target)) == 1
+        saved = conn.scalar(text("SELECT api_key_encrypted FROM public.sms_settings"))
+        assert Fernet(target).decrypt(saved.encode()) == b"saved sms credential"

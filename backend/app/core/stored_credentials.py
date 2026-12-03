@@ -54,9 +54,7 @@ def _password_cipher(password, salt):
 
 
 def export_bundle(connection, key, password):
-    """Collect secrets from the same DB snapshot as pg_dump, seal with the backup password."""
-    if not password:
-        raise ValueError("برای انتقال رمزهای اتصال، رمز فایل بکاپ لازم است.")
+    """Collect the credentials from the same DB snapshot as pg_dump."""
     cipher = Fernet(key.encode())
     entries = {}
     for col in _columns(connection):
@@ -66,18 +64,28 @@ def export_bundle(connection, key, password):
                     entries[_reference(col, token)] = cipher.decrypt(token.encode()).decode()
                 except InvalidToken:
                     raise CredentialMismatch(f"رمز مبدأ قابل خواندن نیست: {col.table.name}.{col.name}") from None
+    payload = json.dumps(entries).encode()
+    if not password:
+        # In an unprotected archive possession of the file grants access to
+        # these credentials. Never include the source installation's master key.
+        archive_key = Fernet.generate_key()
+        return {"archive_key": archive_key.decode(), "sealed": Fernet(archive_key).encrypt(payload).decode()}
     salt = os.urandom(16)
-    sealed = _password_cipher(password, salt).encrypt(json.dumps(entries).encode())
+    sealed = _password_cipher(password, salt).encrypt(payload)
     return {"salt": salt.hex(), "sealed": sealed.decode()}
 
 
 def destination_map(bundle, password, key):
     """Seal entries for the destination before writing any staging file."""
     try:
-        salt = bytes.fromhex(bundle["salt"])
-        if len(salt) != 16:
-            raise ValueError
-        data = _password_cipher(password, salt).decrypt(bundle["sealed"].encode())
+        if password:
+            salt = bytes.fromhex(bundle["salt"])
+            if len(salt) != 16:
+                raise ValueError
+            reader = _password_cipher(password, salt)
+        else:
+            reader = Fernet(bundle["archive_key"].encode())
+        data = reader.decrypt(bundle["sealed"].encode())
         entries = json.loads(data)
         cipher = Fernet(key.encode())
         return {ref: cipher.encrypt(value.encode()).decode() for ref, value in entries.items()}
@@ -107,7 +115,7 @@ def apply_credentials(connection, key, replacements):
             count += changed.rowcount
     if failures:
         raise CredentialMismatch(
-            "برای این رمزهای ذخیره‌شده، بکاپ رمزدار جدید از سرور مبدأ یا اطلاعات بازیابی همان مبدأ لازم است: "
+            "برای این رمزهای ذخیره‌شده، بکاپ جدید از سرور مبدأ یا اطلاعات بازیابی همان مبدأ لازم است: "
             + ", ".join(sorted(set(failures)))
         )
     return count

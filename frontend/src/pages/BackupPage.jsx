@@ -173,7 +173,7 @@ export default function BackupPage() {
             <li>ساختار کامل دیتابیس، نه فقط داده</li>
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-            برای بازیابی رمزهای اتصال روی سرور دیگر، یک‌بار «رمز فایل بکاپ» را در تنظیمات تعیین کنید. هنگام بازیابی بکاپ جدید، همان رمز کافی است.
+            رمز فایل بکاپ اختیاری است. رمزهای اتصال روی همین سرور یا یک نصب تازه بازیابی می‌شوند. هر کس فایل بکاپِ بدون رمز را داشته باشد، می‌تواند به رمزهای اتصال آن دسترسی پیدا کند.
           </Typography>
           <Divider sx={{ my: 2.5 }} />
           {downloadError && <Alert severity="error" sx={{ mb: 2 }}>{downloadError}</Alert>}
