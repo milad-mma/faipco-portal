@@ -142,7 +142,7 @@ function ReactorList({ open, reactors }) {
             و در انتها ری‌اکشن آن شخص. */}
         {reactors.map((r, i) => (
           <Stack key={`${r.user_id}-${i}`} direction="row" alignItems="center" spacing={1}>
-            <EmployeeAvatar employeeId={r.employee_id} hasPhoto={r.has_photo} size={24} />
+            <EmployeeAvatar employeeId={r.employee_id} hasPhoto={r.has_photo} size={36} />
             <Typography sx={{ fontSize: 12, minWidth: 0, flex: 1 }} noWrap>
               {r.name}
               {r.department && (
@@ -153,7 +153,7 @@ function ReactorList({ open, reactors }) {
             </Typography>
             {/* ایموجی بیرون از بلوک noWrap و با flexShrink:0 است تا با کوتاه شدن نام/واحد بلند («…»)
                 همیشه دیده شود. */}
-            <Typography sx={{ fontSize: 13, flexShrink: 0 }}>
+            <Typography sx={{ fontSize: 22, lineHeight: 1.25, flexShrink: 0 }}>
               {EMOJI_BY_KEY[r.emoji] || "•"}
             </Typography>
           </Stack>

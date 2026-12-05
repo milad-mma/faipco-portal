@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Box, Button, Dialog, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
 import EmployeeAvatar from "./EmployeeAvatar";
 import BirthdayReactionBar from "./BirthdayReactionBar";
 import { playBirthdayCelebration } from "./birthdayCelebration";
 
+import { avatarFrame, avatarOverlay, dragFrame, fullFrame } from "./storyWindowMotion";
 import StoryClock from "./StoryClock";
 import { fetchBirthdayPhotoThumbnailBlob } from "../api/employees";
 import { swrAbortable } from "../api/swrCache";
@@ -50,7 +51,41 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
   const seen = history.day === today ? history.ids : new Set();
   const [expanded, setExpanded] = useState(false);
   const [pending, setPending] = useState(null);
+  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const request = useRef(null);
+  const rings = useRef(new Map());
+  const paper = useRef(null);
+  const motions = useRef([]);
+  const launchRing = useRef(null);
+  const [phase, setPhase] = useState("idle");
+  const [pull, setPull] = useState(null);
+  const dim = (alpha) => "rgba(0,0,0," + alpha + ")";
+  const backdrop = () => paper.current?.closest(".MuiDialog-root")?.querySelector(".MuiBackdrop-root");
+  function cancelMotion() {
+    motions.current.forEach(animation => animation.cancel());
+    motions.current = [];
+  }
+  function animateWindow(node, from, to, startDim, endDim, duration, done) {
+    const timing = {duration, easing:"cubic-bezier(.22,.72,.16,1)", fill:"both"};
+    const motion = node.animate([from,to],timing);
+    motions.current.push(motion);
+    const bg = backdrop();
+    if (bg) motions.current.push(bg.animate([{backgroundColor:dim(startDim)},{backgroundColor:dim(endDim)}],timing));
+    motion.onfinish = () => { motion.onfinish=null; done(); };
+  }
+  const mountPaper = useCallback(node => {
+    paper.current = node;
+    const ring = launchRing.current;
+    if (!node || !ring) return;
+    launchRing.current = null;
+    const duration = reduced ? 90 : 390;
+    const from = reduced ? {opacity:0} : avatarFrame(node,ring);
+    if (!reduced) motions.current.push(avatarOverlay(node,ring,true,duration));
+    animateWindow(node,from,reduced ? {opacity:1} : fullFrame,0,.56,duration,() => {
+      cancelMotion(); setPhase("idle");
+    });
+  }, [reduced]);
+
   const [slide, setSlide] = useState(0);
   const [held, setHeld] = useState(false);
   const [manualPause, setManualPause] = useState(false);
@@ -61,13 +96,13 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
   const sheet = useRef(null);
   const animation = useRef(null);
   const frame = useRef(null);
-  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
-  useEffect(() => () => { clearTimeout(animation.current); cancelAnimationFrame(frame.current); request.current?.abort(); }, []);
+  useEffect(() => () => { clearTimeout(animation.current); cancelAnimationFrame(frame.current); request.current?.abort(); cancelMotion(); }, []);
   async function enter(person) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setPending(person.id);
+    const ringCycle = new Promise(resolve => setTimeout(resolve, reduced ? 0 : 560));
     const timeout = setTimeout(() => controller.abort("timeout"), 4500);
     try {
       if (person.has_photo) await Promise.race([
@@ -78,13 +113,15 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     } catch { /* EmployeeAvatar supplies the local fallback. */ }
     finally {
       clearTimeout(timeout);
+      await ringCycle;
       if (request.current === controller && (!controller.signal.aborted || controller.signal.reason === "timeout")) {
-        setPending(null); open(person);
+        launchRing.current = rings.current.get(person.id);
+        setPhase("entering"); setPending(null); open(person);
       }
     }
   }
   const sheetSwiped = useRef(false);
-  const small = useMediaQuery(theme => theme.breakpoints.down("sm"));
+
   const drag = useRef(null);
   const dragged = useRef(false);
   const swipe = useRef(null);
@@ -121,8 +158,29 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
   const collapsed = self ? 62 : 115;
   const neighbor = turn ? people[index + Math.sign(turn)] : null;
   function close() {
+    const node = paper.current;
+    if (!node || phase === "leaving") return;
     clearTimeout(animation.current); cancelAnimationFrame(frame.current);
-    setSettling(false); setTurn(0); setHeld(false); setManualPause(false); setActiveId(null);
+    const from = {transform:getComputedStyle(node).transform,borderRadius:getComputedStyle(node).borderRadius};
+    const bgColor = backdrop() && getComputedStyle(backdrop()).backgroundColor;
+    const fromDim = bgColor?.startsWith("rgba") ? Number(bgColor.slice(5,-1).split(",")[3]) : .56;
+    cancelMotion();
+    // Measure the destination against the untransformed fullscreen dialog.
+    node.style.transform = "none";
+    const ring = rings.current.get(activeId);
+    if (ring) {
+      const strip = ring.closest("[data-story-strip]");
+      const bounds = strip?.getBoundingClientRect(), pos = ring.getBoundingClientRect();
+      if (bounds && (pos.left < bounds.left || pos.right > bounds.right)) strip.scrollLeft += (pos.left+pos.right-bounds.left-bounds.right)/2;
+    }
+    const to = ring && !reduced ? avatarFrame(node,ring) : {opacity:0};
+    const duration = reduced ? 90 : 320;
+    setPhase("leaving");
+    if (ring && !reduced) motions.current.push(avatarOverlay(node,ring,false,duration));
+    animateWindow(node,reduced ? {opacity:1} : from,to,fromDim,0,duration,() => {
+      setSettling(false); setTurn(0); setHeld(false); setManualPause(false); setPull(null);
+      setActiveId(null); setPhase("idle"); cancelMotion();
+    });
   }
   function finishTurn(direction, commit) {
     const target = people[index + direction];
@@ -142,7 +200,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     } else settle();
   }
   function navigate(direction, automatic = false) {
-    if (settling) return;
+    if (settling || phase !== "idle") return;
     const following = slide + direction;
     if (following >= 0 && following < (active?.slides?.length || 1)) {
       setSlide(following); return;
@@ -151,7 +209,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     else if (automatic) close();
   }
   function startSwipe(event, panel) {
-    if (!event.isPrimary || event.button !== 0 || settling) return;
+    if (!event.isPrimary || event.button !== 0 || settling || phase !== "idle") return;
     const scroller = sheet.current?.querySelector("[data-reactions]");
     swipe.current = { id:event.pointerId, x:event.clientX, y:event.clientY, time:performance.now(), panel,
       height:sheet.current.offsetHeight, max:sheet.current.parentElement.clientHeight / 2,
@@ -166,10 +224,12 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     if (!g || g.id!==event.pointerId) return;
     const dx=event.clientX-g.x, dy=event.clientY-g.y;
     if (!g.axis && Math.max(Math.abs(dx),Math.abs(dy))>=5) {
-      g.axis=(!g.panel && Math.abs(dx)>Math.abs(dy))?"x":"y";
+      if (!g.panel && Math.abs(dx)>Math.abs(dy)) g.axis="x";
+      else g.axis=!g.panel && !expanded && dy>0 ? "dismiss" : "y";
     }
     if (!g.axis) return;
     sheetSwiped.current=true;
+    if (g.axis==="dismiss") { setPull({dx,dy:Math.max(0,dy)}); return; }
     if (g.axis==="x") {
       const value=-dx/stage.current.clientWidth;
       setTurn(people[index+Math.sign(value)] ? clamp(value,-1,1) : 0);
@@ -188,7 +248,15 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     if (!g || g.id!==event.pointerId) return;
     swipe.current=null; setHeld(false);
     const dx=event.clientX-g.x, dy=event.clientY-g.y;
-    if (g.axis==="y") {
+    if (g.axis==="dismiss") {
+      if (!cancelled && dy >= Math.min(110,paper.current.offsetHeight*.15)) { close(); return; }
+      const node = paper.current;
+      const from = {transform:getComputedStyle(node).transform,borderRadius:getComputedStyle(node).borderRadius};
+      setPhase("returning"); setPull(null);
+      animateWindow(node,from,fullFrame,.56*(1-clamp(dy/node.offsetHeight,0,1)),.56,reduced?0:180,() => {
+        cancelMotion(); setPhase("idle");
+      });
+    } else if (g.axis==="y") {
       if (!cancelled && g.lastHeight!==g.height && Math.abs(dy)>28) setExpanded(dy<0);
       setSheetHeight(null);
     } else if (g.axis==="x") {
@@ -210,7 +278,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
   }
 
   return <>
-    <Box aria-label="متولدین امروز" onPointerDown={startDrag} onPointerMove={moveDrag}
+    <Box data-story-strip aria-label="متولدین امروز" onPointerDown={startDrag} onPointerMove={moveDrag}
       onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}
       onClickCapture={event => { if (dragged.current && event.detail) event.stopPropagation(); }}
       sx={{ display: "flex", minWidth: 0, gap: 1, overflowX: "auto", overflowY: "hidden",
@@ -219,8 +287,8 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
         color: "text.primary", flex: "0 0 78px", width: 78, px: 0.25, py: 0.5,
         flexDirection: "column", gap: 0.4, cursor: "inherit",
       }}>
-        <Box sx={{ position:"relative", ...(pending===person.id ? {
-          "&::after":{content:'""',position:"absolute",inset:-2,border:"3px solid transparent",borderTopColor:"#f9ba64",borderBottomColor:"#ac6cc8",borderRadius:"50%",animation:"storySpin .65s linear infinite"},
+        <Box ref={node=>{if(node) rings.current.set(person.id,node); else rings.current.delete(person.id);}} sx={{ position:"relative", ...(pending===person.id ? {
+          "&::after":{content:'""',position:"absolute",inset:-1,background:"conic-gradient(from 10deg,#faaf41 0deg,#e8439b 75deg,transparent 120deg,transparent 165deg,#8646dd 180deg,#ff7360 260deg,transparent 310deg)",mask:"radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px))",borderRadius:"50%",animation:"storySpin .55s linear infinite"},
           "@keyframes storySpin":{to:{transform:"rotate(360deg)"}},
           "@media(prefers-reduced-motion: reduce)":{"&::after":{animation:"none"}}
         }:{}), p: "3px", borderRadius: "50%", background: seen.has(person.id) ? "#9caeb4" : "linear-gradient(45deg,#ecab53,#cb6194,#6a62c3)" }}>
@@ -232,8 +300,8 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
         <Typography component="span" color="text.secondary" noWrap sx={{ maxWidth: "100%", fontSize: 10 }}>{person.department_name}</Typography>
       </Button>)}
     </Box>
-    {active && <Dialog open fullScreen={small} fullWidth maxWidth="xs" onClose={close}
-      aria-labelledby="birthday-story-title" PaperProps={{ sx: { height: small ? "100dvh" : "min(760px,88dvh)", position: "relative", borderRadius: small ? 0 : 3, overflow: "hidden" } }}>
+    {active && <Dialog open fullScreen transitionDuration={0} BackdropProps={{style:{backgroundColor:dim(pull ? .56*(1-clamp(pull.dy/(paper.current?.offsetHeight || 1)*1.7,0,1)) : .56)}}} onClose={close}
+      aria-labelledby="birthday-story-title" PaperProps={{ ref:mountPaper, style:{ transformOrigin:"0 0", ...(pull && phase!=="leaving" ? dragFrame(pull.dx,pull.dy,paper.current?.offsetHeight || window.innerHeight) : {}) }, sx:{height:"100dvh",position:"relative",overflow:"hidden"} }}>
 
       <Box ref={stage} {...gestures(false)} sx={{position:"relative", flex:1, minHeight:0, overflow:"hidden",
         perspective:"950px", color:"white", bgcolor:"#173552", textAlign:"center", touchAction:"none",userSelect:"none"}}>
@@ -242,7 +310,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
         {neighbor && !reduced && <StoryFace key={neighbor.id} person={neighbor} slide={neighbor.slides?.[0]} compact={expanded}
           angle={90*(Math.sign(turn)-turn)} depth={stage.current.clientWidth/2} moving={settling}/>}
         <Box sx={{position:"absolute",top:8,insetInline:12}}>
-          <StoryClock key={active.id+":"+slide} paused={held || expanded || manualPause || settling} advance={()=>navigate(1,true)}/>
+          <StoryClock key={active.id+":"+slide} paused={phase!=="idle" || held || expanded || manualPause || settling} advance={()=>navigate(1,true)}/>
           <Stack direction="row" alignItems="center">
             <IconButton aria-label="بستن" onClick={close} sx={{color:"inherit"}}>×</IconButton>
             <Typography variant="caption" sx={{flex:1}}>{(index+1).toLocaleString("fa-IR")} از {people.length.toLocaleString("fa-IR")}</Typography>
@@ -267,7 +335,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
           <BirthdayReactionBar key={active.id} person={active} onChanged={onChanged} expanded={expanded || (sheetHeight??0)>collapsed+15} onExpand={() => setExpanded(true)} />
         </Box>
       </Box>
-      {self && <Celebration key={active.id} />}
+      {self && phase==="idle" && <Celebration key={active.id} />}
     </Dialog>}
   </>;
 }
