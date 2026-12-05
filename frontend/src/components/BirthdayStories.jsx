@@ -12,14 +12,18 @@ import { swrAbortable } from "../api/swrCache";
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const SLIDE_TRANSITION_MS = 240;
 
-function StoryFace({ person, slide, compact, angle, depth, moving, current }) {
+function StoryFace({ person, slide, compact, angle, depth, moving, current, loading }) {
   return <Box aria-hidden={!current} style={{
     transform: "translateZ(-" + depth + "px) rotateY(" + angle + "deg) translateZ(" + depth + "px)",
     transition: moving ? "transform " + SLIDE_TRANSITION_MS + "ms ease-out" : "none",
   }} sx={{ position:"absolute", inset:0, backfaceVisibility:"hidden", display:"grid", alignContent:"center",
     justifyItems:"center", gap:.5, pt:5, pb:1, px:2, boxSizing:"border-box", pointerEvents:"none",
     background:"radial-gradient(ellipse at 16% 75%,#2b777b,transparent 65%),linear-gradient(145deg,#173552,#234f74)" }}>
-    <Box sx={{ border:"3px solid #fff8", borderRadius:"50%", overflow:"hidden", background:"#d5e5e8" }}>
+    <Box sx={{ position:"relative", ...(loading ? {
+      "&::after":{content:'""',position:"absolute",inset:0,borderRadius:"50%",border:"3px solid transparent",borderTopColor:"#ffad51",borderRightColor:"#d15ac5",animation:"photoSpin .6s linear infinite"},
+      "@keyframes photoSpin":{to:{transform:"rotate(360deg)"}},
+      "@media(prefers-reduced-motion: reduce)":{"&::after":{animation:"none"}}
+    } : {}), border:"3px solid #fff8", borderRadius:"50%", overflow:"hidden", background:"#d5e5e8" }}>
       <EmployeeAvatar employeeId={person.id} hasPhoto={person.has_photo}
         size={compact ? "clamp(42px,13dvh,120px)" : "clamp(90px,22dvh,170px)"} />
     </Box>
@@ -66,7 +70,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     motions.current = [];
   }
   function animateWindow(node, from, to, startDim, endDim, duration, done) {
-    const timing = {duration, easing:"cubic-bezier(.22,.72,.16,1)", fill:"both"};
+    const timing = {duration, easing:"cubic-bezier(.22,.64,.32,1)", fill:"both"};
     const motion = node.animate([from,to],timing);
     motions.current.push(motion);
     const bg = backdrop();
@@ -74,11 +78,12 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     motion.onfinish = () => { motion.onfinish=null; done(); };
   }
   const mountPaper = useCallback(node => {
+    if (!node) cancelMotion();
     paper.current = node;
     const ring = launchRing.current;
     if (!node || !ring) return;
     launchRing.current = null;
-    const duration = reduced ? 90 : 390;
+    const duration = reduced ? 70 : 250;
     const from = reduced ? {opacity:0} : avatarFrame(node,ring);
     if (!reduced) motions.current.push(avatarOverlay(node,ring,true,duration));
     animateWindow(node,from,reduced ? {opacity:1} : fullFrame,0,.56,duration,() => {
@@ -101,24 +106,17 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setPending(person.id);
-    const ringCycle = new Promise(resolve => setTimeout(resolve, reduced ? 0 : 560));
-    const timeout = setTimeout(() => controller.abort("timeout"), 4500);
+    launchRing.current = rings.current.get(person.id);
+    setPhase("entering");
+    open(person);
+    setPending(person.has_photo ? person.id : null);
+    if (!person.has_photo) return;
     try {
-      if (person.has_photo) await Promise.race([
-        swrAbortable("birthdayPhoto:" + person.id, signal => fetchBirthdayPhotoThumbnailBlob(person.id, signal),
-          () => {}, { maxAgeMs: 600000, signal: controller.signal }),
-        new Promise(resolve => controller.signal.addEventListener("abort", resolve, {once:true})),
-      ]);
-    } catch { /* EmployeeAvatar supplies the local fallback. */ }
-    finally {
-      clearTimeout(timeout);
-      await ringCycle;
-      if (request.current === controller && (!controller.signal.aborted || controller.signal.reason === "timeout")) {
-        launchRing.current = rings.current.get(person.id);
-        setPhase("entering"); setPending(null); open(person);
-      }
-    }
+      await swrAbortable("birthdayPhoto:" + person.id,
+        signal => fetchBirthdayPhotoThumbnailBlob(person.id, signal), () => {},
+        { maxAgeMs: 600000, signal: controller.signal });
+    } catch { /* The avatar already handles a failed image request. */ }
+    finally { if (!controller.signal.aborted) setPending(null); }
   }
   const sheetSwiped = useRef(false);
 
@@ -174,12 +172,12 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
       if (bounds && (pos.left < bounds.left || pos.right > bounds.right)) strip.scrollLeft += (pos.left+pos.right-bounds.left-bounds.right)/2;
     }
     const to = ring && !reduced ? avatarFrame(node,ring) : {opacity:0};
-    const duration = reduced ? 90 : 320;
+    const duration = reduced ? 70 : 175;
     setPhase("leaving");
     if (ring && !reduced) motions.current.push(avatarOverlay(node,ring,false,duration));
     animateWindow(node,reduced ? {opacity:1} : from,to,fromDim,0,duration,() => {
       setSettling(false); setTurn(0); setHeld(false); setManualPause(false); setPull(null);
-      setActiveId(null); setPhase("idle"); cancelMotion();
+      setActiveId(null); setPhase("idle");
     });
   }
   function finishTurn(direction, commit) {
@@ -287,7 +285,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
         color: "text.primary", flex: "0 0 78px", width: 78, px: 0.25, py: 0.5,
         flexDirection: "column", gap: 0.4, cursor: "inherit",
       }}>
-        <Box ref={node=>{if(node) rings.current.set(person.id,node); else rings.current.delete(person.id);}} sx={{ position:"relative", ...(pending===person.id ? {
+        <Box ref={node=>{if(node) rings.current.set(person.id,node); else rings.current.delete(person.id);}} sx={{ position:"relative", ...((pending===person.id || (phase==="entering" && activeId===person.id)) ? {
           "&::after":{content:'""',position:"absolute",inset:-1,background:"conic-gradient(from 10deg,#faaf41 0deg,#e8439b 75deg,transparent 120deg,transparent 165deg,#8646dd 180deg,#ff7360 260deg,transparent 310deg)",mask:"radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px))",borderRadius:"50%",animation:"storySpin .55s linear infinite"},
           "@keyframes storySpin":{to:{transform:"rotate(360deg)"}},
           "@media(prefers-reduced-motion: reduce)":{"&::after":{animation:"none"}}
@@ -305,7 +303,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
 
       <Box ref={stage} {...gestures(false)} sx={{position:"relative", flex:1, minHeight:0, overflow:"hidden",
         perspective:"950px", color:"white", bgcolor:"#173552", textAlign:"center", touchAction:"none",userSelect:"none"}}>
-        <StoryFace key={active.id} person={active} slide={active.slides?.[slide]} current compact={expanded}
+        <StoryFace key={active.id} person={active} slide={active.slides?.[slide]} current loading={pending===active.id || phase==="entering"} compact={expanded}
           angle={reduced ? 0 : -90*turn} depth={(stage.current?.clientWidth || 0)/2} moving={settling}/>
         {neighbor && !reduced && <StoryFace key={neighbor.id} person={neighbor} slide={neighbor.slides?.[0]} compact={expanded}
           angle={90*(Math.sign(turn)-turn)} depth={stage.current.clientWidth/2} moving={settling}/>}
