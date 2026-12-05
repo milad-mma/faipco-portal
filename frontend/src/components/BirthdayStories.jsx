@@ -4,6 +4,30 @@ import EmployeeAvatar from "./EmployeeAvatar";
 import BirthdayReactionBar from "./BirthdayReactionBar";
 import { playBirthdayCelebration } from "./birthdayCelebration";
 
+import StoryClock from "./StoryClock";
+import { fetchBirthdayPhotoThumbnailBlob } from "../api/employees";
+import { swrAbortable } from "../api/swrCache";
+
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const SLIDE_TRANSITION_MS = 240;
+
+function StoryFace({ person, slide, compact, angle, depth, moving, current }) {
+  return <Box aria-hidden={!current} style={{
+    transform: "translateZ(-" + depth + "px) rotateY(" + angle + "deg) translateZ(" + depth + "px)",
+    transition: moving ? "transform " + SLIDE_TRANSITION_MS + "ms ease-out" : "none",
+  }} sx={{ position:"absolute", inset:0, backfaceVisibility:"hidden", display:"grid", alignContent:"center",
+    justifyItems:"center", gap:.5, pt:5, pb:1, px:2, boxSizing:"border-box", pointerEvents:"none",
+    background:"radial-gradient(ellipse at 16% 75%,#2b777b,transparent 65%),linear-gradient(145deg,#173552,#234f74)" }}>
+    <Box sx={{ border:"3px solid #fff8", borderRadius:"50%", overflow:"hidden", background:"#d5e5e8" }}>
+      <EmployeeAvatar employeeId={person.id} hasPhoto={person.has_photo}
+        size={compact ? "clamp(42px,13dvh,120px)" : "clamp(90px,22dvh,170px)"} />
+    </Box>
+    <Typography id={current ? "birthday-story-title" : undefined} variant="h6">{person.first_name} {person.last_name}</Typography>
+    {person.department_name && <Typography variant="body2">{person.department_name}</Typography>}
+    <Typography fontWeight={700}>{slide?.text || "تولدت مبارک!"}</Typography>
+  </Box>;
+}
+
 const dateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran" });
 function loadSeen(key, day) {
   try {
@@ -25,7 +49,40 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
   const [history, setHistory] = useState(() => ({ day: today, ids: loadSeen(key, today) }));
   const seen = history.day === today ? history.ids : new Set();
   const [expanded, setExpanded] = useState(false);
-  const sheetTouch = useRef(null);
+  const [pending, setPending] = useState(null);
+  const request = useRef(null);
+  const [slide, setSlide] = useState(0);
+  const [held, setHeld] = useState(false);
+  const [manualPause, setManualPause] = useState(false);
+  const [turn, setTurn] = useState(0);
+  const [settling, setSettling] = useState(false);
+  const [sheetHeight, setSheetHeight] = useState(null);
+  const stage = useRef(null);
+  const sheet = useRef(null);
+  const animation = useRef(null);
+  const frame = useRef(null);
+  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
+  useEffect(() => () => { clearTimeout(animation.current); cancelAnimationFrame(frame.current); request.current?.abort(); }, []);
+  async function enter(person) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(person.id);
+    const timeout = setTimeout(() => controller.abort("timeout"), 4500);
+    try {
+      if (person.has_photo) await Promise.race([
+        swrAbortable("birthdayPhoto:" + person.id, signal => fetchBirthdayPhotoThumbnailBlob(person.id, signal),
+          () => {}, { maxAgeMs: 600000, signal: controller.signal }),
+        new Promise(resolve => controller.signal.addEventListener("abort", resolve, {once:true})),
+      ]);
+    } catch { /* EmployeeAvatar supplies the local fallback. */ }
+    finally {
+      clearTimeout(timeout);
+      if (request.current === controller && (!controller.signal.aborted || controller.signal.reason === "timeout")) {
+        setPending(null); open(person);
+      }
+    }
+  }
   const sheetSwiped = useRef(false);
   const small = useMediaQuery(theme => theme.breakpoints.down("sm"));
   const drag = useRef(null);
@@ -37,6 +94,7 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
 
   function open(person) {
     if (!person) return;
+    setSlide(0); setTurn(0); setSettling(false); setSheetHeight(null); setHeld(false);
     setActiveId(person.id);
     setExpanded(false);
     const ids = new Set([...loadSeen(key, today), ...seen, person.id]);
@@ -60,32 +118,95 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
     event.currentTarget.scrollLeft = drag.current.offset - distance;
   }
 
-  function startSwipe(event) {
-    if (!event.isPrimary || event.button !== 0 || event.target.closest("button")) return;
-    swipe.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    event.currentTarget.setPointerCapture(event.pointerId);
+  const collapsed = self ? 62 : 115;
+  const neighbor = turn ? people[index + Math.sign(turn)] : null;
+  function close() {
+    clearTimeout(animation.current); cancelAnimationFrame(frame.current);
+    setSettling(false); setTurn(0); setHeld(false); setManualPause(false); setActiveId(null);
   }
-
-  function endSwipe(event) {
-    const start = swipe.current;
-    swipe.current = null;
-    if (start?.id !== event.pointerId) return;
-    const dx = event.clientX - start.x;
-    const dy = event.clientY - start.y;
-    if (Math.abs(dy) >= 32 && Math.abs(dy) > 1.2 * Math.abs(dx)) {
-      setExpanded(dy < 0);
-      return;
+  function finishTurn(direction, commit) {
+    const target = people[index + direction];
+    const finish = () => {
+      if (commit && target) open(target);
+      else { setTurn(0); setSettling(false); }
+    };
+    if (reduced || !target) { finish(); return; }
+    setSettling(true);
+    const settle = () => {
+      setTurn(commit ? direction : direction * 0.00001);
+      animation.current = setTimeout(finish, SLIDE_TRANSITION_MS);
+    };
+    if (turn === 0 && commit) {
+      setTurn(direction * 0.00001);
+      frame.current = requestAnimationFrame(() => { frame.current = requestAnimationFrame(settle); });
+    } else settle();
+  }
+  function navigate(direction, automatic = false) {
+    if (settling) return;
+    const following = slide + direction;
+    if (following >= 0 && following < (active?.slides?.length || 1)) {
+      setSlide(following); return;
     }
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 9) {
-      const rect = event.currentTarget.getBoundingClientRect();
-      const x = (start.x - rect.left) / rect.width;
-      if (x < 0.33) open(people[index + 1]);
-      if (x > 0.67) open(people[index - 1]);
-      return;
+    if (people[index + direction]) finishTurn(direction, true);
+    else if (automatic) close();
+  }
+  function startSwipe(event, panel) {
+    if (!event.isPrimary || event.button !== 0 || settling) return;
+    const scroller = sheet.current?.querySelector("[data-reactions]");
+    swipe.current = { id:event.pointerId, x:event.clientX, y:event.clientY, time:performance.now(), panel,
+      height:sheet.current.offsetHeight, max:sheet.current.parentElement.clientHeight / 2,
+      scroll:panel && scroller?.contains(event.target) ? scroller : null,
+      scrollTop:scroller?.scrollTop || 0, button:!!event.target.closest("button"), axis:null };
+    setHeld(true); sheetSwiped.current=false;
+    // Preserve the original click target until a drag actually starts.
+    event.target.setPointerCapture(event.pointerId);
+  }
+  function moveSwipe(event) {
+    const g=swipe.current;
+    if (!g || g.id!==event.pointerId) return;
+    const dx=event.clientX-g.x, dy=event.clientY-g.y;
+    if (!g.axis && Math.max(Math.abs(dx),Math.abs(dy))>=5) {
+      g.axis=(!g.panel && Math.abs(dx)>Math.abs(dy))?"x":"y";
     }
-    if (Math.abs(dx) >= 40 && Math.abs(dx) > 1.2 * Math.abs(dy)) {
-      open(people[index + (dx < 0 ? 1 : -1)]);
+    if (!g.axis) return;
+    sheetSwiped.current=true;
+    if (g.axis==="x") {
+      const value=-dx/stage.current.clientWidth;
+      setTurn(people[index+Math.sign(value)] ? clamp(value,-1,1) : 0);
+    } else {
+      let offset=dy;
+      if (g.scroll && expanded) {
+        g.scroll.scrollTop=clamp(g.scrollTop-dy,0,g.scroll.scrollHeight-g.scroll.clientHeight);
+        offset=Math.max(0,dy-g.scrollTop);
+      }
+      const height=clamp(g.height-offset,collapsed,g.max);
+      g.lastHeight=height; setSheetHeight(height);
     }
+  }
+  function endSwipe(event, cancelled=false) {
+    const g=swipe.current;
+    if (!g || g.id!==event.pointerId) return;
+    swipe.current=null; setHeld(false);
+    const dx=event.clientX-g.x, dy=event.clientY-g.y;
+    if (g.axis==="y") {
+      if (!cancelled && g.lastHeight!==g.height && Math.abs(dy)>28) setExpanded(dy<0);
+      setSheetHeight(null);
+    } else if (g.axis==="x") {
+      const dir=Math.sign(-dx || turn);
+      finishTurn(dir,!cancelled && Math.abs(dx)>=Math.min(70,stage.current.clientWidth*.17));
+    } else if (!cancelled && !g.button && !g.panel && performance.now()-g.time<420) {
+      const rect=stage.current.getBoundingClientRect(), x=(g.x-rect.left)/rect.width;
+      if (x<.33) navigate(1);
+      if (x>.67) navigate(-1);
+    }
+  }
+  function gestures(panel) {
+    return {
+      onPointerDown:e=>startSwipe(e,panel), onPointerMove:moveSwipe,
+      onPointerUp:e=>endSwipe(e), onPointerCancel:e=>endSwipe(e,true),
+      onLostPointerCapture:e=>endSwipe(e,true),
+      onClickCapture:e=>{if(sheetSwiped.current && e.detail){e.stopPropagation(); sheetSwiped.current=false;}},
+    };
   }
 
   return <>
@@ -94,11 +215,15 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
       onClickCapture={event => { if (dragged.current && event.detail) event.stopPropagation(); }}
       sx={{ display: "flex", minWidth: 0, gap: 1, overflowX: "auto", overflowY: "hidden",
         userSelect: "none", cursor: "grab", scrollbarWidth: "none", "&::-webkit-scrollbar": { display: "none" } }}>
-      {people.map(person => <Button key={person.id} onClick={() => open(person)} sx={{
+      {people.map(person => <Button key={person.id} onClick={() => enter(person)} aria-busy={pending===person.id} sx={{
         color: "text.primary", flex: "0 0 78px", width: 78, px: 0.25, py: 0.5,
         flexDirection: "column", gap: 0.4, cursor: "inherit",
       }}>
-        <Box sx={{ p: "3px", borderRadius: "50%", background: seen.has(person.id) ? "#9caeb4" : "linear-gradient(45deg,#ecab53,#cb6194,#6a62c3)" }}>
+        <Box sx={{ position:"relative", ...(pending===person.id ? {
+          "&::after":{content:'""',position:"absolute",inset:-2,border:"3px solid transparent",borderTopColor:"#f9ba64",borderBottomColor:"#ac6cc8",borderRadius:"50%",animation:"storySpin .65s linear infinite"},
+          "@keyframes storySpin":{to:{transform:"rotate(360deg)"}},
+          "@media(prefers-reduced-motion: reduce)":{"&::after":{animation:"none"}}
+        }:{}), p: "3px", borderRadius: "50%", background: seen.has(person.id) ? "#9caeb4" : "linear-gradient(45deg,#ecab53,#cb6194,#6a62c3)" }}>
           <Box sx={{ bgcolor: "background.paper", p: "2px", borderRadius: "50%" }}>
             <EmployeeAvatar employeeId={person.id} hasPhoto={person.has_photo} size={48} />
           </Box>
@@ -107,57 +232,39 @@ export default function BirthdayStories({ people, viewerId, onChanged }) {
         <Typography component="span" color="text.secondary" noWrap sx={{ maxWidth: "100%", fontSize: 10 }}>{person.department_name}</Typography>
       </Button>)}
     </Box>
-    {active && <Dialog open fullScreen={small} fullWidth maxWidth="xs" onClose={() => setActiveId(null)}
+    {active && <Dialog open fullScreen={small} fullWidth maxWidth="xs" onClose={close}
       aria-labelledby="birthday-story-title" PaperProps={{ sx: { height: small ? "100dvh" : "min(760px,88dvh)", position: "relative", borderRadius: small ? 0 : 3, overflow: "hidden" } }}>
 
-        <Box onPointerDown={startSwipe} onPointerUp={endSwipe} onPointerCancel={() => { swipe.current = null; }}
-          sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "radial-gradient(ellipse at 16% 75%,#2b777b,transparent 65%),linear-gradient(145deg,#173552,#234f74)", color: "white", px: 2, pt: 1,
-            textAlign: "center", touchAction: "none", userSelect: "none" }}>
-          <Stack direction="row" alignItems="center" gap={1}>
-            <IconButton aria-label="بستن" onClick={() => setActiveId(null)} sx={{ color: "inherit" }}>×</IconButton>
-            <Typography variant="caption" sx={{ flex: 1 }}>{(index+1).toLocaleString("fa-IR")} از {people.length.toLocaleString("fa-IR")}</Typography>
-            <IconButton aria-label="همکار قبلی" disabled={!index} onClick={() => open(people[index-1])} sx={{ color: "inherit" }}>→</IconButton>
-            <IconButton aria-label="همکار بعدی" disabled={index===people.length-1} onClick={() => open(people[index+1])} sx={{ color: "inherit" }}>←</IconButton>
-          </Stack>
-          <Stack alignItems="center" justifyContent="center" gap={0.5} sx={{ flex: 1, minHeight: 0, pb: 1 }}>
-            <Box sx={{ border: "3px solid #fff8", borderRadius: "50%", overflow: "hidden", background: "#d5e5e8" }}>
-              <EmployeeAvatar key={active.id} employeeId={active.id} hasPhoto={active.has_photo}
-                size={expanded ? "clamp(42px,13dvh,120px)" : "clamp(90px,22dvh,170px)"} />
-            </Box>
-            <Typography id="birthday-story-title" variant="h6">{active.first_name} {active.last_name}</Typography>
-            {active.department_name && <Typography variant="body2">{active.department_name}</Typography>}
-            <Typography fontWeight={700}>تولدت مبارک!</Typography>
+      <Box ref={stage} {...gestures(false)} sx={{position:"relative", flex:1, minHeight:0, overflow:"hidden",
+        perspective:"950px", color:"white", bgcolor:"#173552", textAlign:"center", touchAction:"none",userSelect:"none"}}>
+        <StoryFace key={active.id} person={active} slide={active.slides?.[slide]} current compact={expanded}
+          angle={reduced ? 0 : -90*turn} depth={(stage.current?.clientWidth || 0)/2} moving={settling}/>
+        {neighbor && !reduced && <StoryFace key={neighbor.id} person={neighbor} slide={neighbor.slides?.[0]} compact={expanded}
+          angle={90*(Math.sign(turn)-turn)} depth={stage.current.clientWidth/2} moving={settling}/>}
+        <Box sx={{position:"absolute",top:8,insetInline:12}}>
+          <StoryClock key={active.id+":"+slide} paused={held || expanded || manualPause || settling} advance={()=>navigate(1,true)}/>
+          <Stack direction="row" alignItems="center">
+            <IconButton aria-label="بستن" onClick={close} sx={{color:"inherit"}}>×</IconButton>
+            <Typography variant="caption" sx={{flex:1}}>{(index+1).toLocaleString("fa-IR")} از {people.length.toLocaleString("fa-IR")}</Typography>
+            <IconButton aria-label={manualPause?"ادامه":"مکث"} onClick={()=>setManualPause(!manualPause)} sx={{color:"inherit",fontSize:16}}>{manualPause?"▶":"Ⅱ"}</IconButton>
+            <IconButton aria-label="همکار قبلی" disabled={!index && !slide} onClick={()=>navigate(-1)} sx={{color:"inherit"}}>→</IconButton>
+            <IconButton aria-label="همکار بعدی" disabled={index===people.length-1 && slide===(active.slides?.length || 1)-1} onClick={()=>navigate(1)} sx={{color:"inherit"}}>←</IconButton>
           </Stack>
         </Box>
-      <Box component="section" aria-label="پنل تبریک" sx={{
-        height: expanded ? "50%" : self ? 62 : 115, boxSizing: "border-box", flexShrink: 0,
+      </Box>
+      <Box component="section" ref={sheet} {...gestures(true)} aria-label="پنل تبریک" sx={{
+        touchAction:"none", userSelect:"none", height: sheetHeight ?? (expanded ? "50%" : collapsed), boxSizing: "border-box", flexShrink: 0,
         bgcolor: "background.paper", px: 1.5, pb: 1, display: "flex", flexDirection: "column",
-        transition: "height .22s ease", "@media (prefers-reduced-motion: reduce)": { transition: "none" },
+        transition: sheetHeight!==null ? "none" : "height .22s ease", "@media (prefers-reduced-motion: reduce)": { transition: "none" },
       }}
-        onClickCapture={event => { if (sheetSwiped.current && event.detail) { event.stopPropagation(); sheetSwiped.current = false; } }}
-        onPointerDownCapture={() => { sheetSwiped.current = false; }}
-        onTouchStart={event => {
-          const point = event.touches[0];
-          const scroll = event.currentTarget.querySelector("[data-reactions]");
-          sheetTouch.current = { x: point.clientX, y: point.clientY, canClose: !scroll.contains(event.target) || scroll.scrollTop <= 1 };
-        }}
-        onTouchEnd={event => {
-          const start = sheetTouch.current;
-          sheetTouch.current = null;
-          if (!start) return;
-          const point = event.changedTouches[0], dy = point.clientY - start.y;
-          if (Math.abs(dy) > 32 && Math.abs(dy) > 1.2 * Math.abs(point.clientX-start.x) && (dy < 0 || start.canClose)) {
-            sheetSwiped.current = true;
-            setExpanded(dy < 0);
-          }
-        }} onTouchCancel={() => { sheetTouch.current = null; }}>
+      >
         <Button aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
           sx={{ alignSelf: "center", flexShrink: 0, color: "text.primary", display: "flex", flexDirection: "column", gap: .5, touchAction: "none" }}>
           <Box component="span" sx={{ width: 32, height: 4, borderRadius: 3, bgcolor: "text.disabled" }} />
           {expanded || self ? "تبریک‌های همکاران" : "با یک لمس تبریک بگو"}
         </Button>
         <Box data-reactions sx={{ overflowY: expanded ? "auto" : "hidden", minHeight: 0, overscrollBehavior: "contain" }}>
-          <BirthdayReactionBar key={active.id} person={active} onChanged={onChanged} expanded={expanded} onExpand={() => setExpanded(true)} />
+          <BirthdayReactionBar key={active.id} person={active} onChanged={onChanged} expanded={expanded || (sheetHeight??0)>collapsed+15} onExpand={() => setExpanded(true)} />
         </Box>
       </Box>
       {self && <Celebration key={active.id} />}
