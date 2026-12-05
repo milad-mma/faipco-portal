@@ -283,25 +283,23 @@ class PushService:
             # استاندارد و ثابت که فقط با نام مخاطب شخصی‌سازی می‌شود.
             notification_title = f"{recipient_name} عزیز،" if recipient_name else "پرتال سازمانی"
             notification_body = body or default_body
-            payload = bounded_payload(
-                {
-                    "title": notification_title,
-                    "body": notification_body,
-                    "url": url,
-                    "priority": priority,
-                    "notice_type": notice_type,
-                    # Not a credential: device-session correlation so a delayed
-                    # Push from a previous login cannot appear after account switch.
-                    "session_marker": marker_by_subscription[sub.id],
-                    **({"receipt_token": issue_receipt(notification_key, sub)} if session_bindings and notification_key else {}),
-                    **({"notification_key": notification_key} if notification_key else {}),
-                }
-            )
+            message = {
+                "title": notification_title,
+                "body": notification_body,
+                "url": url,
+                "priority": priority,
+                "notice_type": notice_type,
+                # Not a credential: device-session correlation so a delayed
+                # Push from a previous login cannot appear after account switch.
+                "session_marker": marker_by_subscription[sub.id],
+                **({"receipt_token": issue_receipt(notification_key, sub)} if session_bindings and notification_key else {}),
+                **({"notification_key": notification_key} if notification_key else {}),
+            }
             target = sub
             inbox_id = None
             if getattr(sub, "native_device_id", None) is not None:
                 from app.services.android_delivery import offer, finish_web
-                decision, fallback = await offer(sub, json.loads(payload), ttl_seconds)
+                decision, fallback = await offer(sub, message, ttl_seconds)
                 if decision in ("accepted", "queued"):
                     sent_count += 1
                     delivery_results.append({"id": sub.id, "status": "sent"})
@@ -311,7 +309,8 @@ class PushService:
                     delivery_results.append({"id": sub.id, "status": "failed", "error": "awaiting_native_receipt"})
                     return
                 inbox_id, target = decision, fallback
-                payload = bounded_payload({**json.loads(payload), "android_fallback": True})
+                message["android_fallback"] = True
+            payload = bounded_payload(message)
             if not valid_push_endpoint(target.endpoint) or not settings.VAPID_PRIVATE_KEY:
                 if inbox_id:
                     await finish_web(inbox_id, False)

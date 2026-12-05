@@ -47,11 +47,10 @@ import { fetchLoanInboxCount } from "../api/loans";
 import { fetchAdvanceInboxCount } from "../api/advances";
 import { fetchMyFeedbackUnreadCount } from "../api/feedback";
 import { swr } from "../api/swrCache";
-import BirthdayReactionBar from "../components/BirthdayReactionBar";
+import BirthdayStories from "../components/BirthdayStories";
 import DefaultPersonAvatar from "../components/DefaultPersonAvatar";
 import ProfilePhotoDialog from "../components/ProfilePhotoDialog";
 import DashboardLettersCard from "../components/oa/DashboardLettersCard";
-import EmployeeAvatar from "../components/EmployeeAvatar";
 import PerformanceEvaluationToolCard from "../components/PerformanceEvaluationToolCard";
 
 // برچسب «به‌زودی» در گوشه کارت برای قابلیت‌هایی که هنوز در دسترس نیستند
@@ -653,7 +652,7 @@ export default function PersonalDashboardPage() {
         minHeight: 0,
         gap: 1.5,
         gridTemplateColumns: { md: "minmax(0, 1fr)" },
-        gridTemplateRows: { md: `${user?.can_oa_access ? "max-content " : ""}minmax(90px, 1fr)${birthdays?.length === 0 ? "" : " minmax(90px, 1fr)"}` },
+        gridTemplateRows: { md: `${user?.can_oa_access ? "max-content " : ""}minmax(0, 1fr)${birthdays?.length === 0 ? "" : " max-content"}` },
         overflowY: { md: "auto" },
       }}>
         {/* کارت نامه‌ها + اطلاعیه‌های اخیر — در موبایل بعد از دکمه‌های بالا، در دسکتاپ ستون کناری */}
@@ -771,7 +770,7 @@ export default function PersonalDashboardPage() {
               </Typography>
               {birthdays?.length > 0 && (
                 <Chip
-                  label={`${birthdays.length} نفر`}
+                  label={`${birthdays.length.toLocaleString("fa-IR")} نفر`}
                   size="small"
                   sx={{ fontSize: 10, height: 20 }}
                 />
@@ -782,58 +781,7 @@ export default function PersonalDashboardPage() {
                 در حال بارگذاری...
               </Typography>
             ) : (
-              <Stack
-                spacing={1.5}
-                divider={
-                  <Box sx={{ borderTop: "1px solid", borderColor: "divider" }} />
-                }
-                sx={{
-                  flex: { md: 1 },
-                  minHeight: { md: 0 },
-                  overflowY: { md: "auto" },
-                  paddingInlineEnd: { md: 0.5 },
-                }}
-              >
-                {birthdays.map((e) => (
-                  <Box key={e.id}>
-                    <Stack
-                      direction="row"
-                      alignItems="center"
-                      spacing={1}
-                      sx={{ minHeight: 34 }}
-                    >
-                      {/* آواتار پرسنل؛ اگر عکس او هنگام Sync از کاراوب ذخیره شده باشد همان نمایش داده می‌شود */}
-                      <EmployeeAvatar
-                        employeeId={e.id}
-                        hasPhoto={e.has_photo}
-                        size={30}
-                      />
-                      {/* نام و واحد سازمانی در یک خط؛ noWrap روی کل ردیف است تا در صورت جا نشدن
-                          به‌جای شکستن به خط دوم با «…» کوتاه شود. */}
-                      <Typography
-                        variant="body2"
-                        fontWeight={700}
-                        sx={{ minWidth: 0, flex: 1 }}
-                        noWrap
-                      >
-                        {e.first_name} {e.last_name}
-                        {e.department_name && (
-                          <Typography
-                            component="span"
-                            variant="caption"
-                            color="text.secondary"
-                            sx={{ ml: 0.75, fontWeight: 400 }}
-                          >
-                            — {e.department_name}
-                          </Typography>
-                        )}
-                      </Typography>
-                    </Stack>
-                    {/* نوار تبریک مستقل برای هر متولد؛ پس از ثبت واکنش فهرست متولدین دوباره خوانده می‌شود */}
-                    <BirthdayReactionBar person={e} onChanged={loadBirthdays} />
-                  </Box>
-                ))}
-              </Stack>
+              <BirthdayStories people={birthdays} onChanged={loadBirthdays} />
             )}
           </Card>
         )}

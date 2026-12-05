@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 # نگاشت هر مقدار BirthdayReactionEmoji به کاراکتر ایموجی آن؛ منبع واحد
 # برای هر جای Backend که به کاراکتر نمایشی نیاز دارد.
 EMOJI_CHARS = {
+    BirthdayReactionEmoji.balloon: "🎈",
     BirthdayReactionEmoji.party: "🎉",
     BirthdayReactionEmoji.cake: "🎂",
     BirthdayReactionEmoji.white_heart: "🤍",

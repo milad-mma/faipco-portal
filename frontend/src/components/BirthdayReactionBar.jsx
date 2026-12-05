@@ -9,13 +9,14 @@ import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import EmployeeAvatar from "./EmployeeAvatar";
 import { setBirthdayReaction } from "../api/employees";
 
-// چهار ایموجی ثابت تبریک؛ key همان مقداری است که به سرور فرستاده می‌شود و meaning بعد از انتخاب
+// پنج ایموجی ثابت تبریک؛ key همان مقداری است که به سرور فرستاده می‌شود و meaning بعد از انتخاب
 // (و روی دسکتاپ به‌صورت title هنگام hover) نمایش داده می‌شود
 const EMOJIS = [
   { key: "party", char: "🎉", meaning: "تبریک پرانرژی و ایجاد نشاط تیمی؛ مناسب برای همه" },
   { key: "cake", char: "🎂", meaning: "استانداردترین تبریک اداری؛ کاملاً رسمی، خنثی و ایمن برای همه رده‌ها" },
   { key: "white_heart", char: "🤍", meaning: "نماد احترام، پاکی و آرزوی سلامتی؛ گزینه‌ای محترمانه و بی‌طرف" },
   { key: "blue_heart", char: "💙", meaning: "نماد وفاداری سازمانی و روحیه تیمی؛ مناسب برای هم‌رده‌ها و اعضای تیم" },
+  { key: "balloon", char: "🎈", meaning: "یک تبریک شاد و صمیمانه برای روز تولد همکار" },
 ];
 
 // نگاشت key ایموجی به کاراکتر آن
@@ -131,6 +132,7 @@ export default function BirthdayReactionBar({ person, onChanged }) {
               type="button"
               title={e.meaning}
               disabled={busy}
+              aria-pressed={mine}
               onClick={() => handleClick(e.key)}
               sx={{
                 display: "flex",
@@ -203,7 +205,7 @@ export default function BirthdayReactionBar({ person, onChanged }) {
  */
 function ReactorList({ open, reactors }) {
   return (
-    <Collapse in={open}>
+    <Collapse in={open} unmountOnExit>
       <Stack spacing={0.5} sx={{ mt: 0.75, pt: 0.75, borderTop: "1px solid", borderColor: "divider" }}>
         {/* هر ردیف به همان ترتیب ردیف فرد متولد: آواتار (سمت راست در RTL)، نام، واحد سازمانی
             و در انتها ری‌اکشن آن شخص. */}

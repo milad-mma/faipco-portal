@@ -28,6 +28,7 @@ class BirthdayReactionEmoji(str, enum.Enum):
     """
 
     party = "party"  # 🎉 تبریک پرانرژی و ایجاد نشاط تیمی
+    balloon = "balloon"  # 🎈 یک تبریک شاد و صمیمانه برای روز تولد همکار
     cake = "cake"  # 🎂 استانداردترین تبریک اداری، رسمی و خنثی
     white_heart = "white_heart"  # 🤍 احترام، پاکی و آرزوی سلامتی
     blue_heart = "blue_heart"  # 💙 وفاداری سازمانی و روحیه تیمی
