@@ -781,7 +781,7 @@ export default function PersonalDashboardPage() {
                 در حال بارگذاری...
               </Typography>
             ) : (
-              <BirthdayStories people={birthdays} onChanged={loadBirthdays} />
+              <BirthdayStories key={user?.id} viewerId={user?.id} people={birthdays} onChanged={loadBirthdays} />
             )}
           </Card>
         )}

@@ -1,11 +1,6 @@
-/**
- * نوار تبریک تولد (ری‌اکشن ایموجی) زیر هر همکار متولد در کارت تولدهای داشبورد.
- * شامل: کامپوننت اصلی BirthdayReactionBar، دکمه‌ی باز/بسته کردن فهرست تبریک‌گویندگان (ReactorsToggle)
- * و خود فهرست (ReactorList).
- */
 import { useState } from "react";
 import { Box, Collapse, Stack, Typography } from "@mui/material";
-import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+
 import EmployeeAvatar from "./EmployeeAvatar";
 import { setBirthdayReaction } from "../api/employees";
 
@@ -29,62 +24,8 @@ function greetingLabel(total) {
   return `${total.toLocaleString("fa-IR")} نفر تبریک ${verb}`;
 }
 
-/**
- * دکمه‌ی تمام‌عرض «N نفر تبریک گفتند» که فهرست تبریک‌گویندگان را باز/بسته می‌کند.
- * ورودی: total (تعداد)، open (وضعیت باز بودن فهرست) و onClick.
- * خروجی: یک <button> با کادر، پس‌زمینه و آیکون فلشی که با باز شدن ۱۸۰ درجه می‌چرخد.
- */
-function ReactorsToggle({ total, open, onClick }) {
-  return (
-    <Box
-      component="button"
-      type="button"
-      onClick={onClick}
-      aria-expanded={open}
-      sx={{
-        // عرض کامل، وسط‌چین، با کادر و پس‌زمینه تا ظاهر دکمه داشته باشد
-        mt: 1,
-        width: "100%",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 0.5,
-        px: 1,
-        py: 0.6,
-        border: "1px solid",
-        borderColor: "divider",
-        borderRadius: 1,
-        bgcolor: "action.hover",
-        cursor: "pointer",
-        color: "primary.main",
-        fontSize: 11,
-        fontWeight: 700,
-        fontFamily: "inherit",
-        "&:hover": { bgcolor: "action.selected" },
-      }}
-    >
-      {greetingLabel(total)}
-      <ExpandMoreIcon
-        sx={{
-          fontSize: 15,
-          transition: "transform 0.2s",
-          transform: open ? "rotate(180deg)" : "none",
-        }}
-      />
-    </Box>
-  );
-}
-
-/**
- * نوار ری‌اکشن تولد برای یک همکار.
- * ورودی: person (اطلاعات فرد متولد شامل reaction_counts، reactors، my_reaction، is_self) و
- * onChanged (برای بارگذاری مجدد داده‌ها پس از ثبت ری‌اکشن).
- * خروجی: دکمه‌های ایموجی با تعداد هرکدام، معنی ایموجی انتخاب‌شده و فهرست تبریک‌گویندگان (پیش‌فرض بسته).
- * خودِ فرد متولد نوار ایموجی را نمی‌بیند (سمت سرور هم اعمال می‌شود) و فقط تعداد و فهرست را می‌بیند.
- */
-export default function BirthdayReactionBar({ person, onChanged }) {
+export default function BirthdayReactionBar({ person, onChanged, expanded, onExpand }) {
   const [busy, setBusy] = useState(false);
-  const [showList, setShowList] = useState(false); // باز بودن فهرست تبریک‌گویندگان
   const [hint, setHint] = useState(null); // key ایموجی تازه انتخاب‌شده برای نمایش معنی آن؛ null = چیزی نمایش داده نشود
   const [error, setError] = useState("");
 
@@ -97,6 +38,7 @@ export default function BirthdayReactionBar({ person, onChanged }) {
     if (person.is_self || busy) return;
     setError("");
     setBusy(true);
+    onExpand();
     try {
       const result = await setBirthdayReaction(person.id, emojiKey);
       setHint(result.emoji ? emojiKey : null);
@@ -108,20 +50,10 @@ export default function BirthdayReactionBar({ person, onChanged }) {
     }
   }
 
-  // خودِ متولد نوار ری‌اکشن نمی‌بیند؛ فقط تعداد تبریک‌ها و فهرست (در صورت وجود)
-  if (person.is_self) {
-    return total > 0 ? (
-      <Box sx={{ mt: 0.75 }}>
-        <ReactorsToggle total={total} open={showList} onClick={() => setShowList((v) => !v)} />
-        <ReactorList open={showList} reactors={reactors} />
-      </Box>
-    ) : null;
-  }
-
   return (
     <Box sx={{ mt: 0.75 }}>
       {/* دکمه‌های ایموجی؛ ایموجی انتخاب‌شده‌ی کاربر با کادر رنگ اصلی مشخص می‌شود */}
-      <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+      {!person.is_self && <Stack direction="row" justifyContent="center" spacing={0.75} useFlexGap>
         {EMOJIS.map((e) => {
           const n = counts[e.key] || 0;
           const mine = person.my_reaction === e.key;
@@ -138,10 +70,10 @@ export default function BirthdayReactionBar({ person, onChanged }) {
                 display: "flex",
                 alignItems: "center",
                 gap: 0.5,
-                px: 1,
+                position: "relative", width: "min(15vw, 56px)", height: 50, justifyContent: "center", px: 0,
                 py: 0.35,
                 borderRadius: 999,
-                fontSize: 14,
+                fontSize: 32, lineHeight: 1,
                 cursor: busy ? "default" : "pointer",
                 bgcolor: mine ? "action.selected" : "transparent",
                 border: "1px solid",
@@ -156,7 +88,7 @@ export default function BirthdayReactionBar({ person, onChanged }) {
                 <Typography
                   component="span"
                   sx={{
-                    fontSize: 10,
+                    fontSize: 10, position: "absolute", bottom: 0, insetInlineEnd: 0, bgcolor: "background.paper", borderRadius: 4, px: 0.4,
                     fontWeight: 700,
                     // رنگ صریح عدد از تم تا در دارک‌مود رنگ پیش‌فرض دکمه (مشکی) را نگیرد
                     color: mine ? "primary.main" : "text.secondary",
@@ -168,7 +100,7 @@ export default function BirthdayReactionBar({ person, onChanged }) {
             </Box>
           );
         })}
-      </Stack>
+      </Stack>}
 
       {/* خطای ثبت تبریک */}
       {error && (
@@ -178,7 +110,7 @@ export default function BirthdayReactionBar({ person, onChanged }) {
       )}
 
       {/* معنی ایموجی انتخاب‌شده - فقط بعد از انتخاب */}
-      <Collapse in={Boolean(hint)}>
+      <Collapse in={expanded && Boolean(hint)}>
         {hint && (
           <Typography
             variant="caption"
@@ -189,11 +121,10 @@ export default function BirthdayReactionBar({ person, onChanged }) {
         )}
       </Collapse>
 
-      {/* دکمه و فهرست تبریک‌گویندگان */}
-      {total > 0 && (
-        <ReactorsToggle total={total} open={showList} onClick={() => setShowList((v) => !v)} />
-      )}
-      <ReactorList open={showList} reactors={reactors} />
+      {expanded && <>
+        <Typography variant="subtitle2" sx={{ mt: 1 }}>{total ? greetingLabel(total) : "هنوز کسی تبریک نگفته است."}</Typography>
+        <ReactorList open={expanded} reactors={reactors} />
+      </>}
     </Box>
   );
 }
