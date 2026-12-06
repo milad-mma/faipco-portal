@@ -21,6 +21,10 @@ const APP_FLAG_KEY = "faipco_android_app"; // localStorage: این گوشی حد
 const APP_SESSION_KEY = "faipco_android_app_session"; // sessionStorage: همین پنجره داخل اپ است
 const LINK_KEY = "faipco_device_link"; // sessionStorage: کد اتصال خودکار تا بعد از ورود کاربر
 
+// Keep verified launch data usable on this page if the host disables tab storage.
+let launchLink = null;
+let launchInstallation = null;
+
 function safeGet(key) {
   try {
     return localStorage.getItem(key);
@@ -59,10 +63,12 @@ export function detectAndroidApp() {
     const link = hash.get("link");
     if (link) {
       if (reallyFromApp && /^[A-Za-z0-9_-]{16,100}$/.test(link)) {
+        const uid = hash.get("installation");
+        launchLink = link;
+        launchInstallation = uid && /^[A-Za-z0-9_-]{16,100}$/.test(uid) ? uid : null;
         try {
           sessionStorage.setItem(LINK_KEY, link);
-          const uid = hash.get("installation");
-          if (uid && /^[A-Za-z0-9_-]{16,100}$/.test(uid)) sessionStorage.setItem("faipco_installation", uid);
+          if (launchInstallation) sessionStorage.setItem("faipco_installation", launchInstallation);
           else sessionStorage.removeItem("faipco_installation");
         } catch {
           /* بدون حافظه: اتصال دستی */
@@ -96,7 +102,7 @@ function sessionInApp() {
 
 // داخل اپ اندروید اجرا می‌شود؟ (فقط روی گوشی اندروید معتبر است)
 export function isAndroidApp() {
-  return isAndroidUa() && (inAppThisLoad || sessionInApp());
+  return inAppThisLoad || sessionInApp();
 }
 
 // این گوشی قبلاً اپ را باز کرده (احتمالاً نصب است)؛ فقط برای متن راهنما
@@ -146,6 +152,7 @@ export function openNativeSetup() {
 
 // کد اتصال خودکار؛ null اگر نباشد (بعد از ارسال موفق با clearDeviceLink پاک می‌شود)
 export function peekDeviceLink() {
+  if (launchLink) return launchLink;
   try {
     return sessionStorage.getItem(LINK_KEY);
   } catch {
@@ -154,6 +161,7 @@ export function peekDeviceLink() {
 }
 
 export function clearDeviceLink() {
+  launchLink = null;
   try {
     sessionStorage.removeItem(LINK_KEY);
   } catch {
@@ -162,6 +170,8 @@ export function clearDeviceLink() {
 }
 
 export function currentInstallation() {
-  try { return isAndroidApp() ? sessionStorage.getItem("faipco_installation") : null; }
+  if (!isAndroidApp()) return null;
+  if (inAppThisLoad && launchInstallation) return launchInstallation;
+  try { return sessionStorage.getItem("faipco_installation"); }
   catch { return null; }
 }

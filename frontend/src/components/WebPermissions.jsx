@@ -1,3 +1,4 @@
+import { isIos, isRunningStandalone } from "../utils/pwaInstall";
 import { useEffect, useState } from "react";
 import { Alert, Button, Card, Stack, Typography } from "@mui/material";
 import { enablePushNotifications, getPushRegistrationStatus, observePushRegistration } from "../utils/push";
@@ -12,10 +13,6 @@ export default function WebPermissions() {
   const [push, setPush] = useState(getPushRegistrationStatus);
   const [message, setMessage] = useState("");
   const [locating, setLocating] = useState(false);
-  const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const installed = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-
   useEffect(() => observePushRegistration(setPush), []);
   useEffect(() => {
     let active = true;
@@ -58,12 +55,12 @@ export default function WebPermissions() {
     <Stack spacing={1.5} alignItems="flex-start">
       <Typography fontWeight={700}>موقعیت هنگام استفاده از وب‌اپ</Typography>
       <Typography>{labels[location]}</Typography>
-      {["unknown", "prompt"].includes(location) && <Button disabled={locating} onClick={requestLocation}>
+      {["unknown", "prompt", "denied"].includes(location) && <Button disabled={locating} onClick={requestLocation}>
         {locating ? "در حال بررسی…" : "درخواست دسترسی به موقعیت"}
       </Button>}
       <Typography fontWeight={700}>اعلان‌های این وب‌اپ</Typography>
       <Typography>{push.registered ? "برای این حساب و مرورگر ثبت شده" : labels[push.permission]}</Typography>
-      {push.permission === "unsupported" && appleMobile && !installed && <Typography>
+      {push.permission === "unsupported" && isIos() && !isRunningStandalone() && <Typography>
         در iOS ۱۶٫۴ یا بالاتر، از منوی اشتراک‌گذاری «افزودن به صفحهٔ اصلی» را انتخاب کنید و پرتال را از آیکن آن باز کنید.
       </Typography>}
       {["default", "granted"].includes(push.permission) && !push.registered &&

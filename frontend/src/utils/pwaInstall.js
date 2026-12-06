@@ -34,7 +34,8 @@ export function isRunningStandalone() {
 
 // خروجی: true اگر دستگاه iPhone/iPad/iPod باشد (برای نمایش راهنمای نصب دستی)
 export function isIos() {
-  return /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+  return /iphone|ipad|ipod/i.test(window.navigator.userAgent) ||
+    (window.navigator.platform === "MacIntel" && window.navigator.maxTouchPoints > 1);
 }
 
 // خروجی: true اگر نصب ممکن باشد و برنامه از قبل نصب‌شده اجرا نشده باشد
@@ -45,10 +46,14 @@ export function getIsInstallable() {
 // پنجره‌ی نصب مرورگر را نمایش می‌دهد؛ خروجی: true اگر کاربر نصب را پذیرفت (رویداد فقط یک‌بار قابل استفاده است)
 export async function promptPwaInstall() {
   if (!deferredPrompt) return false;
-  deferredPrompt.prompt();
-  const choice = await deferredPrompt.userChoice;
+  const request = deferredPrompt;
   deferredPrompt = null;
   isInstallable = false;
   window.dispatchEvent(new CustomEvent("pwa-installable-changed"));
-  return choice.outcome === "accepted";
+  try {
+    await request.prompt();
+    return (await request.userChoice).outcome === "accepted";
+  } catch {
+    return false;
+  }
 }

@@ -178,6 +178,7 @@ export default function LoginPage() {
       setCanInstall(getIsInstallable());
     }
     window.addEventListener("pwa-installable-changed", handleInstallableChange);
+    handleInstallableChange();
     return () =>
       window.removeEventListener(
         "pwa-installable-changed",
@@ -185,7 +186,7 @@ export default function LoginPage() {
       );
   }, []);
 
-  const showIosHint = isIos() && !isRunningStandalone(); // راهنمای نصب دستی فقط در iOS و وقتی برنامه نصب‌شده اجرا نمی‌شود
+  const showIosHint = !canInstall && isIos() && !isRunningStandalone(); // راهنمای نصب دستی فقط در iOS و وقتی برنامه نصب‌شده اجرا نمی‌شود
 
   // پنجره نصب PWA مرورگر را نمایش می‌دهد
   async function handleInstallClick() {
@@ -301,6 +302,11 @@ export default function LoginPage() {
         >
           نصب اپلیکیشن روی این دستگاه
         </Button>
+      )}
+      {!canInstall && !androidRelease && isAndroidBrowser() && !isRunningStandalone() && (
+        <Typography variant="body2" sx={{ mb: 2 }}>
+          برای نصب وب‌اپ، اگر مرورگرتان گزینهٔ «نصب برنامه» یا «افزودن به صفحهٔ اصلی» دارد، آن را از منوی مرورگر انتخاب کنید.
+        </Typography>
       )}
       {showIosHint && (
         <Alert severity="info" sx={{ mb: 2, fontSize: 13 }}>

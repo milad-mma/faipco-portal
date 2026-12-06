@@ -8,9 +8,7 @@
  * ۲. قفل دسترسی‌ها داخل اپ: بخش بومی اپ هنگام ورود دسترسی‌ها را چک می‌کند؛ اگر کاربر وسط کار دسترسی موقعیت/اعلان را
  *    بگیرد یا GPS را خاموش کند، همان لحظه‌ی برگشت به اپ (visibilitychange) این بررسی‌ها انجام می‌شود:
  *    - GPS: وضعیت موقعیت‌یاب از گزارش بومی همین گوشی دریافت می‌شود.
- *    - اعلان: Notification.permission = denied (TWA اجازه‌ی اعلان را از اپ می‌گیرد).
- *    - سرور: permission_issues آخرین گزارش اپ (اپ هر ۱۵ دقیقه و با هر تغییر گزارش می‌دهد) — پشتیبان، چون همه‌ی
- *      گوشی‌ها تغییر دسترسی را همان لحظه به Chrome نمی‌دهند.
+ *    - مجوزها از گزارش بومی همین نصب بررسی می‌شوند.
  *    دکمه‌ی «تکمیل دسترسی‌ها» صفحه‌ی دسترسی‌های بخش بومی را باز می‌کند (باید با لمس کاربر باشد). تا کامل نشدن، قفل
  *    هر ۱۵ ثانیه و با هر برگشت به اپ دوباره بررسی می‌شود.
  */
@@ -27,14 +25,6 @@ import { androidUpdateMode } from "../utils/androidRelease";
 import { useLocation } from "react-router-dom";
 
 const RECHECK_LOCKED_MS = 15_000;
-
-function notificationsDenied() {
-  try {
-    return typeof Notification !== "undefined" && Notification.permission === "denied";
-  } catch {
-    return false;
-  }
-}
 
 function FullScreen({ children }) {
   return (
@@ -79,7 +69,6 @@ export default function MobileAppGate({ user }) {
     catch { /* In-memory feedback is sufficient when storage is unavailable. */ }
   }
   const [status, setStatus] = useState(null);
-  const [localIssues, setLocalIssues] = useState([]); // بررسی همین لحظه در خود صفحه (اعلان)
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
 
@@ -88,14 +77,8 @@ export default function MobileAppGate({ user }) {
     checkingRef.current = true;
     setChecking(true);
     try {
-      const statusPromise = fetchMyMobileStatus().catch(() => null);
-      const issues = [];
-      const s = await statusPromise;
-      if (inApp && s?.permission_policy?.required.notifications && !s.current_device?.status_reported_at) {
-        if (notificationsDenied()) issues.push("اجازه‌ی اعلان به اپ داده نشده است");
-      }
+      const s = await fetchMyMobileStatus().catch(() => null);
       if (s) setStatus(s);
-      setLocalIssues(issues);
     } finally {
       checkingRef.current = false;
       setChecking(false);
@@ -134,13 +117,8 @@ export default function MobileAppGate({ user }) {
   }, [active, inApp, check, status?.current_device?.id]);
 
   const required = Boolean(status?.required) && !status?.exempt;
-  const serverIssues =
-    inApp && required
-      ? (status?.permission_issues || [])
-          .map((i) => i.label)
-      : [];
-  const appIssues = required || !status ? [...new Set([...localIssues, ...serverIssues])] : [];
-  // معاف/غیرلازم بودن را فقط سرور می‌داند؛ تا جواب سرور نرسیده، بررسی‌های محلی هم قفل نمی‌کنند
+  // Only the matched Android installation can report its native permission grants.
+  const appIssues = (status?.permission_issues || []).map(issue => issue.label);
   const appLocked = inApp && Boolean(status) && required && appIssues.length > 0;
   const browserLocked = inAndroidBrowser && required;
 

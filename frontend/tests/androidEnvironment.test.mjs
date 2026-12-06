@@ -56,3 +56,26 @@ for (const [host, identity] of [['portal.faipco.ir', production], ['portal-test.
     }
   });
 }
+
+test('a verified native launch can pair on this page when tab storage is unavailable', async () => {
+  const original = Object.fromEntries(['window', 'document'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  try {
+    globalThis.window = { location: {hostname: 'portal.faipco.ir', pathname: '/', search: '?source=android-app',
+      hash: '#link=0123456789abcdef&installation=fedcba9876543210'}, history: {replaceState() {}} };
+    for (const [id, trusted] of [['', false], ['android-app://ir.faipco.portal', true]]) {
+      globalThis.document = {referrer: id};
+      const app = await import('../src/utils/androidApp.js?storage=' + trusted);
+      app.detectAndroidApp();
+      assert.equal(app.isAndroidApp(), trusted);
+      assert.equal(app.peekDeviceLink(), trusted ? '0123456789abcdef' : null);
+      assert.equal(app.currentInstallation(), trusted ? 'fedcba9876543210' : null);
+      app.clearDeviceLink();
+      assert.equal(app.peekDeviceLink(), null);
+    }
+  } finally {
+    for (const [key, descriptor] of Object.entries(original)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
