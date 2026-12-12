@@ -17,7 +17,11 @@ def upgrade():
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     )
     op.execute("""INSERT INTO insurance_contracts (title, config)
-        VALUES ('قرارداد اولیه بیمه ایران','{"insurer":"بیمه ایران","template":"iran","sites":[]}')""")
+        SELECT 'قرارداد اولیه بیمه ایران','{"insurer":"بیمه ایران","template":"iran","sites":[]}'
+        WHERE EXISTS (SELECT 1 FROM insurance_registrations)
+           OR EXISTS (SELECT 1 FROM insurance_registration_grants)""")
+    # ID 1 is reserved for pre-period records even on an empty database.
+    op.execute("SELECT setval(pg_get_serial_sequence('insurance_contracts', 'id'), 1, true)")
     table = "insurance_registrations"
     for name in (table, "insurance_registration_grants"):
         op.add_column(

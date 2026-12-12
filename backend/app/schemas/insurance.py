@@ -269,6 +269,16 @@ class InsuranceGrantOut(BaseModel):
     is_current: bool = False
 
 
+class LegacyContractIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=150)
+    number: str = Field(default="", max_length=80)
+    unit: str = Field(pattern="^(days|months)$")
+    wait: int = Field(ge=0, le=3650)
+    days: int = Field(ge=1, le=365)
+    hire_enabled: bool
+
+
 class ContractIn(BaseModel):
     title: str = Field(min_length=1, max_length=150)
     insurer: str = Field(min_length=1, max_length=100)

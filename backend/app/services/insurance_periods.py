@@ -87,8 +87,22 @@ def public_end(c, emp, day):
     return midnight_after(parse(cfg["closes"])) if due and due <= day else None
 
 
+def legacy_registration():
+    return select(Registration.id).where(Registration.contract_id == 1, Registration.insurance_no != "").exists()
+
+
+def policy_query():
+    # Earlier builds of 168 seeded ID 1 unconditionally. Keep any associated history intact.
+    return select(Contract).where(
+        (Contract.id != 1)
+        | legacy_registration()
+        | select(Grant.id).where(Grant.contract_id == 1).exists()
+        | select(Activity.id).where(Activity.contract_id == 1).exists()
+    )
+
+
 async def contracts(db):
-    return list(await db.scalars(select(Contract).order_by(Contract.id.desc())))
+    return list(await db.scalars(policy_query().order_by(Contract.id.desc())))
 
 
 async def lock_employee(db, employee_id):
@@ -103,6 +117,22 @@ async def get_policy(db, cid, site, *, writable=False):
     if writable and closed(c, all_rows, site, today()):
         raise HTTPException(409, "این دوره آرشیو شده است.")
     return c
+
+
+async def update_legacy(db, payload, user):
+    if payload.unit == "months" and payload.wait > 240:
+        raise HTTPException(422, "حداقل سابقه نمی‌تواند بیشتر از ۲۴۰ ماه باشد.")
+    c = await db.scalar(policy_query().where(Contract.id == 1).with_for_update())
+    if not c:
+        raise HTTPException(404, "قرارداد اولیه یافت نشد.")
+    sites = set(await db.scalars(select(Site.id).where(Site.is_active.is_(True))))
+    policies = await contracts(db)
+    if not sites or all(closed(c, policies, sid, today()) for sid in sites):
+        raise HTTPException(409, "قرارداد اولیه آرشیو شده است.")
+    c.title = payload.title
+    c.config = {**c.config, **payload.model_dump(exclude={"title"}), "manager": user.id}
+    await db.commit()
+    return {"id": 1}
 
 
 async def create_policy(service, payload, allowed, user, cid=None):
@@ -311,6 +341,8 @@ async def windows(service, emp):
     day = today()
     now = datetime.now(timezone.utc)
     rows = [c for c in await contracts(db) if applies(c, emp.site_id)]
+    if not rows:
+        return []
     grants = dict(
         (
             await db.execute(
@@ -333,7 +365,19 @@ async def windows(service, emp):
         if private and not private.tzinfo:
             private = private.replace(tzinfo=timezone.utc)
         deadline = max(filter(None, (public, private)), default=None)
-        legacy = c.id == 1 and not archived and await service.is_site_enabled(emp.site_id)
+        legacy = False
+        if c.id == 1 and not archived and not c.config.get("private_only"):
+            if c.config.get("hire_enabled"):
+                # Preserve edit access. First enrollment requires a dated grant.
+                registered = await db.scalar(select(Registration.id).where(
+                    Registration.contract_id == 1, Registration.employee_id == emp.id,
+                    Registration.insurance_no != "", Registration.withdrawn_at.is_(None),
+                ))
+                legacy = bool(registered) and await service.is_site_enabled(emp.site_id)
+            elif await db.scalar(select(legacy_registration())):
+                legacy = await service.is_site_enabled(emp.site_id)
+            elif not private:
+                continue
         enabled = not archived and bool(legacy or deadline) and emp.is_active and emp.is_enabled
         result.append(
             (
@@ -367,6 +411,8 @@ async def personal(service, emp):
             reverse=True,
         )
     )
+    if not selected and service.cid is None:
+        return None, None, None, None
     if not selected:
         raise HTTPException(404, "دوره یافت نشد.")
     c, info = selected[0]
@@ -404,6 +450,8 @@ async def employee_action(service, emp, payload):
     db = service.db
     await lock_employee(db, emp.id)
     c, info, reg, _ = await personal(service, emp)
+    if c is None:
+        raise HTTPException(404, "دوره یافت نشد.")
     if payload.action == "decline" and info["enabled"] and not (reg and reg.insurance_no) and not info["declined"]:
         await record(db, c.id, emp.id, "declined", "عدم تمایل به ثبت‌نام", state="done")
     elif (
@@ -554,12 +602,17 @@ async def process_windows(db):
             .all()
         )
         grants = {g.employee_id: g for g in active}
-        if c.id == 1 and not grants:
+        legacy_hires = c.id == 1 and cfg.get("hire_enabled")
+        if c.id == 1 and not grants and not legacy_hires:
             continue
+        if legacy_hires:
+            scope = Employee.site_id.in_(select(Site.id).where(Site.is_active.is_(True)))
+        elif c.id == 1:
+            scope = Employee.id.in_(list(grants))
+        else:
+            scope = Employee.site_id.in_(cfg["sites"])
         stmt = select(Employee.id, Employee.site_id, Employee.hire_date_jalali).where(
-            Employee.is_active.is_(True),
-            Employee.is_enabled.is_(True),
-            Employee.id.in_(list(grants)) if c.id == 1 else Employee.site_id.in_(cfg["sites"]),
+            Employee.is_active.is_(True), Employee.is_enabled.is_(True), scope
         )
         people = (await db.execute(stmt)).all()
         done = set(
@@ -594,13 +647,27 @@ async def process_windows(db):
                 if not end.tzinfo:
                     end = end.replace(tzinfo=timezone.utc)
                 key = f"grant:{g.id}"
-                if c.id != 1 and g.note == "استخدام خودکار":
+                if c.id == 1 and g.note == "استخدام خودکار":
+                    if emp.id in done:
+                        continue
+                    key = f"hire:1:{emp.id}"
+                elif c.id != 1 and g.note == "استخدام خودکار":
                     due = eligible_on(emp.hire_date_jalali, cfg)
                     if emp.id in done or not due:
                         continue
                     key = f"hire:{c.id}:{emp.id}:{due.isoformat()}"
             elif emp.id in done:
                 continue
+            elif legacy_hires:
+                # One window per employee, even if HR changes the waiting period later.
+                key = f"hire:1:{emp.id}"
+                if key in sent:
+                    continue
+                due = eligible_on(emp.hire_date_jalali, cfg)
+                if not due or not due <= day < due + timedelta(days=cfg["days"]):
+                    continue
+                end = midnight_after(due + timedelta(days=cfg["days"] - 1)).astimezone(timezone.utc)
+                auto = True
             else:
                 end = public_end(c, emp, day)
                 key = f"public:{c.id}:{emp.id}"

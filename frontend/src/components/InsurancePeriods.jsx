@@ -262,7 +262,101 @@ export function Coverage({ reg, refresh }) {
   );
 }
 
-export function PolicyEditor({ period, onSaved, Settings }) {
+function LegacyEditor({ period, onSaved, editable }) {
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  function open() {
+    setError("");
+    setForm({
+      title: period.title,
+      number: period.number || "",
+      wait: period.wait ?? 90,
+      unit: period.unit || "days",
+      days: period.days ?? 7,
+      hire_enabled: period.hire_enabled ?? false,
+    });
+  }
+  async function save() {
+    setBusy(true);
+    setError("");
+    try {
+      await apiClient.put("/insurance/contracts/legacy", form);
+      setForm(null);
+      onSaved(1);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const patch = (fields) => setForm({ ...form, ...fields });
+  const valid = form && form.title.trim() && form.wait !== "" && form.days !== "" &&
+    Number.isInteger(+form.wait) && +form.wait >= 0 && +form.wait <= (form.unit === "days" ? 3650 : 240) &&
+    Number.isInteger(+form.days) && +form.days >= 1 && +form.days <= 365;
+  return (
+    <Stack spacing={1} alignItems="flex-start" sx={{ my: 2 }}>
+      <Typography>
+        {period.wait != null
+          ? `حداقل سابقه ${fa(period.wait)} ${period.unit === "days" ? "روز" : "ماه شمسی"} · مهلت تازه‌استخدام‌ها ${fa(period.days)} روز`
+          : "حداقل سابقه و مهلت تازه‌استخدام‌ها هنوز تعیین نشده است."}
+      </Typography>
+      <Typography variant="body2" color="text.secondary">
+        {period.archived ? "قرارداد آرشیو شده است." : period.hire_enabled
+          ? "صدور مهلت خودکار فعال است. ثبت‌نام اول به مهلت اختصاصی نیاز دارد."
+          : "صدور مهلت خودکار غیرفعال است."}
+      </Typography>
+      {editable && !period.archived && (
+        <Button variant="outlined" onClick={open}>ویرایش قرارداد اولیه</Button>
+      )}
+      {form && (
+        <Dialog open fullWidth maxWidth="sm" onClose={() => !busy && setForm(null)}>
+          <DialogTitle>ویرایش قرارداد اولیه</DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={2}>
+              <TextField label="عنوان قرارداد" value={form.title} inputProps={{ maxLength: 150 }}
+                onChange={(e) => patch({ title: e.target.value })} />
+              <TextField label="شماره قرارداد" value={form.number} inputProps={{ maxLength: 80 }}
+                onChange={(e) => patch({ number: e.target.value })} />
+              <Stack direction="row" spacing={1}>
+                <TextField fullWidth label="حداقل سابقه" type="number" value={form.wait}
+                  inputProps={{ min: 0, max: form.unit === "days" ? 3650 : 240 }}
+                  helperText={form.unit === "days" ? "۰ تا ۳۶۵۰ روز" : "۰ تا ۲۴۰ ماه"}
+                  onChange={(e) => patch({ wait: e.target.value })} />
+                <TextField select label="واحد" sx={{ minWidth: 130 }} value={form.unit}
+                  onChange={(e) => patch({ unit: e.target.value })}>
+                  <MenuItem value="days">روز</MenuItem>
+                  <MenuItem value="months">ماه شمسی</MenuItem>
+                </TextField>
+              </Stack>
+              <TextField label="مهلت ثبت‌نام تازه‌استخدام‌ها (روز)" type="number" value={form.days}
+                inputProps={{ min: 1, max: 365 }} helperText="۱ تا ۳۶۵ روز، از روز تکمیل حداقل سابقه"
+                onChange={(e) => patch({ days: e.target.value })} />
+              <FormControlLabel control={<Checkbox checked={form.hire_enabled}
+                onChange={(e) => patch({ hire_enabled: e.target.checked })} />}
+                label="صدور خودکار مهلت و ارسال اطلاعیه به تازه‌استخدام‌ها" />
+              <Alert severity="info">
+                {form.hire_enabled
+                  ? "ثبت‌نام اول فقط در مهلت اختصاصی ممکن است. برای افراد واجد شرایطی که هنوز در بازه ثبت‌نام هستند، حتی در صورت بسته بودن ثبت‌نام عمومی سایت، مهلت صادر می‌شود. برای سایر افراد می‌توانید مهلت دستی بدهید."
+                  : "حداقل سابقه و مهلت خودکار اعمال نمی‌شوند. ثبت‌نام عمومی تابع تنظیمات هر سایت است."}
+              </Alert>
+              <Typography variant="body2">
+                ثبت‌نام‌ها، مدارک، کدهای بیمه ایران و مهلت‌های صادرشده حفظ می‌شوند.
+              </Typography>
+              {error && <Alert severity="error">{error}</Alert>}
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            <Button disabled={busy} onClick={() => setForm(null)}>انصراف</Button>
+            <Button variant="contained" disabled={busy || !valid} onClick={save}>ذخیره تغییرات</Button>
+          </DialogActions>
+        </Dialog>
+      )}
+    </Stack>
+  );
+}
+
+export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
   const [form, setForm] = useState(null);
   const [sites, setSites] = useState([]);
   const [settings, setSettings] = useState(null);
@@ -328,7 +422,14 @@ export function PolicyEditor({ period, onSaved, Settings }) {
   const rates = (rows) => patch({ rate_table: { ...table, rows } });
   return (
     <Stack spacing={2}>
-      <Card variant="outlined" sx={{ p: 2 }}>
+      {!period ? (
+        <Card variant="outlined" sx={{ p: 3, textAlign: "center" }}>
+          <Typography sx={{ mb: 2 }}>هنوز قراردادی برای بیمه تکمیلی تعریف نشده است.</Typography>
+          <Button variant="contained" disabled={!settings} onClick={() => start(false)}>
+            ایجاد اولین قرارداد
+          </Button>
+        </Card>
+      ) : (<Card variant="outlined" sx={{ p: 2 }}>
         <Typography variant="h6">{period.title}</Typography>
         <Typography>
           {period.insurer} {period.number && " · " + period.number} ·{" "}
@@ -337,10 +438,7 @@ export function PolicyEditor({ period, onSaved, Settings }) {
             : "اکسل عمومی فارسی"}
         </Typography>
         {period.id === 1 ? (
-          <Alert severity="info" sx={{ my: 2 }}>
-            ثبت‌نام‌های قبلی در این دوره حفظ شده‌اند. با شروع ثبت‌نام دوره جدید
-            برای هر سایت، دوره اولیه آن سایت فقط خواندنی می‌شود.
-          </Alert>
+          <LegacyEditor key={period.id} period={period} editable={settings?.editable} onSaved={onSaved} />
         ) : (
           <Box sx={{ my: 2 }}>
             <Typography>
@@ -393,12 +491,12 @@ export function PolicyEditor({ period, onSaved, Settings }) {
             </Button>
           )}
         </Stack>
-      </Card>
+      </Card>)}
       {error && !form && <Alert severity="error">{error}</Alert>}
       <Button onClick={() => setAdvanced(!advanced)}>
         تنظیمات مشترک، اطلاعیه‌ها و راهنمای فاکتورها
       </Button>
-      {advanced && <Settings />}
+      {advanced && <Settings hasLegacy={hasLegacy} />}
       {form && (
         <Dialog
           open

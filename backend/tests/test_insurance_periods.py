@@ -125,6 +125,57 @@ async def env(monkeypatch):
     await engine.dispose()
 
 
+async def seed_legacy(db, emp):
+    shell = await InsuranceService(db, 1)._get_or_create_shell(emp)
+    shell.insurance_no = "1234567890"
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_empty_legacy_is_hidden_until_first_contract(env):
+    db, emp, user = env
+    svc = InsuranceService(db)
+    assert await p.contracts(db) == []
+    status = await svc.my_status(emp)
+    assert status["period"] is None and not status["enabled"]
+    with pytest.raises(HTTPException):
+        await api.policy_scope(db, 1, None)
+    with pytest.raises(InsuranceDisabledError):
+        await svc.save(emp, form())
+    cid = (await p.create_policy(svc, policy(), None, user))["id"]
+    assert cid != 1 and [c.id for c in await p.contracts(db)] == [cid]
+    assert await InsuranceService(db, cid).can_register(emp)
+
+
+@pytest.mark.asyncio
+async def test_fresh_install_without_any_policy(env):
+    db, emp, _ = env
+    await db.delete(await db.get(Contract, 1))
+    await db.commit()
+    svc = InsuranceService(db)
+    assert not await svc.can_register(emp)
+    assert (await svc.my_status(emp))["period"] is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_grant_does_not_create_public_enrollment(env):
+    from datetime import datetime, timezone
+
+    db, emp, user = env
+    now = datetime.now(timezone.utc)
+    grant = Grant(contract_id=1, employee_id=emp.id, created_by_user_id=user.id,
+                  starts_at=now - timedelta(days=1), ends_at=now + timedelta(days=1))
+    db.add(grant)
+    await db.commit()
+    svc = InsuranceService(db, 1)
+    assert await svc.can_register(emp)
+    await svc.save(emp, form())
+    grant.revoked_at = now
+    await db.commit()
+    assert not await svc.can_register(emp)
+    assert (await svc.my_status(emp))["registration"]
+
+
 def test_calendar_month_and_days():
     assert p.jalali(p.eligible_on("14050631", dict(unit="months", wait=1))) == "1405/07/30"
     assert p.jalali(p.eligible_on("1405/06/31", dict(unit="days", wait=31))) == "1405/08/01"
@@ -152,6 +203,7 @@ async def test_periods_and_scopes(env):
 @pytest.mark.asyncio
 async def test_renewal_preserves_documents_and_iran_codes(env):
     db, emp, user = env
+    await seed_legacy(db, emp)
     old = InsuranceService(db, 1)
     member = dict(
         member_type="father",
@@ -182,6 +234,10 @@ async def test_renewal_preserves_documents_and_iran_codes(env):
     prior = list(load_workbook(BytesIO(await old.export_xlsx({1}))).active.values)
     assert len(prior[0]) == 31 and prior[1][:7] == ("3", "144", "23", "1", "5", "12", "9999999")
     assert prior[2][17:19] == ("3", "1")
+    await api.update_legacy_contract(legacy_input(), db, user)
+    assert await old.can_register(emp)
+    assert (await old.get_registration(emp.id)).members[0].document.id == original
+    assert list(load_workbook(BytesIO(await old.export_xlsx({1}))).active.values) == prior
     cid = (await p.create_policy(old, policy(template="general"), None, user))["id"]
     svc = InsuranceService(db, cid)
     assert (await svc.my_status(emp))["previous"].id == r.id
@@ -283,6 +339,7 @@ async def test_configured_decision_notice(env, action):
     from app.services.insurance_service import InsuranceError
 
     db, emp, user = env
+    await seed_legacy(db, emp)
     svc = InsuranceService(db, 1)
     reg = await svc.save(emp, form())
     event = await p.record(db, 1, emp.id, "request", "درخواست تغییرات", state="pending",
@@ -316,3 +373,65 @@ async def test_configured_decision_notice(env, action):
     assert reset["reject_notice_body"] == "رد مدرک جداست"
     with pytest.raises(InsuranceError):
         await svc.update_settings({"change_rejected_body":"{مهلت ویرایش}"})
+
+
+def legacy_input(**overrides):
+    fields = dict(title="قرارداد قبلی", number="۱۰۱", unit="days", wait=90, days=7, hire_enabled=True)
+    return api.LegacyContractIn(**{**fields, **overrides})
+
+
+@pytest.mark.asyncio
+async def test_legacy_hires_once_preserve_deadline(env):
+    db, emp, user = env
+    await seed_legacy(db, emp)
+    hire = Employee(id=2, site_id=1, first_name="تست", last_name="تست", personnel_code="011",
+                    hire_date_jalali=dt(-89))
+    db.add(hire)
+    await db.commit()
+    svc = InsuranceService(db, 1)
+    await api.update_legacy_contract(legacy_input(), db, user)
+    assert not await svc.can_register(hire)
+    await p.process_windows(db)
+    assert not p.notify.called
+    hire.hire_date_jalali = dt(-90)
+    await db.commit()
+    await p.process_windows(db)
+    grant = await db.scalar(select(Grant))
+    assert grant.employee_id == hire.id
+    assert grant.ends_at.replace(tzinfo=p.timezone.utc) == p.midnight_after(p.today()+timedelta(days=6))
+    assert await svc.can_register(hire)
+    old_end = grant.ends_at
+    await api.update_legacy_contract(legacy_input(days=2, wait=89), db, user)
+    await p.process_windows(db)
+    await db.refresh(grant)
+    assert grant.ends_at == old_end and p.notify.await_count == 1
+    grant.revoked_at = p.datetime.now(p.timezone.utc)
+    await db.commit()
+    await p.process_windows(db)
+    assert not await svc.can_register(hire)
+    assert await db.scalar(select(func.count(Grant.id))) == 1
+    assert (await db.get(Contract, 1)).config["template"] == "iran"
+
+
+@pytest.mark.asyncio
+async def test_legacy_guards(env, monkeypatch):
+    db, emp, user = env
+    with pytest.raises(HTTPException) as ex:
+        await api.update_legacy_contract(legacy_input(), db, user)
+    assert ex.value.status_code == 404
+    await seed_legacy(db, emp)
+    with pytest.raises(HTTPException) as ex:
+        await api.update_legacy_contract(legacy_input(unit="months", wait=241), db, user)
+    assert ex.value.status_code == 422
+    with pytest.raises(ValueError):
+        legacy_input(template="general")
+    with pytest.raises(ValueError):
+        legacy_input(days=0)
+    await p.create_policy(InsuranceService(db), policy(sites=[1, 2]), None, user)
+    with pytest.raises(HTTPException) as ex:
+        await api.update_legacy_contract(legacy_input(), db, user)
+    assert ex.value.status_code == 409
+    monkeypatch.setattr(api, "get_sites_with_permission", AsyncMock(return_value={1}))
+    with pytest.raises(HTTPException) as ex:
+        await api.update_legacy_contract(legacy_input(), db, user)
+    assert ex.value.status_code == 403

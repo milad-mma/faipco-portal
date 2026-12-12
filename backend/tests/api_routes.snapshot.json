@@ -1,5 +1,5 @@
 {
-  "count": 583,
+  "count": 584,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -534,6 +534,7 @@
     "PUT /api/v1/feedback/{feedback_id}/status",
     "PUT /api/v1/hr/birthday-enabled",
     "PUT /api/v1/hr/birthday-send-time",
+    "PUT /api/v1/insurance/contracts/legacy",
     "PUT /api/v1/insurance/me",
     "PUT /api/v1/insurance/settings",
     "PUT /api/v1/insurance/sites/{site_id}",

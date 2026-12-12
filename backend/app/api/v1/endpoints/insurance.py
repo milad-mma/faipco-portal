@@ -27,7 +27,7 @@ Endpoint های ماژول «بیمه تکمیلی» (پیشوند /insurance).
 from datetime import datetime
 from sqlalchemy import select, func
 from app.services import insurance_periods as periods
-from app.schemas.insurance import ContractIn, InsuranceAction
+from app.schemas.insurance import ContractIn, InsuranceAction, LegacyContractIn
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -449,7 +449,7 @@ async def delete_grant(
 
 
 async def policy_scope(db, cid, sites):
-    c = await db.get(periods.Contract, cid)
+    c = await db.scalar(periods.policy_query().where(periods.Contract.id == cid))
     if not c:
         raise HTTPException(404, "دوره یافت نشد.")
     if cid == 1:
@@ -462,6 +462,8 @@ async def policy_scope(db, cid, sites):
 async def list_contracts(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     allowed = await _accessible_sites(db, user)
     rows = await periods.contracts(db)
+    if not rows:
+        return []
     result = []
     ids = set(await db.scalars(select(Site.id).where(Site.is_active.is_(True)))) if allowed is None else allowed
     pending_stmt = (
@@ -490,6 +492,16 @@ async def list_contracts(db: AsyncSession = Depends(get_db), user: User = Depend
         cfg["current"] = not archived and (c.id == 1 or periods.parse(cfg["opens"]) <= periods.today())
         result.append(dict(id=c.id, title=c.title, archived=archived, **cfg))
     return result
+
+
+@router.put("/contracts/legacy")
+async def update_legacy_contract(
+    payload: LegacyContractIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("insurance.manage")),
+):
+    await _require_org_wide_insurance_manage(db, user)
+    return await periods.update_legacy(db, payload, user)
 
 
 @router.post("/contracts")

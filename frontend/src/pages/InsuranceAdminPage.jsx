@@ -1019,7 +1019,7 @@ function GrantsTab({ period }) {
  * (عناوین ستون‌ها و سطرها با جابه‌جایی/حذف/افزودن)، ویرایشگر نکات و پیش‌نمایش
  * زنده؛ جدول و نکات با دکمه‌ی ذخیره ارسال می‌شوند.
  */
-function SettingsTab() {
+function SettingsTab({ hasLegacy }) {
   const [settings, setSettings] = useState(null);
   const [siteStatuses, setSiteStatuses] = useState(null); // [{ site_id, site_name, enabled }]
   const [saving, setSaving] = useState(false);
@@ -1034,10 +1034,10 @@ function SettingsTab() {
           text: "دریافت تنظیمات با خطا مواجه شد.",
         }),
       );
-    fetchInsuranceSiteStatuses()
+    if (hasLegacy) fetchInsuranceSiteStatuses()
       .then(setSiteStatuses)
       .catch(() => setSiteStatuses([]));
-  }, []);
+  }, [hasLegacy]);
 
   // فعال/غیرفعال کردن ثبت‌نام یک سایت؛ فهرست با پاسخ سرور جایگزین می‌شود
   async function toggleSite(siteId, enabled) {
@@ -1122,7 +1122,7 @@ function SettingsTab() {
       {message && <Alert severity={message.severity}>{message.text}</Alert>}
 
       {/* کلید فعال/غیرفعال به‌ازای هر سایت؛ هر تغییر بلافاصله ذخیره می‌شود */}
-      <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
+      {hasLegacy && (<Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
         <Typography fontWeight={700} sx={{ mb: 0.5 }}>
           ثبت‌نام عمومی دوره اولیه به تفکیک سایت
         </Typography>
@@ -1164,7 +1164,7 @@ function SettingsTab() {
             ))}
           </Stack>
         )}
-      </Card>
+      </Card>)}
 
       {readOnly ? (
         <>
@@ -1644,7 +1644,7 @@ export default function InsuranceAdminPage() {
   const [tab, setTab] = useState(
     params.get("tab") === "changes" ? "changes" : "list",
   );
-  const [periods, setPeriods] = useState([]);
+  const [periods, setPeriods] = useState(null);
   const [selected, select] = useState(Number(params.get("period")));
   const [error, setError] = useState("");
   function load(id) {
@@ -1660,9 +1660,9 @@ export default function InsuranceAdminPage() {
     load();
   }, []);
   const period =
-    periods.find((c) => c.id === selected) ||
-    periods.find((c) => c.current) ||
-    periods[0];
+    periods?.find((c) => c.id === selected) ||
+    periods?.find((c) => c.current) ||
+    periods?.[0];
   const tabs = [
     { key: "list", label: "ثبت‌نام‌ها" },
     {
@@ -1687,8 +1687,14 @@ export default function InsuranceAdminPage() {
       </Typography>
       {error ? (
         <Alert severity="error">{error}</Alert>
-      ) : !period ? (
+      ) : !periods ? (
         <CircularProgress />
+      ) : !period ? (
+        canManage ? (
+          <PolicyEditor period={null} Settings={SettingsTab} onSaved={load} />
+        ) : (
+          <Alert severity="info">هنوز قراردادی برای بیمه تکمیلی تعریف نشده است.</Alert>
+        )
       ) : (
         <>
           <PeriodSelect choices={periods} value={period.id} onChange={select} />
@@ -1729,6 +1735,7 @@ export default function InsuranceAdminPage() {
             ) : (
               <PolicyEditor
                 period={period}
+                hasLegacy={periods.some((c) => c.id === 1 && !c.private_only)}
                 Settings={SettingsTab}
                 onSaved={load}
               />

@@ -949,7 +949,7 @@ function PeriodForm({ periodId, select }) {
       <Box sx={{ maxWidth: 1100, mx: "auto" }}>
         {header}
         <Alert severity="warning" sx={{ mt: 2 }}>
-          {data.period?.archived
+          {employee && !data.period ? "در حال حاضر ثبت‌نام بیمه تکمیلی فعال نیست." : data.period?.archived
             ? "در این دوره ثبت‌نامی ندارید."
             : "ثبت‌نام در این دوره برای شما باز نیست. در صورت نیاز با منابع انسانی تماس بگیرید."}
         </Alert>

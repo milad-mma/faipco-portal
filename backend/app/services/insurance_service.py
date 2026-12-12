@@ -275,7 +275,7 @@ class InsuranceService:
         info = registration = previous = None
         if employee:
             c, info, registration, previous = await periods.personal(self, employee)
-            if c.id != 1:
+            if c is not None and c.id != 1:
                 settings = c.config
         settings = settings or await self.get_settings()
         return {
@@ -448,6 +448,12 @@ class InsuranceService:
         registration = await self._get_or_create_shell(employee)
         if registration.withdrawn_at:
             raise InsuranceError("ثبت‌نام از فهرست فعال خارج شده است. با منابع انسانی تماس بگیرید.")
+        # A private grant alone must never open the legacy period to everyone.
+        if self.cid == 1 and not registration.insurance_no and not await self.db.scalar(
+            select(periods.legacy_registration())
+        ):
+            legacy = await self.db.get(periods.Contract, 1)
+            legacy.config = {**legacy.config, "private_only": True}
         before = periods.snapshot(registration)
         if len({m["national_id"] for m in members}) != len(members):
             raise InsuranceError("کد ملی اعضای خانواده نباید تکراری باشد.")
