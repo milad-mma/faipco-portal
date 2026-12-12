@@ -110,6 +110,7 @@ const BirthdayMessagesPage = lazyPage(
 const EvaluationStructurePage = lazyPage(
   () => import("./pages/EvaluationStructurePage"),
 );
+const EvaluationMappingsPage = lazyPage(() => import("./pages/EvaluationMappingsPage"));
 const EvaluationPeriodsPage = lazyPage(
   () => import("./pages/EvaluationPeriodsPage"),
 );
@@ -257,6 +258,14 @@ export default function App() {
                   check={(u) => u?.can_manage_performance_structure}
                 >
                   <EvaluationStructurePage />
+                </PermissionRoute>
+              }
+            />
+            <Route
+              path="/performance/form-rules"
+              element={
+                <PermissionRoute check={(u) => u?.can_manage_performance_assignments}>
+                  <EvaluationMappingsPage />
                 </PermissionRoute>
               }
             />

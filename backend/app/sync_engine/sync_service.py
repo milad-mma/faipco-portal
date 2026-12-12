@@ -807,6 +807,10 @@ class SyncService:
         # پیش‌بارگذاری پرسنل موجود این Site تا در حلقه Query تکراری نزنیم
         result = await self.db.execute(select(Employee).where(Employee.site_id == site_id))
         existing_by_code = {emp.personnel_code: emp for emp in result.scalars().all()}
+        from app.services.evaluation_mapping import position_key, promote_position_keys
+        uncoded = {position_key(emp.department_id, None, emp.position_title)
+                   for emp in existing_by_code.values() if emp.position_title and not emp.position_code}
+        received_codes = False
 
         # پرسنلِ این سایت که هنوز در یک سایت هم‌منبع دیگر رکورد دارند (نامزد انتقال)
         transfer_candidates: dict[str, Employee] = {}
@@ -873,7 +877,7 @@ class SyncService:
             gender = self._normalize_gender(row.get(columns["gender_raw"])) if "gender_raw" in columns else None
 
             # سمت: ترجمه کد با جدول Lookup (در نبود، خود کد)
-            position_title = None
+            position_code = position_title = None
             if "position_raw" in columns:
                 raw_position = row.get(columns["position_raw"])
                 position_code = str(raw_position).strip() if raw_position not in (None, "") else None
@@ -945,6 +949,7 @@ class SyncService:
                         birth_date_jalali=birth_date_jalali,
                         hire_date_jalali=hire_date_jalali,
                         gender=gender,
+                        position_code=position_code,
                         position_title=position_title,
                         education_title=education_title,
                         address=address,
@@ -973,6 +978,9 @@ class SyncService:
                 if "gender_raw" in columns:
                     existing.gender = gender
                 if "position_raw" in columns:
+                    if position_code and not existing.position_code:
+                        received_codes = True
+                    existing.position_code = position_code
                     existing.position_title = position_title
                 if "education_raw" in columns:
                     existing.education_title = education_title
@@ -992,6 +1000,8 @@ class SyncService:
                 updated += 1
 
         await self.db.flush()
+        if received_codes and uncoded:
+            await promote_position_keys(self.db, site_id, uncoded)
         await self._deactivate_linked_users(deactivated_employee_ids, now)
         await self._reactivate_linked_users(reactivated_employee_ids)
         await self._insurance_on_status_change(deactivated_employee_ids, reactivated_employee_ids)

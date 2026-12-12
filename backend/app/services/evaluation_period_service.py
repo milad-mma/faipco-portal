@@ -10,7 +10,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.evaluation_content import EvaluationPeriod, EvaluationPeriodStatus
+from app.services.evaluation_mapping import create_with_members
+from app.models.evaluation_content import EvaluationPeriod, EvaluationPeriodStatus, EvaluationPeriodMember
 from app.models.evaluation_process import Evaluation, EvaluationAssignment, EvaluationAssignmentStatus
 
 
@@ -134,6 +135,15 @@ class EvaluationPeriodService:
             total, pending = counts.one()
             # دوره بدون هیچ Assignment بسته نمی‌شود (دوره تازه فعال‌شده‌ای که هنوز انتساب ندارد)
             if total > 0 and pending == 0:
+                if period.fixed_roster and await self.db.scalar(
+                    select(EvaluationPeriodMember.employee_id).where(
+                        EvaluationPeriodMember.period_id == period.id,
+                        EvaluationPeriodMember.employee_id.not_in(
+                            select(EvaluationAssignment.target_employee_id).where(EvaluationAssignment.period_id == period.id)
+                        ),
+                    ).limit(1)
+                ):
+                    continue
                 period.status = EvaluationPeriodStatus.closed
                 closed += 1
 
@@ -142,12 +152,7 @@ class EvaluationPeriodService:
         return {"activated": activated, "rescheduled": rescheduled, "closed": closed}
 
     async def create_period(self, data: dict, created_by_user_id: int | None) -> EvaluationPeriod:
-        """ورودی: فیلدهای دوره و شناسه سازنده. دوره جدید (draft) را ذخیره و برمی‌گرداند."""
-        period = EvaluationPeriod(**data, created_by_user_id=created_by_user_id)
-        self.db.add(period)
-        await self.db.commit()
-        await self.db.refresh(period)
-        return period
+        return await create_with_members(self.db, data, created_by_user_id)
 
     async def update_period(self, period_id: int, data: dict) -> EvaluationPeriod:
         """
@@ -161,6 +166,8 @@ class EvaluationPeriodService:
         # ویرایش (تمدید مهلت) برای دوره‌های فعال و بسته‌شده هم مجاز است؛ فقط بایگانی‌شده‌ها قفل‌اند
         if period.status == EvaluationPeriodStatus.archived:
             raise EvaluationPeriodError("دوره‌های بایگانی‌شده قابل‌ویرایش نیستند - اول وضعیت را تغییر دهید")
+        if period.fixed_roster and data.get("site_id", period.site_id) != period.site_id:
+            raise EvaluationPeriodError("سایت دوره پس از تعیین فهرست پرسنل قابل تغییر نیست.")
         for key, value in data.items():
             setattr(period, key, value)
         now = datetime.now(timezone.utc)

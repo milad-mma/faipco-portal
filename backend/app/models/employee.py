@@ -64,7 +64,7 @@ class Employee(Base, TimestampMixin):
     hire_date_jalali: Mapped[str | None] = mapped_column(String(10), nullable=True)
     gender: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
 
-    # نام سمت/عنوان شغلی به‌صورت متن (بدون جدول و Foreign Key جدا)، چون فقط برای نمایش است.
+    position_code: Mapped[str | None] = mapped_column(String, nullable=True)
     position_title: Mapped[str | None] = mapped_column(String(128), nullable=True)
     education_title: Mapped[str | None] = mapped_column(String(128), nullable=True)  # عنوان مدرک از منبع (Lookup)
     address: Mapped[str | None] = mapped_column(String(500), nullable=True)  # آدرس از منبع؛ فقط خواندنی در پرتال

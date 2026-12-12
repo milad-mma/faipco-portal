@@ -23,9 +23,41 @@ from app.schemas.evaluation_content import (
 )
 from app.services.evaluation_period_service import EvaluationPeriodError, EvaluationPeriodService
 
+from app.services import evaluation_mapping
+
 router = APIRouter()
+ASSIGN = "performance.assignments.manage"
 
 PERMISSION_CODE = "performance.periods.manage"
+
+
+@router.get("/form-rules")
+async def form_rules(site_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await require_site_permission(db, user, site_id, ASSIGN)
+    return (await evaluation_mapping.mapping(db, site_id))[0]
+
+
+@router.put("/form-rules")
+async def save_form_rules(site_id: int, changes: dict[str, int | None], db: AsyncSession = Depends(get_db),
+                          user: User = Depends(get_current_user)):
+    await require_site_permission(db, user, site_id, ASSIGN)
+    await evaluation_mapping.save_rules(db, site_id, changes)
+    return {"ok": True}
+
+
+@router.get("/readiness")
+async def readiness(site_id: int | None = None, db: AsyncSession = Depends(get_db),
+                    user: User = Depends(get_current_user)):
+    await require_site_permission(db, user, site_id, PERMISSION_CODE)
+    await require_site_permission(db, user, site_id, ASSIGN)
+    return await evaluation_mapping.mapping(db, site_id, preview=True)
+
+
+@router.post("/{period_id}/fill-missing")
+async def fill_missing(period_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    period = await _get_managed_period(db, user, period_id)
+    await require_site_permission(db, user, period.site_id, ASSIGN)
+    return await evaluation_mapping.fill_missing(db, period_id)
 
 
 @router.get("", response_model=list[EvaluationPeriodOut])
@@ -48,7 +80,7 @@ async def create_period(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """ایجاد دوره جدید (وضعیت draft)؛ نیازمند مجوز performance.periods.manage روی سایت دوره (403)."""
+    await require_site_permission(db, current_user, payload.site_id, ASSIGN)
     await require_site_permission(db, current_user, payload.site_id, PERMISSION_CODE)
     return await EvaluationPeriodService(db).create_period(payload.model_dump(), current_user.id)
 
@@ -68,6 +100,8 @@ async def update_period(
     if period is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="دوره ارزیابی موردنظر یافت نشد")
     await require_site_permission(db, current_user, period.site_id, PERMISSION_CODE)
+    if period.site_id != payload.site_id:
+        await require_site_permission(db, current_user, payload.site_id, PERMISSION_CODE)
     try:
         return await EvaluationPeriodService(db).update_period(period_id, payload.model_dump())
     except EvaluationPeriodError as e:

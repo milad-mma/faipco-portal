@@ -53,6 +53,7 @@ class EvaluationPeriod(Base, TimestampMixin):
     is_disabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # «بستن ارزیابی‌های انجام‌نشده» (Migration 149): انتساب‌های pending (حتی پیش‌نویس) از دسترس ارزیاب خارج و قفل؛
     # نتایج ثبت‌شده برای پرسنل می‌ماند و ارزیابی‌نشده‌ها پیام «ارزیابی انجام نشد» می‌بینند. با is_disabled جمع نمی‌شود.
+    fixed_roster: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     incomplete_closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
@@ -173,3 +174,20 @@ class EvaluationQuestionOption(Base, TimestampMixin):
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     question: Mapped["EvaluationQuestion"] = relationship(back_populates="options")
+
+
+class EvaluationFormRule(Base):
+    """Site-local employee override or department/position choice."""
+    __tablename__ = "evaluation_form_rules"
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    label: Mapped[str] = mapped_column(Text)
+    form_id: Mapped[int] = mapped_column(ForeignKey("evaluation_forms.id", ondelete="RESTRICT"))
+
+
+class EvaluationPeriodMember(Base):
+    """The original target and form, including employees awaiting an evaluator."""
+    __tablename__ = "evaluation_period_members"
+    period_id: Mapped[int] = mapped_column(ForeignKey("evaluation_periods.id", ondelete="CASCADE"), primary_key=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True)
+    form_id: Mapped[int] = mapped_column(ForeignKey("evaluation_forms.id", ondelete="RESTRICT"))

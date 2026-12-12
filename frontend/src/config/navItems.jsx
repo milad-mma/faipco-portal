@@ -255,6 +255,12 @@ export const NAV_ITEMS = [
         check: (u) => u?.can_manage_performance_forms,
       },
       {
+        label: "تخصیص فرم‌های ارزیابی",
+        path: "/performance/form-rules",
+        icon: <AccountTreeOutlinedIcon />,
+        check: (u) => u?.can_manage_performance_assignments,
+      },
+      {
         label: "دوره‌های ارزیابی",
         path: "/performance/periods",
         icon: <EventOutlinedIcon />,

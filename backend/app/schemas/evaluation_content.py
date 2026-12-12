@@ -36,6 +36,7 @@ class EvaluationPeriodOut(EvaluationPeriodIn):
     status: str
     created_by_user_id: int | None = None
     is_disabled: bool = False
+    fixed_roster: bool = False
     incomplete_closed: bool = False  # ارزیابی‌های انجام‌نشده بسته شده (نتایج ثبت‌شده در دسترس)
     # تعداد ارزیابی‌های منتشرشده (انتساب‌ها) و انجام‌شده؛ فقط در فهرست دوره‌ها پر می‌شود
     assignments_total: int = 0

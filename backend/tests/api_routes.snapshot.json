@@ -1,5 +1,5 @@
 {
-  "count": 584,
+  "count": 588,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -263,6 +263,8 @@
     "GET /api/v1/performance/my-shift-lead-evaluations",
     "GET /api/v1/performance/my-yearly-average",
     "GET /api/v1/performance/periods",
+    "GET /api/v1/performance/periods/form-rules",
+    "GET /api/v1/performance/periods/readiness",
     "GET /api/v1/performance/periods/{period_id}/assignment-scope-options",
     "GET /api/v1/performance/periods/{period_id}/assignment-scope-people",
     "GET /api/v1/performance/periods/{period_id}/assignments",
@@ -466,6 +468,7 @@
     "POST /api/v1/performance/forms/{form_id}/duplicate",
     "POST /api/v1/performance/managers/{manager_id}/targets",
     "POST /api/v1/performance/periods",
+    "POST /api/v1/performance/periods/{period_id}/fill-missing",
     "POST /api/v1/performance/periods/{period_id}/generate-assignments",
     "POST /api/v1/performance/reports/sites/{site_id}/compare/email",
     "POST /api/v1/performance/reports/sites/{site_id}/periods/{period_id}/email",
@@ -562,6 +565,7 @@
     "PUT /api/v1/performance/forms/{form_id}/status",
     "PUT /api/v1/performance/forms/{form_id}/title",
     "PUT /api/v1/performance/managers/{manager_id}/title",
+    "PUT /api/v1/performance/periods/form-rules",
     "PUT /api/v1/performance/periods/{period_id}",
     "PUT /api/v1/performance/periods/{period_id}/disabled",
     "PUT /api/v1/performance/periods/{period_id}/status",

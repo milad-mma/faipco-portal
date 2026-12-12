@@ -148,6 +148,12 @@ class EvaluationFormService:
         form = await self.db.get(EvaluationForm, form_id)
         if form is None:
             raise EvaluationFormError("فرم ارزیابی موردنظر یافت نشد")
+        if status == "draft" and form.status != EvaluationFormStatus.draft:
+            from app.models.evaluation_content import EvaluationPeriodMember, EvaluationFormRule
+            from app.models.evaluation_process import EvaluationAssignment
+            for model in (EvaluationPeriodMember, EvaluationFormRule, EvaluationAssignment):
+                if await self.db.scalar(select(model.form_id).where(model.form_id == form_id).limit(1)):
+                    raise EvaluationFormError("این فرم تخصیص یافته است. برای تغییر محتوا نسخه جدید بسازید.")
         try:
             form.status = EvaluationFormStatus(status)
         except ValueError:

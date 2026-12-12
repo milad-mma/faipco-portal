@@ -79,6 +79,13 @@ class EvaluationProcessError(Exception):
     pass
 
 
+def _released_period():
+    # Earlier periods retain their existing visibility rules.
+    return or_(EvaluationPeriod.fixed_roster.is_(False),
+               EvaluationPeriod.start_date <= func.now(),
+               EvaluationAssignment.status == EvaluationAssignmentStatus.completed)
+
+
 class EvaluationProcessService:
     """سرویس انجام ارزیابی و نمایش نتایج برای پرسنل."""
 
@@ -91,6 +98,10 @@ class EvaluationProcessService:
         period = await self.db.get(EvaluationPeriod, period_id)
         if period is None or period.is_disabled:
             raise EvaluationProcessError("این دوره ارزیابی غیرفعال شده و دیگر در دسترس نیست")
+        if period.fixed_roster and period.start_date.replace(
+            tzinfo=period.start_date.tzinfo or timezone.utc
+        ) > datetime.now(timezone.utc):
+            raise EvaluationProcessError("زمان شروع این دوره هنوز نرسیده است.")
         if period.incomplete_closed:
             raise EvaluationProcessError("ارزیابی‌های انجام‌نشده‌ی این دوره بسته شده و دیگر قابل انجام یا ویرایش نیست")
 
@@ -596,6 +607,7 @@ class EvaluationProcessService:
             .outerjoin(Evaluation, Evaluation.assignment_id == EvaluationAssignment.id)
             .where(EvaluationAssignment.evaluator_employee_id == employee_id,
                    EvaluationPeriod.is_disabled.is_(False),
+                   _released_period(),
                    or_(EvaluationPeriod.incomplete_closed.is_(False),
                        EvaluationAssignment.status == EvaluationAssignmentStatus.completed))
         )).one()
@@ -614,6 +626,7 @@ class EvaluationProcessService:
             .where(
                 EvaluationAssignment.evaluator_employee_id == evaluator_employee_id,
                 EvaluationPeriod.is_disabled.is_(False),
+                _released_period(),
                 # انجام‌نشده‌های دوره‌ی «بسته‌شده» دیده نمی‌شوند؛ ثبت‌شده‌ها (فقط مشاهده) می‌مانند
                 or_(
                     EvaluationPeriod.incomplete_closed.is_(False),
@@ -836,6 +849,7 @@ class EvaluationProcessService:
                 EvaluationAssignment.status == EvaluationAssignmentStatus.pending,
                 EvaluationPeriod.is_disabled.is_(False),
                 EvaluationPeriod.incomplete_closed.is_(False),
+                _released_period(),
             )
         )
         pending_count = len(pending_result.all())

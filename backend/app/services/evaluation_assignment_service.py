@@ -92,6 +92,8 @@ class EvaluationAssignmentService:
         period = await self.db.get(EvaluationPeriod, period_id)
         if period is None:
             raise EvaluationAssignmentError("دوره ارزیابی موردنظر یافت نشد")
+        if period.fixed_roster:
+            raise EvaluationAssignmentError("فرم و فهرست پرسنل در زمان ایجاد دوره تعیین شده‌اند.")
         form = await self.db.get(EvaluationForm, form_id)
         if form is None:
             raise EvaluationAssignmentError("فرم ارزیابی موردنظر یافت نشد")

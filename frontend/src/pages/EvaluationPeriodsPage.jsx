@@ -1,3 +1,6 @@
+import { apiClient } from "../api/client";
+import { Link } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { formatEvaluationScore } from "../utils/evaluationScore";
 /**
  * صفحه‌ی مدیریت دوره‌های ارزیابی عملکرد.
@@ -114,15 +117,74 @@ function PeriodDialog({ open, onClose, onSaved, sites, editingPeriod }) {
   );
 }
 
+function Readiness({ rows }) {
+  const [filter, setFilter] = useState("");
+  const [limit, show] = useState(25);
+  const groups = {
+    all: ["کل پرسنل فعال", rows],
+    ready: ["آماده", rows.filter(r => !r.exempt && r.form && r.reviewers.length)],
+    missing: ["بدون فرم", rows.filter(r => !r.exempt && !r.form)],
+    reviewer: ["بدون ارزیاب", rows.filter(r => !r.exempt && !r.reviewers.length)],
+    exempt: ["معاف", rows.filter(r => r.exempt)],
+  };
+  const selected = groups[filter]?.[1] || [];
+  return <Stack spacing={1}>
+    <Typography fontWeight={700}>پیش‌نمایش دوره</Typography>
+    <Stack direction="row" flexWrap="wrap" gap={1}>
+      {Object.entries(groups).map(([key,[title,list]]) => (
+        <Chip key={key} variant={filter===key ? "filled" : "outlined"}
+          color={list.length && key==="missing" ? "error" : list.length && key==="reviewer" ? "warning" : key==="ready" ? "success" : "default"}
+          label={title+" · "+list.length.toLocaleString("fa-IR")}
+          onClick={()=>{setFilter(filter===key?"":key);show(25);}}/>
+      ))}
+    </Stack>
+    {filter && <Box sx={{maxHeight:200,overflow:"auto"}}>
+      {selected.slice(0,limit).map(r=><Typography key={r.id} variant="body2" sx={{py:0.5}}>
+        {r.name} ({r.code}) · {r.site} / {r.department} / {r.title}
+      </Typography>)}
+      {selected.length>limit && <Button onClick={()=>show(limit+25)}>نمایش بیشتر</Button>}
+      {!selected.length && "موردی وجود ندارد."}
+    </Box>}
+    {groups.missing[1].length>0 && <Alert severity="error">
+      ابتدا برای همه افراد مشمول فرم فعال تعیین کنید. برای مشاهده اسامی روی «بدون فرم» بزنید.
+      <Button component={Link} to="/performance/form-rules" target="_blank">تخصیص فرم‌ها</Button>
+    </Alert>}
+    {groups.exempt[1].length===rows.length && <Alert severity="warning">فرد مشمولی یافت نشد.</Alert>}
+    {groups.reviewer[1].length>0 && <Alert severity="warning">برای افراد بدون ارزیاب، پس از اصلاح ساختار «تکمیل ارزیاب‌ها» را بزنید.</Alert>}
+    <Typography variant="caption">فهرست افراد و فرم‌ها هنگام ایجاد دوره ثبت می‌شود. تغییرات بعدی سمت و استخدام جدید به دوره بعدی می‌رسند. دوره با تاریخ شروع فعال می‌شود.</Typography>
+  </Stack>;
+}
+
 function PeriodDialogBody({ onClose, onSaved, sites, editingPeriod }) {
-  const [form, setForm] = useState(() => initialPeriodForm(editingPeriod));
+  const [form, setForm] = useState(() => {
+    const fields = initialPeriodForm(editingPeriod);
+    if (!editingPeriod && sites.length === 1) fields.site_id = sites[0].id;
+    return fields;
+  });
   const [error, setError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [preview, setPreview] = useState(null);
+  const [tick, refresh] = useState(0);
+  useEffect(() => {
+    if (editingPeriod) return;
+    let live = true;
+    setError("");
+    setPreview(null);
+    apiClient.get("/performance/periods/readiness", {params:{site_id:form.site_id||undefined}})
+      .then(({data})=>{if(live)setPreview(data);})
+      .catch(e=>{if(live)setError(e.response?.data?.detail || "دریافت پیش‌نمایش ناموفق بود.");});
+    return ()=>{live=false;};
+  }, [editingPeriod,form.site_id,tick]);
+  const blocked = !editingPeriod && (!preview?.some(r=>!r.exempt) || preview.some(r=>!r.exempt && !r.form));
   // به‌روزرسانی یک فیلد با شکل تابعی (بدون وابستگی به form کهنه در closure)
   const setField = (name, value) => setForm((prev) => ({ ...prev, [name]: value }));
 
   // payload دوره را می‌سازد (site_id خالی → null، تاریخ‌ها به ISO) و دوره را ایجاد یا ویرایش می‌کند
   async function handleSave() {
+    if (!form.start_date || !form.end_date || form.end_date <= form.start_date) {
+      setError("پایان دوره باید بعد از شروع آن باشد.");
+      return;
+    }
     setError("");
     setIsSaving(true);
     try {
@@ -150,10 +212,11 @@ function PeriodDialogBody({ onClose, onSaved, sites, editingPeriod }) {
   return (
     <>
       <DialogTitle>{editingPeriod ? "ویرایش دوره ارزیابی" : "دوره ارزیابی جدید"}</DialogTitle>
-      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1, "& > *": {flexShrink:0} }}>
         <TextField
           select
           label="سایت (اختیاری - خالی یعنی همه سایت‌ها)"
+          disabled={!!editingPeriod?.fixed_roster || isSaving}
           value={form.site_id}
           onChange={(e) => setField("site_id", e.target.value)}
         >
@@ -191,13 +254,17 @@ function PeriodDialogBody({ onClose, onSaved, sites, editingPeriod }) {
             onChange={(d) => setField("end_date", d)}
           />
         )}
-        {error && <Alert severity="error">{error}</Alert>}
+        {!editingPeriod && <>
+          {preview && <Readiness key={form.site_id} rows={preview}/>}
+          <Button disabled={isSaving} onClick={()=>refresh(tick+1)}>به‌روزرسانی پیش‌نمایش</Button>
+        </>}
+        {error && <Alert severity="error">{typeof error === "string" ? error : "اطلاعات دوره را بررسی کنید."}</Alert>}
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose} disabled={isSaving}>
           انصراف
         </Button>
-        <Button variant="contained" onClick={handleSave} disabled={isSaving || !form.title.trim()}>
+        <Button variant="contained" onClick={handleSave} disabled={blocked || isSaving || !form.title.trim()}>
           {isSaving ? "در حال ذخیره..." : "ذخیره"}
         </Button>
       </DialogActions>
@@ -270,7 +337,7 @@ function PublishedEvaluationsDialog({ period, onClose, onChanged }) {
         {/* حالت‌های فهرست: در حال بارگذاری، خالی، یا جدول ارزیابی‌ها */}
         {items === null ? null : items.length === 0 ? (
           <Typography variant="body2" color="text.secondary">
-            هنوز هیچ ارزیابی‌ای برای این دوره منتشر نشده (تولید انتساب انجام نشده).
+            هنوز ارزیابی‌ای برای این دوره منتشر نشده است.
           </Typography>
         ) : (
           <TableContainer>
@@ -422,7 +489,7 @@ function DeletePeriodDialog({ period, onClose, onDeleted }) {
   return (
     <Dialog open onClose={isDeleting ? undefined : onClose} fullWidth maxWidth="xs">
       <DialogTitle>حذف قطعی دوره ارزیابی</DialogTitle>
-      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1, "& > *": {flexShrink:0} }}>
         <Alert severity="error">
           دوره «{period.title}» و همه {period.assignments_total} ارزیابی منتشرشده‌اش (همراه پاسخ‌ها و نتایج)
           برای همیشه حذف می‌شوند و قابل‌برگشت نیستند. اگر فقط می‌خواهید در دسترس پرسنل نباشد، «غیرفعال» کنید.
@@ -528,7 +595,7 @@ function GenerateAssignmentsDialog({ open, onClose, period }) {
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>تولید انتساب ارزیابی برای «{period?.title}»</DialogTitle>
-      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1, "& > *": {flexShrink:0} }}>
         <Typography variant="body2" color="text.secondary">
           انتخاب کنید <b>چه کسانی ارزیابی شوند</b>. ارزیاب هر نفر از ساختار ارزیابی تعیین می‌شود (سرپرست واحد، مدیر یا
           سرشیفت)؛ مثلاً سرپرست هر واحد را مدیری ارزیابی می‌کند که در ساختار برای او تعیین شده است.
@@ -615,6 +682,15 @@ function GenerateAssignmentsDialog({ open, onClose, period }) {
  * صفحه‌ی اصلی دوره‌های ارزیابی.
  */
 export default function EvaluationPeriodsPage() {
+  const {user} = useAuth();
+  const assign = user?.can_manage_performance_assignments;
+  async function fillMissing(period) {
+    try {
+      const {data}=await apiClient.post("/performance/periods/"+period.id+"/fill-missing");
+      setToast(data.created.toLocaleString("fa-IR")+" انتساب جدید · "+data.remaining.toLocaleString("fa-IR")+" نفر بدون ارزیاب");
+      loadPeriods();
+    } catch(e) { setError(e.response?.data?.detail || "تکمیل ارزیاب‌ها ناموفق بود."); }
+  }
   const [sites, setSites] = useState([]);
   const [periods, setPeriods] = useState([]);
   const [error, setError] = useState("");
@@ -693,12 +769,12 @@ export default function EvaluationPeriodsPage() {
 
   return (
     <Box>
-      {/* سربرگ: عنوان صفحه و دکمه‌ی دوره‌ی جدید */}
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+      <Stack direction="row" flexWrap="wrap" gap={1} justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
         <Typography variant="h5" fontWeight={700}>
           دوره‌های ارزیابی
         </Typography>
-        <Button
+        {assign && <Button component={Link} to="/performance/form-rules">تخصیص فرم‌ها</Button>}
+        <Button disabled={!assign}
           variant="contained"
           startIcon={<AddOutlinedIcon />}
           onClick={() => {
@@ -710,6 +786,7 @@ export default function EvaluationPeriodsPage() {
         </Button>
       </Stack>
 
+      {!assign && <Alert severity="info">برای ساخت دوره جدید، مجوز مدیریت انتساب فرم‌ها نیز لازم است.</Alert>}
       {/* راهنمای مراحل کار با دوره‌ها */}
       <Accordion variant="outlined" sx={{ mb: 2 }}>
         <AccordionSummary expandIcon={<ExpandMoreOutlinedIcon />}>
@@ -719,49 +796,13 @@ export default function EvaluationPeriodsPage() {
           </Stack>
         </AccordionSummary>
         <AccordionDetails>
-          <Typography variant="body2" sx={{ mb: 1.5 }}>
-            <b>دوره ارزیابی</b> یعنی یک بازه زمانی مشخص (مثلاً «سه ماه اول ۱۴۰۵») که می‌خواهید توی همون
-            بازه، پرسنل ارزیابی بشن. خودِ دوره فقط یه اسم و یه تاریخ شروع/پایان داره - سوال‌ها و
-            امتیازها جای دیگه‌ای (فرم‌های ارزیابی) تعریف می‌شن.
+          <Typography variant="body2">
+            فرم‌های فعال را یک‌بار در «تخصیص فرم‌های ارزیابی» به سمت‌های هر واحد وصل کنید.
+            برای هر ماه یک دوره بسازید و پیش‌نمایش آن را بررسی کنید. فرم شخصی تا زمان لغو اولویت دارد.
+            ساخت دوره به مجوز مدیریت دوره و انتساب نیاز دارد. با ذخیره، دوره و انتساب‌ها هم‌زمان ساخته می‌شوند.
+            تکمیل ارزیاب‌ها فقط افراد بدون انتساب را با فرم همان دوره بررسی می‌کند.
+            برای دوره‌های قدیمی، تخصیص دستی همچنان در دسترس است.
           </Typography>
-          <Typography variant="body2" fontWeight={700} sx={{ mb: 1 }}>
-            مراحل کامل کار (به ترتیب):
-          </Typography>
-          <Stack component="ol" sx={{ pl: 2.5, m: 0 }} spacing={0.75}>
-            <Typography component="li" variant="body2">
-              یه دوره جدید بسازید (همین صفحه - دکمه «دوره جدید»).
-            </Typography>
-            <Typography component="li" variant="body2">
-              برید صفحه «فرم‌های ارزیابی» و یه فرم بسازید (سوال‌هایی که می‌خواید پرسیده بشه رو اونجا
-              تعریف می‌کنید - راهنمای کامل توی همون صفحه هست).
-            </Typography>
-            <Typography component="li" variant="body2">
-              برگردید همینجا، کنار همین دوره‌ای که ساختید دکمه «تولید انتساب» رو بزنید، انتخاب کنید <b>چه کسانی
-              ارزیابی بشن</b> و فرم رو انتخاب کنید:
-              <Stack component="ul" sx={{ pl: 2.5, m: 0, mt: 0.5 }} spacing={0.25}>
-                <Typography component="li" variant="body2">«همه‌ی پرسنل سایت»</Typography>
-                <Typography component="li" variant="body2">«پرسنل واحدهای انتخابی»</Typography>
-                <Typography component="li" variant="body2">
-                  «سرپرستان واحدها» (خالی گذاشتن واحدها = سرپرستان همه‌ی واحدها)
-                </Typography>
-                <Typography component="li" variant="body2">«افراد خاص»</Typography>
-              </Stack>
-              این گزینه‌ها فقط ارزیابی‌شونده‌ها رو مشخص می‌کنن؛ ارزیاب هر نفر رو سیستم خودش از «ساختار ارزیابی»
-              (سرپرست واحد/مدیر/سرشیفت) پیدا می‌کنه. مثلاً سرپرست هر واحد رو همون مدیری ارزیابی می‌کنه که توی ساختار
-              برای او تعیین شده.
-            </Typography>
-            <Typography component="li" variant="body2">
-              اگه برای گروه‌های مختلف فرم‌های متفاوت می‌خواید (مثلاً یه فرم برای سرپرست‌ها و یه فرم برای بقیه): اول
-              «همه‌ی پرسنل سایت» رو با فرم عمومی بسازید، بعد هر گروه خاص رو با فرم خودش. هر بار فقط به همون گروه دست
-              زده می‌شه؛ اگه کسی از اون گروه قبلاً با فرم دیگه‌ای انتساب گرفته و ارزیابیش هنوز شروع نشده، انتسابش به
-              فرم جدید منتقل می‌شه. ارزیابی شروع‌شده یا ثبت‌شده هیچ‌وقت حذف نمی‌شه.
-            </Typography>
-            <Typography component="li" variant="body2">
-              همین. از این به بعد، سرپرست‌ها و مدیرها از داشبورد خودشون (کارت «ارزیابی عملکرد») وارد
-              می‌شن و ارزیابی پرسنل‌شون رو انجام می‌دن. اجرای دوباره‌ی «تولید انتساب» (مثلاً بعد از اضافه شدن
-              پرسنل جدید یا تغییر ساختار) چیزی رو تکراری نمی‌سازه.
-            </Typography>
-          </Stack>
           <Typography variant="body2" sx={{ mt: 1.5 }}>
             <b>چه کسانی ارزیابی نمی‌شن:</b> پرسنل معاف از ارزیابی و پرسنلی که در کاراوب غیرفعال‌اند یا قطع همکاری
             کرده‌اند. غیرفعال بودن حساب کاربری یک نفر در پرتال روی ارزیابی شدن او اثری نداره.
@@ -886,9 +927,10 @@ export default function EvaluationPeriodsPage() {
                     <Button size="small" color="error" onClick={() => handleDelete(period)}>
                       حذف
                     </Button>
-                    <Button size="small" variant="outlined" onClick={() => setGenerateDialogPeriod(period)}>
-                      تولید انتساب
-                    </Button>
+                    {assign && (period.fixed_roster
+                      ? <Button size="small" variant="outlined" disabled={period.is_disabled || period.incomplete_closed || ["closed","archived"].includes(period.status)}
+                          onClick={() => fillMissing(period)}>تکمیل ارزیاب‌ها</Button>
+                      : <Button size="small" variant="outlined" onClick={() => setGenerateDialogPeriod(period)}>تخصیص دستی</Button>)}
                   </Stack>
                 </TableCell>
               </TableRow>
