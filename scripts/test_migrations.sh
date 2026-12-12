@@ -33,7 +33,7 @@ TEST_URL="$(echo "$REAL_URL" | sed -E "s#/[^/?]+(\?.*)?\$#/$TEST_DB\1#")"
 
 run_psql() {
   if [ "$(id -u)" = "0" ] && id "$PG_SUPERUSER" >/dev/null 2>&1; then
-    su - "$PG_SUPERUSER" -c "psql -v ON_ERROR_STOP=1 -q $*"
+    runuser -u "$PG_SUPERUSER" -- psql -v ON_ERROR_STOP=1 -q "$@"
   else
     psql -v ON_ERROR_STOP=1 -q "$@"
   fi
@@ -41,12 +41,12 @@ run_psql() {
 
 cleanup() {
   log "حذف دیتابیس موقت $TEST_DB"
-  run_psql -c "\"DROP DATABASE IF EXISTS $TEST_DB\"" >/dev/null 2>&1 || true
+  run_psql -c "DROP DATABASE IF EXISTS $TEST_DB" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
 log "ساخت دیتابیس موقت $TEST_DB (مالک: $DB_USER)"
-run_psql -c "\"CREATE DATABASE $TEST_DB OWNER $DB_USER\""
+run_psql -c "CREATE DATABASE $TEST_DB OWNER $DB_USER"
 
 cd "$BACKEND_DIR"
 # shellcheck disable=SC1091
@@ -67,7 +67,7 @@ alembic downgrade -1 >/tmp/migtest_down.log 2>&1 || { cat /tmp/migtest_down.log;
 alembic upgrade head >/tmp/migtest_up2.log 2>&1 || { cat /tmp/migtest_up2.log; fail "upgrade مجدد شکست خورد"; }
 log "✓ آخرین Migration برگشت‌پذیر است"
 
-TABLES="$(run_psql -d "$TEST_DB" -tAc "\"SELECT count(*) FROM information_schema.tables WHERE table_schema='public'\"")"
+TABLES="$(run_psql -d "$TEST_DB" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")"
 log "✓ $TABLES جدول ساخته شد"
 deactivate
 echo -e "\033[1;32m[migtest] همه تست‌های Migration موفق بودند\033[0m"
