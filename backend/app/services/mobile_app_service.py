@@ -1123,61 +1123,84 @@ def linked_device_ids():
 
 
 
+def latest_device_ids():
+    # Retain the newest registration even when revoked. Never reactivate an older install.
+    return select(func.max(MobileDevice.id)).where(
+        MobileDevice.employee_id.is_not(None)).group_by(MobileDevice.employee_id).correlate(None)
+
+
 def admin_device_rows(site_ids):
-    stmt = select(Employee, MobileDevice, Site.name).select_from(Employee).outerjoin(
-        MobileDevice, (MobileDevice.employee_id == Employee.id) & MobileDevice.id.in_(linked_device_ids())
-    ).outerjoin(Site, Site.id == Employee.site_id).where(
-        Employee.is_active.is_(True), Employee.is_enabled.is_(True)
-    )
-    if site_ids is not None:
-        stmt = stmt.where(Employee.site_id.in_(site_ids))
-    return stmt
-
-
-def admin_installation_rows(site_ids):
-    # One row per installation, even if it was paired with multiple accounts.
-    latest = select(func.max(MobileDevice.id)).group_by(MobileDevice.device_uid)
     stmt = select(Employee, MobileDevice, Site.name, MobileDevice.id.in_(linked_device_ids())).select_from(
-        MobileDevice
-    ).outerjoin(Employee, Employee.id == MobileDevice.employee_id).outerjoin(Site, Site.id == Employee.site_id).where(
-        MobileDevice.id.in_(latest),
-        MobileDevice.employee_id.is_(None) | (Employee.is_active.is_(True) & Employee.is_enabled.is_(True)),
-    )
+        Employee).outerjoin(MobileDevice, (MobileDevice.employee_id == Employee.id) &
+                            MobileDevice.id.in_(latest_device_ids())).outerjoin(Site, Site.id == Employee.site_id).where(
+        Employee.is_active.is_(True), Employee.is_enabled.is_(True))
     return stmt if site_ids is None else stmt.where(Employee.site_id.in_(site_ids))
 
 
 def admin_platform_employees(site_ids, status):
     from app.models.user_session import UserSession
-
-    sessions = select(UserSession.id).join(User, User.id == UserSession.user_id).where(User.employee_id == Employee.id)
-    if status == "iphone":
-        criterion = sessions.where(UserSession.user_agent.ilike("%iphone%")).exists()
-    else:
-        android = sessions.where(UserSession.user_agent.ilike("%android%")).exists()
-        used_app = sessions.where(UserSession.client_app == "android").exists()
-        registered = select(MobileDevice.id).where(MobileDevice.employee_id == Employee.id).exists()
-        criterion = android & ~used_app & ~registered
+    mobile = select(UserSession.user_agent).join(User, User.id == UserSession.user_id).where(
+        User.employee_id == Employee.id, UserSession.user_agent.ilike("%iphone%") |
+        UserSession.user_agent.ilike("%android%")).order_by(
+        UserSession.last_seen_at.desc(), UserSession.id.desc()).limit(1).scalar_subquery()
+    criterion = mobile.ilike("%iphone%")
+    if status == "no_install_record":
+        criterion = ~select(MobileDevice.id).where(MobileDevice.employee_id == Employee.id).exists()
     stmt = select(Employee, Site.name).join(Site, Site.id == Employee.site_id).where(
-        Employee.is_active.is_(True), Employee.is_enabled.is_(True), criterion
-    )
+        Employee.is_active.is_(True), Employee.is_enabled.is_(True), criterion)
     return stmt if site_ids is None else stmt.where(Employee.site_id.in_(site_ids))
 
 
-async def count_devices_by_health(db: AsyncSession, site_ids: set[int] | None) -> dict:
-    stmt = admin_device_rows(site_ids).with_only_columns(
-        func.count(func.distinct(Employee.id)), func.count(MobileDevice.id),
-        func.count(Employee.id).filter(MobileDevice.id.is_(None)),
-    )
-    employees, linked, missing = (await db.execute(stmt)).one()
-    if site_ids is None:
-        linked += await db.scalar(select(func.count(MobileDevice.id)).where(
-            MobileDevice.employee_id.is_(None), MobileDevice.id.in_(linked_device_ids())
-        ))
-    counts = {"healthy": linked, "unhealthy": missing, "active_employees": employees}
-    for key, query in (
-        ("installed", admin_installation_rows(site_ids)),
-        ("no_install_record", admin_platform_employees(site_ids, "no_install_record")),
-        ("iphone", admin_platform_employees(site_ids, "iphone")),
-    ):
-        counts[key] = await db.scalar(select(func.count()).select_from(query.subquery()))
-    return counts
+async def admin_snapshot(db, sites, term="", settings=None, policy=None):
+    from sqlalchemy import or_
+    cfg = settings or await get_mobile_settings(db)
+    required = policy if policy is not None else (await permission_policy(db))["required"]
+    cutoff = _now() - timedelta(days=cfg.status_stale_days)
+    query = admin_device_rows(sites)
+    if term:
+        pattern = f"%{term}%"
+        query = query.where(or_(Employee.first_name.ilike(pattern), Employee.last_name.ilike(pattern),
+                                Employee.personnel_code.ilike(pattern), MobileDevice.model.ilike(pattern)))
+    iphone = set(await db.scalars(admin_platform_employees(sites, "iphone").with_only_columns(Employee.id)))
+    exempt = set(await db.scalars(select(MobileAppExemption.employee_id).join(
+        Employee, Employee.id == MobileAppExemption.employee_id).where(
+        Employee.site_id.in_(sites) if sites is not None else True)))
+    rows = []
+    for emp, dev, name, linked in await db.execute(query.order_by(
+            MobileDevice.created_at.desc().nullslast(), Employee.id)):
+        flags = {"healthy" if linked else "unhealthy"}
+        if emp.id in iphone:
+            flags.add("iphone")
+        if emp.id in exempt:
+            flags.add("exempt")
+        if dev is None:
+            flags.add("no_install_record")
+        elif linked:
+            stamp = dev.status_reported_at
+            if not stamp or stamp.replace(tzinfo=timezone.utc) < cutoff:
+                flags.add("stale")
+            else:
+                flags.add("installed")
+                if cfg.min_version_code and (dev.app_version_code or 0) < cfg.min_version_code:
+                    flags.add("outdated")
+                grants = dict(notifications=dev.perm_notifications, coarse_location=dev.perm_coarse_location or
+                              dev.perm_fine_location, fine_location=dev.perm_fine_location,
+                              background_location=dev.perm_background_location, location_enabled=dev.location_enabled,
+                              battery_unrestricted=dev.battery_unrestricted, keep_permissions=dev.keep_permissions)
+                if any(need and not grants.get(k) for k, need in required.items()):
+                    flags.add("incomplete")
+        rows.append((emp, dev, name, bool(linked), flags))
+    return rows
+
+
+async def count_devices_by_health(db, site_ids, **options):
+    rows = await admin_snapshot(db, site_ids, **options)
+    counts = {key: sum(key in flags for *_, flags in rows) for key in (
+        "healthy", "unhealthy", "installed", "stale", "no_install_record", "iphone",
+        "incomplete", "outdated", "exempt")}
+    versions = {}
+    for _, dev, _, _, flags in rows:
+        if "installed" in flags:
+            version = f"{dev.app_version_name or 'نامشخص'} ({dev.app_version_code or 0})"
+            versions[version] = versions.get(version, 0) + 1
+    return dict(counts, active_employees=len(rows), versions=versions)

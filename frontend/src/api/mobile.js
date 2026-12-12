@@ -32,8 +32,8 @@ export const APK_DOWNLOAD_PATH = "/api/v1/mobile/app/download";
 
 // ---------- پنل
 
-export async function fetchMobileSummary(siteId) {
-  const { data } = await apiClient.get("/mobile/summary", { params: siteId ? { site_id: siteId } : {} });
+export async function fetchMobileSummary(siteId, search) {
+  const { data } = await apiClient.get("/mobile/summary", { params: { site_id: siteId || undefined, search: search || undefined } });
   return data;
 }
 

@@ -1,5 +1,5 @@
 {
-  "count": 574,
+  "count": 575,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -431,6 +431,7 @@
     "POST /api/v1/mobile/device/events",
     "POST /api/v1/mobile/device/notifications/{item_id}/{action}",
     "POST /api/v1/mobile/device/status",
+    "POST /api/v1/mobile/device/work-windows",
     "POST /api/v1/mobile/devices/register",
     "POST /api/v1/mobile/devices/{device_id}/revoke",
     "POST /api/v1/mobile/exemptions",

@@ -21,7 +21,7 @@ import logging
 from datetime import datetime, timezone, timedelta, date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user
@@ -617,17 +617,36 @@ async def work_connection_report(
         filters.append(Employee.id == employee_id)
     last = func.max(p.disconnected_at)
     duration = func.sum(p.duration_seconds)
+    recent = now - timedelta(seconds=45)
+    confirmed = func.max(case(((p.last_seen_at.is_not(None)) & (p.work_shift_end > now),
+                               p.disconnected_at), else_=None))
+    online = case(((confirmed == last) & (last >= recent), 1), else_=0)
     stmt = (select(Employee.id, Employee.first_name, Employee.last_name, Employee.personnel_code,
-                   duration.label("seconds"), last.label("last_seen"))
+                   duration.label("seconds"), online.label("live"))
             .join(p, p.employee_id == Employee.id).where(*filters)
             .group_by(Employee.id, Employee.first_name, Employee.last_name, Employee.personnel_code))
-    recent = now - timedelta(minutes=6)
     if only_online:
-        stmt = stmt.having(last >= recent)
+        stmt = stmt.having(online == 1)
     total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = await db.execute(stmt.order_by(duration.desc(), Employee.id).offset((page-1)*page_size).limit(page_size))
-    return {"total": total, "items": [
-        {"id": r.id, "employee_name": f"{r.first_name} {r.last_name}", "personnel_code": r.personnel_code,
-         "duration_seconds": r.seconds, "last_seen_at": r.last_seen,
-         "is_online_now": r.last_seen.replace(tzinfo=timezone.utc) >= recent}
-        for r in rows]}
+    rows = list(await db.execute(stmt.order_by(online.desc(), duration.desc(), Employee.id)
+                                 .offset((page-1)*page_size).limit(page_size)))
+    grouped = {r.id: [] for r in rows}
+    if rows:
+        detail = (select(p).join(Employee, Employee.id == p.employee_id)
+                  .where(*filters, p.employee_id.in_(grouped.keys())).order_by(p.connected_at.desc()))
+        for session in await db.scalars(detail):
+            grouped[session.employee_id].append(dict(
+                start=session.connected_at, end=session.disconnected_at, seconds=session.duration_seconds,
+                ended=session.last_seen_at is None or session.work_shift_end.replace(tzinfo=timezone.utc) <= now,
+                shift_end=session.work_shift_end))
+    items = []
+    for r in rows:
+        parts = grouped[r.id]
+        if not parts:
+            continue
+        latest = parts[0]
+        items.append(dict(id=r.id, employee_name=f"{r.first_name} {r.last_name}",
+                          personnel_code=r.personnel_code, duration_seconds=sum(x["seconds"] for x in parts),
+                          last_seen_at=latest["end"], is_online_now=bool(r.live) and not latest["ended"],
+                          intervals=parts))
+    return {"total": total, "server_time": now, "items": items}

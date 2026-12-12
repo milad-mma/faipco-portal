@@ -128,9 +128,12 @@ export default function MobileDevicesPage() {
 
 // ---------------------------------------------------------------- گوشی‌ها
 
-function StatTile({ label, value, tone }) {
+function StatTile({ label, value, tone, active, onClick }) {
   return (
-    <Card variant="outlined" sx={{ p: 2, borderRadius: 2, height: "100%" }}>
+    <Card component="button" type="button" aria-pressed={active} onClick={onClick} variant="outlined"
+      sx={{ p: 2, borderRadius: 2, height: "100%", width: "100%", cursor: "pointer",
+        textAlign: "start", borderColor: active ? "primary.main" : "divider",
+        bgcolor: active ? "action.selected" : "background.paper", "&:hover": { bgcolor: "action.hover" } }}>
       <Typography variant="caption" color="text.secondary">
         {label}
       </Typography>
@@ -146,11 +149,15 @@ function StatTile({ label, value, tone }) {
 }
 
 const DEVICE_STATUS = [
-  ["installed", "نصب‌های ثبت‌شدهٔ اپ اندروید"],
-  ["no_install_record", "پرسنل اندرویدی بدون سابقهٔ نصب اپ"],
-  ["healthy", "گوشی‌های متصل به حساب", "success"],
-  ["unhealthy", "پرسنل بدون گوشی اندرویدی متصل", "warning"],
-  ["iphone", "پرسنل با سابقهٔ ورود از آیفون"],
+  ["installed", "نصب‌های تأییدشده", "success"],
+  ["stale", "متصل بدون گزارش تازه", "warning"],
+  ["no_install_record", "بدون سابقهٔ ثبت اپ"],
+  ["healthy", "متصل به حساب"],
+  ["unhealthy", "بدون اتصال معتبر", "warning"],
+  ["incomplete", "دسترسی الزامی ناقص", "warning"],
+  ["outdated", "نیازمند به‌روزرسانی", "warning"],
+  ["iphone", "آخرین نشست موبایلی با آیفون"],
+  ["exempt", "معاف از الزام اپ"],
 ];
 
 function DevicesTab() {
@@ -170,7 +177,7 @@ function DevicesTab() {
     setError("");
     try {
       const [s, d] = await Promise.all([
-        fetchMobileSummary(siteId),
+        fetchMobileSummary(siteId, search),
         fetchMobileDevices({ siteId, search, health, includeRevoked }),
       ]);
       if (request !== generation.current) return;
@@ -209,11 +216,11 @@ function DevicesTab() {
     <Stack spacing={2}>
       <Grid container spacing={1.5}>
         <Grid item xs={6} md={3}>
-          <StatTile label="پرسنل فعال" value={summary?.active_employees} />
+          <StatTile label="پرسنل فعال" value={summary?.active_employees} active={!health} onClick={() => setHealth("")} />
         </Grid>
         {DEVICE_STATUS.map(([key, label, tone]) => (
           <Grid item xs={6} md={3} key={key}>
-            <StatTile label={label} value={summary?.[key]} tone={tone} />
+            <StatTile label={label} value={summary?.[key]} tone={tone} active={key === health} onClick={() => setHealth(key === health ? "" : key)} />
           </Grid>
         ))}
         <Grid item xs={6} md={3}>
@@ -234,9 +241,15 @@ function DevicesTab() {
       </Grid>
 
       <Typography variant="body2" color="text.secondary">
-        هر شناسهٔ نصب ثبت‌شده یک‌بار شمرده می‌شود. «بدون سابقهٔ نصب» یعنی پرسنل با مرورگر اندروید وارد شده‌اند و پرتال از اپ آن‌ها سابقهٔ ورود یا ثبت دستگاه ندارد.
-        آیفون از مشخصات مرورگر هنگام ورود شناسایی می‌شود. اتصال، اعتبار ارتباط گوشی با حساب را نشان می‌دهد؛ زمان آخرین گزارش را جداگانه ببینید.
+        هر نفر فقط با آخرین نصب ثبت‌شده شمرده می‌شود. نصب تأییدشده یعنی اتصال معتبر به حساب همراه با گزارش گوشی در {fa(summary?.stale_days ?? 3)} روز اخیر.
+        نبود گزارش می‌تواند به دلیل حذف اپ، خاموشی گوشی یا محدودیت پس‌زمینه باشد. گروه‌ها هم‌پوشانی دارند.
       </Typography>
+      {summary?.installed > 0 && <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+        <Typography variant="body2">نسخه‌های تأییدشده</Typography>
+        {Object.entries(summary.versions || {}).map(([version, n]) => (
+          <Chip key={version} variant="outlined" label={`${version} · ${fa(n)} نفر · ${fa(Math.round(100*n/summary.installed))}٪`} />
+        ))}
+      </Stack>}
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
@@ -272,12 +285,11 @@ function DevicesTab() {
         <FormControlLabel
           control={
             <Switch
-              disabled={!!health}
-              checked={!health && includeRevoked}
+              checked={includeRevoked}
               onChange={(e) => setIncludeRevoked(e.target.checked)}
             />
           }
-          label="باطل‌شده‌ها هم"
+          label="نمایش سوابق نصب"
         />
         <Button
           startIcon={<RefreshIcon />}
@@ -351,13 +363,26 @@ function DevicesTab() {
                           </Typography>
                         </TableCell>
                         <TableCell sx={{ maxWidth: 320 }}>
-                          {["iphone", "no_install_record"].includes(d.row_kind) ? "—" : d.revoked_at ? (
+                          {d.revoked_at ? (
                             <Chip size="small" label="باطل‌شده" />
                           ) : d.healthy ? (
                             <Chip size="small" color="success" label="متصل" />
                           ) : (
                             <Chip size="small" color="warning" label="بدون اتصال" />
                           )}
+                          <Stack spacing={0.5} sx={{ mt: 0.5 }} alignItems="start">
+                            {DEVICE_STATUS.filter(([key]) => !["healthy", "unhealthy"].includes(key) && d.flags?.includes(key))
+                              .map(([key, label, tone]) => <Chip key={key} size="small" color={tone || "default"} variant="outlined" label={label} />)}
+                          </Stack>
+                          {includeRevoked && d.id && <details style={{ marginTop: 8 }}>
+                            <summary style={{ cursor: "pointer" }}>سوابق نصب ({fa((d.history?.length || 0) + 1)})</summary>
+                            <Typography variant="caption">آخرین ثبت · {faDateTime(d.created_at)}</Typography>
+                            {d.history?.map((h, i) => <Box key={i} sx={{ borderTop: 1, borderColor: "divider", my: 1 }}>
+                              {h.model || "—"} · {h.version || "—"}<br />
+                              {faDateTime(h.registered)}
+                              {h.revoked && <Typography variant="caption" display="block">ابطال · {faDateTime(h.revoked)} · {h.reason}</Typography>}
+                            </Box>)}
+                          </details>}
                         </TableCell>
                         <TableCell sx={{ minWidth: 180, maxWidth: 320 }}>
                           {d.id == null ? "—" : !d.status_reported_at ? "هنوز گزارشی نرسیده" : (
@@ -372,10 +397,11 @@ function DevicesTab() {
                                 keep_permissions: "حفظ دسترسی‌ها",
                               }).map(([key, label]) => {
                                 const required = summary?.permission_requirements?.[key.replace(/^perm_/, "")];
+                                const grant = key === "perm_coarse_location" && d.perm_fine_location ? true : d[key];
                                 return (
                                 <Chip key={key} size="small" variant="outlined"
-                                  color={d[key] === true ? "success" : required && d[key] === false ? "warning" : "default"}
-                                  label={`${label} · ${d[key] == null ? "نامشخص" : d[key] ? "فعال" : "غیرفعال"}`} />
+                                  color={grant === true ? "success" : required && grant === false ? "warning" : "default"}
+                                  label={`${label} · ${grant == null ? "نامشخص" : grant ? "فعال" : "غیرفعال"}`} />
                                 );
                               })}
                             </Stack>

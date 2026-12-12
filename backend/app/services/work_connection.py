@@ -123,7 +123,10 @@ def merge(parts):
 
 
 async def store(db, employee_id, intervals, allowed, now):
-    by_day = {}
+    # Reconcile recent clock-outs even if no new connected time is eligible.
+    by_day = {(day, stop): [] for _, end, day, stop in allowed
+              if now - timedelta(minutes=10) <= end < now}
+    closed = set()
     for start, end, day, stop in allowed:
         for item in intervals:
             if not 1000 <= item.end_ms - item.start_ms <= 90000:
@@ -131,6 +134,8 @@ async def store(db, employee_id, intervals, allowed, now):
             a = max(start, datetime.fromtimestamp(item.start_ms / 1000, UTC), now - timedelta(days=1))
             b = min(end, datetime.fromtimestamp(item.end_ms / 1000, UTC), now)
             if (b - a).total_seconds() >= 1:
+                if item.ended or (b == end and end < now):
+                    closed.add(b)
                 by_day.setdefault((day, stop), []).append((a, b))
     if not by_day:
         return 0
@@ -146,12 +151,16 @@ async def store(db, employee_id, intervals, allowed, now):
         verified = [(max(a, start), min(b, end)) for a, b in old
                     for start, end, key, _ in allowed if key == day]
         combined = merge(verified + parts)
-        if combined == old:
+        # NULL last_seen_at denotes a confirmed end for network rows only.
+        closed.update(b for (_, b), row in zip(old, existing) if row.last_seen_at is None)
+        closed.update(end for _, end, key, _ in allowed if key == day and end < now)
+        if combined == old and all((b in closed) == (row.last_seen_at is None)
+                                   for (_, b), row in zip(old, existing)):
             continue
         for i, (a, b) in enumerate(combined):
             row = existing[i] if i < len(existing) else PresenceSession(
                 employee_id=employee_id, kind="work_net", source="network", work_shift_day=day)
-            row.connected_at, row.last_seen_at, row.disconnected_at = a, b, b
+            row.connected_at, row.last_seen_at, row.disconnected_at = a, None if b in closed else b, b
             row.work_shift_end = stop
             row.duration_seconds = int((b-a).total_seconds())
             db.add(row)

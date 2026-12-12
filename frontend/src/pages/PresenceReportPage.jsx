@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import JalaliDateTimePicker from "../components/JalaliDateTimePicker";
+import JalaliCalendarField from "../components/JalaliCalendarField";
+import { jalaliToGregorian } from "../utils/jalaliDate";
+import { Fragment } from "react";
 import PillTabs from "../components/PillTabs";
 import {
   Alert,
@@ -10,7 +12,7 @@ import {
   Pagination,
   Stack,
   Switch,
-  Button,
+  Paper,
   Table,
   TableBody,
   TableCell,
@@ -50,7 +52,7 @@ export default function PresenceReportPage() {
   const [kind, setKind] = useState("app"); // "app" = آنلاین در پرتال، "gps" = آنلاین در محیط کار
 
   const [shiftDate, setShiftDate] = useState(null);
-  const [pickerKey, setPickerKey] = useState(0);
+
   // بارگذاری جلسات حضور با فیلترها و صفحه فعلی
   useEffect(() => {
     let current = true;
@@ -58,21 +60,24 @@ export default function PresenceReportPage() {
     let timer;
     async function refresh() {
       try {
+        const picked = shiftDate && jalaliToGregorian(...shiftDate.split("/").map(Number));
         const data = await (kind === "app" ? fetchPresenceSessions : fetchWorkConnection)({
           // The picker returns local midnight. UTC conversion could shift the requested day.
-          shiftDate: shiftDate && [shiftDate.getFullYear(), shiftDate.getMonth() + 1, shiftDate.getDate()]
+          shiftDate: picked && [picked.getFullYear(), picked.getMonth() + 1, picked.getDate()]
             .map(n => String(n).padStart(2, "0")).join("-"),
           page, pageSize: PAGE_SIZE, employeeId: selectedEmployee?.id,
           siteId: selectedSiteId, onlyOnline, kind });
         if (current) {
-          setSessions(data.items);
+          setSessions(kind === "app" ? data.items : data.items.map(row => ({
+            ...row, clockOffset: Date.parse(data.server_time) - Date.now(),
+          })));
           setTotal(data.total);
           setRefreshError(false);
         }
       } catch {
         if (current) setRefreshError(true);
       } finally {
-        if (current) timer = setTimeout(refresh, 15000);
+        if (current) timer = setTimeout(refresh, kind === "gps" ? 5000 : 15000);
       }
     }
     refresh();
@@ -129,21 +134,13 @@ export default function PresenceReportPage() {
           label="فیلتر بر اساس پرسنل"
         />
         {kind === "gps" && (
-          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="flex-end">
-            <JalaliDateTimePicker
-              key={pickerKey}
-              clearable
-              label="تاریخ شروع شیفت"
-              value={shiftDate}
-              onChange={(date) => { setShiftDate(date); setPage(1); }}
+          <Box sx={{ minWidth: 210 }}>
+            <JalaliCalendarField
+              label="تاریخ شروع شیفت" value={shiftDate} disableFuture
+              resetLabel="بازگشت به شیفت جاری"
+              onChange={(date) => { setShiftDate(date); setOnlyOnline(false); setPage(1); }}
             />
-            <Button onClick={() => {
-              setShiftDate(null);
-              setPickerKey(k => k + 1);
-              setOnlyOnline(false);
-              setPage(1);
-            }}>بازگشت به شیفت‌های جاری</Button>
-          </Stack>
+          </Box>
         )}
         <FormControlLabel
           control={
@@ -155,13 +152,13 @@ export default function PresenceReportPage() {
               }}
             />
           }
-          label={kind === "gps" ? "فقط ارتباط‌های تأییدشده در ۶ دقیقهٔ اخیر" : "فقط کسانی که همین الان آنلاین‌اند"}
+          label="فقط کسانی که همین الان آنلاین‌اند"
         />
       </Stack>
 
       {kind === "gps" && <Alert severity="info" sx={{ mb: 2 }}>
         {shiftDate
-          ? `شیفت‌هایی که در تاریخ ${shiftDate.toLocaleDateString("fa-IR")} شروع شده‌اند نمایش داده می‌شوند.`
+          ? `شیفت‌هایی که در تاریخ ${shiftDate.replace(/\d/g, d => "۰۱۲۳۴۵۶۷۸۹"[d])} شروع شده‌اند نمایش داده می‌شوند.`
           : "شیفت‌هایی که هنوز تمام نشده‌اند نمایش داده می‌شوند. برای دیدن شیفت‌های قبلی، تاریخ شروع شیفت را انتخاب کنید."}
         {" "}مدت اتصال نشان می‌دهد گوشی در زمان حضور ثبت‌شدهٔ فرد چه مدت به اینترنت وصل بوده است.
       </Alert>}
@@ -182,22 +179,7 @@ export default function PresenceReportPage() {
             }}
           >
             {kind === "gps" ? (
-              <Table size="small">
-                <TableHead><TableRow>
-                  <TableCell>پرسنل</TableCell><TableCell>کد پرسنلی</TableCell>
-                  <TableCell>مدت اتصال (ساعت، دقیقه، ثانیه)</TableCell><TableCell>آخرین اتصال تأییدشده</TableCell>
-                </TableRow></TableHead>
-                <TableBody>{sessions.map((s) => {
-                  const n = s.duration_seconds;
-                  const duration = [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60]
-                    .map(v => String(v).padStart(2, "0")).join(":");
-                  return <TableRow key={s.id}>
-                    <TableCell>{s.employee_name}</TableCell><TableCell>{s.personnel_code}</TableCell>
-                    <TableCell sx={monoFontSx}><bdi dir="ltr">{duration}</bdi></TableCell>
-                    <TableCell>{new Date(s.last_seen_at).toLocaleString("fa-IR", { timeZone: "Asia/Tehran" })}</TableCell>
-                  </TableRow>;
-                })}</TableBody>
-              </Table>
+              <WorkTable rows={sessions} liveOnly={onlyOnline} />
             ) : (
             <Table size="small">
               <TableHead>
@@ -298,4 +280,74 @@ export default function PresenceReportPage() {
 
     </Box>
   );
+}
+
+function workTime(value) {
+  return new Date(value).toLocaleTimeString("fa-IR", { timeZone: "Asia/Tehran", hour12: false });
+}
+function workStamp(value) {
+  return new Date(value).toLocaleString("fa-IR", { timeZone: "Asia/Tehran", hour12: false });
+}
+function durationText(seconds) {
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(v => String(v).padStart(2, "0")).join(":");
+}
+
+function WorkTable({ rows, liveOnly }) {
+  const [expanded, setExpanded] = useState(null);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <Table size="small">
+    <TableHead><TableRow>
+      {["پرسنل", "وضعیت", "شروع اتصال فعلی", "مدت اتصال فعلی", "مجموع شیفت", "آخرین تأیید"].map(label =>
+        <TableCell key={label} sx={{ whiteSpace: "nowrap" }}>{label}</TableCell>)}
+    </TableRow></TableHead>
+    <TableBody>{rows.map(row => {
+      const current = row.intervals[0];
+      const clock = now + row.clockOffset;
+      const age = Math.max(0, clock - Date.parse(current.end));
+      const ended = current.ended || clock >= Date.parse(current.shift_end);
+      const live = !ended && row.is_online_now && age < 45000;
+      if (liveOnly && !live) return null;
+      const extra = live ? Math.floor(age / 1000) : 0;
+      const open = expanded === row.id;
+      const toggle = () => setExpanded(open ? null : row.id);
+      return <Fragment key={row.id}>
+        <TableRow hover selected={open} tabIndex={0} aria-expanded={open}
+          onClick={toggle} onKeyDown={e => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+          }} sx={{ cursor: "pointer", "& td": { whiteSpace: "nowrap" } }}>
+          <TableCell>{open ? "▴" : "▾"} {row.employee_name}
+            <Typography variant="caption" color="text.secondary" display="block">{row.personnel_code}</Typography>
+          </TableCell>
+          <TableCell><Chip size="small" color={live ? "success" : ended ? "default" : "warning"}
+            label={live ? "آنلاین" : ended ? "پایان اتصال" : "بدون تأیید تازه"} /></TableCell>
+          <TableCell>{live ? workTime(current.start) : "—"}</TableCell>
+          <TableCell sx={monoFontSx}><bdi dir="ltr">{live ? durationText(current.seconds + extra) : "—"}</bdi></TableCell>
+          <TableCell sx={monoFontSx}><bdi dir="ltr">{durationText(row.duration_seconds + extra)}</bdi></TableCell>
+          <TableCell>{workStamp(current.end)}</TableCell>
+        </TableRow>
+        {open && <TableRow><TableCell colSpan={6} sx={{ p: 2 }}>
+          <Paper variant="outlined" sx={{ p: 1.5 }}>
+            <Typography fontWeight={700}>جزئیات اتصال‌های {row.employee_name}</Typography>
+            <Table size="small">
+              <TableHead><TableRow><TableCell>شروع اتصال</TableCell><TableCell>پایان یا آخرین تأیید</TableCell><TableCell>مدت اتصال</TableCell></TableRow></TableHead>
+              <TableBody>{row.intervals.map((part, i) =>
+                <TableRow key={part.start}>
+                  <TableCell>{workStamp(part.start)}</TableCell>
+                  <TableCell>{!i && live ? "ادامه دارد" : workStamp(part.end) + (part.ended ? "" : " (آخرین تأیید)")}</TableCell>
+                  <TableCell sx={monoFontSx}><bdi dir="ltr">{durationText(part.seconds + (i === 0 ? extra : 0))}</bdi></TableCell>
+                </TableRow>)}</TableBody>
+            </Table>
+            <Typography variant="caption" color="text.secondary">
+              شمارندهٔ زنده تا دریافت تأیید بعدی تخمینی است. در صورت قطع گزارش، فقط زمان تأییدشده محاسبه می‌شود.
+            </Typography>
+          </Paper>
+        </TableCell></TableRow>}
+      </Fragment>;
+    })}</TableBody>
+  </Table>;
 }

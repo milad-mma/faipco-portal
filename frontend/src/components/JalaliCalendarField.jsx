@@ -32,6 +32,7 @@ export default function JalaliCalendarField({
   maxDate,
   minYear = 1300,
   clearable = true,
+  resetLabel,
   size = "small",
   helperText,
   error,
@@ -182,7 +183,7 @@ export default function JalaliCalendarField({
               امروز
             </Button>
             <Box sx={{ flex: 1 }} />
-            {clearable && selected && (
+            {clearable && (selected || resetLabel) && (
               <Button
                 size="small"
                 color="error"
@@ -191,7 +192,7 @@ export default function JalaliCalendarField({
                   setAnchor(null);
                 }}
               >
-                پاک کردن
+                {resetLabel || "پاک کردن"}
               </Button>
             )}
           </Stack>

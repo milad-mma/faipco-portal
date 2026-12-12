@@ -221,7 +221,9 @@ async def _work_enabled(db, device):
     user = await db.get(User, device.user_id)
     return bool(user and user.employee_id == device.employee_id
                 and (await svc.get_mobile_settings(db)).online_tracking_enabled
-                and await svc.active_device_session(db, device))
+                # current_device has already validated this session SID.
+                and device.id == await db.scalar(select(func.max(MobileDevice.id)).where(
+                    MobileDevice.employee_id == device.employee_id)))
 
 
 @router.get("/device/work-windows")
@@ -231,6 +233,17 @@ async def work_windows(device: MobileDevice = Depends(current_device), db: Async
     allowed = await work_connection.authorized_windows(db, device.employee_id, now) if enabled else []
     return {"enabled": enabled, "server_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
             "windows": [[int(a.timestamp()*1000), int(b.timestamp()*1000)] for a, b, _, _ in allowed]}
+
+
+@router.post("/device/work-windows")
+async def sync_work_windows(device: MobileDevice = Depends(current_device), db: AsyncSession = Depends(get_db)):
+    enabled = await _work_enabled(db, device)
+    now = datetime.now(timezone.utc)
+    allowed = await work_connection.authorized_windows(db, device.employee_id, now) if enabled else []
+    if allowed and not any(b == now for _, b, _, _ in allowed):
+        await work_connection.store(db, device.employee_id, [], allowed, now)
+    return {"enabled": enabled, "server_ms": int(datetime.now(timezone.utc).timestamp()*1000),
+            "windows": [[int(a.timestamp()*1000), int(b.timestamp()*1000)] for a,b,_,_ in allowed]}
 
 
 @router.post("/device/connectivity")
@@ -329,14 +342,17 @@ async def _sites(db: AsyncSession, user: User, site_id: int | None) -> set[int] 
 
 @router.get("/summary")
 async def mobile_summary(
+    search: str | None = Query(default=None, max_length=100),
     site_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("mobile.devices")),
 ):
     """شمارش گوشی‌های سالم/ناسالم و پرسنل فعال، به‌علاوه‌ی آخرین نسخه."""
     sites = await _sites(db, user, site_id)
-    data = await svc.count_devices_by_health(db, sites)
-    data["permission_requirements"] = (await svc.permission_policy(db))["required"]
+    cfg = await svc.get_mobile_settings(db)
+    required = (await svc.permission_policy(db))["required"]
+    data = await svc.count_devices_by_health(db, sites, term=normalize_search_text(search), settings=cfg, policy=required)
+    data.update(permission_requirements=required, stale_days=cfg.status_stale_days)
     data["latest_release"] = await svc.latest_release_info(db)
     return data
 
@@ -345,7 +361,7 @@ async def mobile_summary(
 async def list_devices(
     site_id: int | None = Query(default=None),
     search: str | None = Query(default=None, max_length=100),
-    health: str | None = Query(default=None, pattern="^(healthy|unhealthy|installed|no_install_record|iphone)$"),
+    health: str | None = Query(default=None, pattern="^(healthy|unhealthy|installed|no_install_record|iphone|incomplete|outdated|exempt|stale)$"),
     include_revoked: bool = False,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_permission("mobile.devices")),
@@ -353,49 +369,23 @@ async def list_devices(
     """اتصال دستگاه‌ها و پرسنل فعال بدون دستگاه متصل، در دامنهٔ سایت‌های مجاز."""
     sites = await _sites(db, user, site_id)
     term = normalize_search_text(search)
-    if health in ("iphone", "no_install_record"):
-        query = svc.admin_platform_employees(sites, health)
-        if term:
-            pattern = f"%{term}%"
-            query = query.where(or_(Employee.first_name.ilike(pattern), Employee.last_name.ilike(pattern),
-                                    Employee.personnel_code.ilike(pattern)))
-        return [
-            UnlinkedEmployeeOut(employee_id=e.id, employee_name=f"{e.first_name} {e.last_name}",
-                                personnel_code=e.personnel_code, site_name=name, row_kind=health)
-            for e, name in await db.execute(query.order_by(Employee.last_name, Employee.first_name, Employee.id))
-        ]
-    stmt = svc.admin_device_rows(sites)
-    if health == "healthy":
-        stmt = stmt.where(MobileDevice.id.is_not(None))
-    elif health == "unhealthy":
-        stmt = stmt.where(MobileDevice.id.is_(None))
-    statements = [svc.admin_installation_rows(sites)] if health == "installed" else [stmt]
-    if sites is None and health in (None, "healthy"):
-        statements.append(select(Employee, MobileDevice, Site.name).select_from(MobileDevice).outerjoin(
-            Employee, Employee.id == MobileDevice.employee_id
-        ).outerjoin(Site, Site.id == Employee.site_id).where(
-            MobileDevice.employee_id.is_(None), MobileDevice.id.in_(svc.linked_device_ids())
-        ))
-    if include_revoked and not health:
-        history = select(Employee, MobileDevice, Site.name).select_from(MobileDevice).outerjoin(
-            Employee, Employee.id == MobileDevice.employee_id
-        ).outerjoin(Site, Site.id == Employee.site_id).where(MobileDevice.revoked_at.is_not(None))
-        if sites is not None:
-            history = history.where(Employee.site_id.in_(sites))
-        statements.append(history)
-
-    rows = []
-    for query in statements:
-        if term:
-            pattern = f"%{term}%"
-            query = query.where(or_(Employee.first_name.ilike(pattern), Employee.last_name.ilike(pattern),
-                                    Employee.personnel_code.ilike(pattern), MobileDevice.model.ilike(pattern)))
-        rows.extend((await db.execute(query.order_by(MobileDevice.created_at.desc().nullslast(), Employee.id))).all())
+    rows = await svc.admin_snapshot(db, sites, term)
+    history = {}
+    if include_revoked:
+        ids = [e.id for e, *_ in rows]
+        query = select(MobileDevice).where(MobileDevice.employee_id.in_(ids),
+            ~MobileDevice.id.in_(svc.latest_device_ids())).order_by(MobileDevice.id.desc())
+        for old in await db.scalars(query):
+            history.setdefault(old.employee_id, []).append(dict(
+                model=old.model, version=old.app_version_name, registered=old.created_at,
+                revoked=old.revoked_at, reason=old.revoked_reason))
     out = []
-    for emp, device, site_name, *connection in rows:
+    for emp, device, site_name, linked, flags in rows:
+        if health and health not in flags:
+            continue
         if device is None:
             out.append(UnlinkedEmployeeOut(employee_id=emp.id, employee_name=f"{emp.first_name} {emp.last_name}",
-                                          personnel_code=emp.personnel_code, site_name=site_name))
+                                          personnel_code=emp.personnel_code, site_name=site_name, flags=sorted(flags)))
             continue
         out.append(
             DeviceOut(
@@ -423,7 +413,7 @@ async def list_devices(
                 status_reported_at=device.status_reported_at,
                 last_event_at=device.last_event_at,
                 revoked_at=device.revoked_at,
-                healthy=bool(connection[0]) if connection else device.revoked_at is None,
+                healthy=linked, flags=sorted(flags), history=history.get(emp.id, []),
                 perm_coarse_location=device.perm_coarse_location,
                 keep_permissions=device.keep_permissions,
                 issues=[],

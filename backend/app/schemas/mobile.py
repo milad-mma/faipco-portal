@@ -144,6 +144,7 @@ class AppErrorsIn(BaseModel):
 
 
 class NetworkIntervalIn(BaseModel):
+    ended: bool = False
     start_ms: int = Field(ge=0, le=4102444800000)
     end_ms: int = Field(ge=0, le=4102444800000)
 
@@ -163,6 +164,7 @@ class ExemptionIn(BaseModel):
 
 
 class UnlinkedEmployeeOut(BaseModel):
+    flags: list[str] = Field(default_factory=list)
     row_kind: str = "unlinked"
     id: None = None
     employee_id: int
@@ -202,4 +204,6 @@ class DeviceOut(BaseModel):
     last_event_at: datetime | None
     revoked_at: datetime | None
     healthy: bool
+    flags: list[str] = Field(default_factory=list)
+    history: list[dict] = Field(default_factory=list)
     issues: list[str]

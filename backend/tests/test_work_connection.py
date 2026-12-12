@@ -74,3 +74,40 @@ async def test_replay_overlap_and_report_access(monkeypatch):
         assert result["total"] == 1 and result["items"][0]["duration_seconds"] == 80
         assert (await attendance.work_connection_report(**params, site_id=8))["total"] == 0
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_live_reconnect_and_corrected_clock_out(monkeypatch):
+    pytest.importorskip("aiosqlite")
+    from datetime import datetime, timezone
+    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+    from app.services.work_connection import TZ
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    day = now.astimezone(TZ).date()
+    engine = create_async_engine("sqlite+aiosqlite://")
+    async with engine.begin() as c:
+        await c.execute(text("create table employees(id integer primary key, first_name text, last_name text, personnel_code text, site_id int)"))
+        await c.execute(text("insert into employees values(1, 'A', 'B', '11', 5)"))
+        await c.run_sync(PresenceSession.__table__.create)
+    monkeypatch.setattr(attendance, "get_sites_with_permission", AsyncMock(return_value={5}))
+    start = now - timedelta(minutes=5)
+    stop = now + timedelta(hours=2)
+    allowed = [(start, now, day, stop)]
+    ms = int(now.timestamp()*1000)
+    def part(a,b,ended=False):
+        return NetworkIntervalIn(start_ms=ms-a*1000, end_ms=ms-b*1000, ended=ended)
+    async with AsyncSession(engine, expire_on_commit=False) as db:
+        params = dict(db=db, current_user=None, page=1, page_size=10)
+        await store(db, 1, [part(100,70,True),part(40,25),part(25,10)], allowed, now)
+        r = await attendance.work_connection_report(**params, only_online=True)
+        assert r["total"] == 1
+        row = r["items"][0]
+        assert row["is_online_now"] and row["duration_seconds"] == 60
+        assert len(row["intervals"]) == 2 and row["intervals"][1]["ended"]
+        await store(db, 1, [part(10,5,True)], allowed, now)
+        assert (await attendance.work_connection_report(**params, only_online=True))["total"] == 0
+        await store(db, 1, [], [(start, now-timedelta(seconds=20),day,stop)], now)
+        corrected = (await attendance.work_connection_report(**params))["items"][0]
+        assert corrected["duration_seconds"] == 50
+        assert corrected["intervals"][0]["ended"]
+    await engine.dispose()
