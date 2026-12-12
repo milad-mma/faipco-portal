@@ -149,6 +149,10 @@ class InsuranceSettingsOut(BaseModel):
 
     rate_table: dict
     notes: list[str]
+    change_approved_title: str = ""
+    change_approved_body: str = ""
+    change_rejected_title: str = ""
+    change_rejected_body: str = ""
     reject_notice_title: str = ""  # عنوان اطلاعیه‌ی رد مدرک؛ «{نام عضو}» جایگزین می‌شود
     reject_notice_body: str = ""  # متن اطلاعیه‌ی رد مدرک
     # راهنمای «پیگیری فاکتورهای ارسالی» برای پرسنل؛ متن ساده با لینک ([متن](آدرس) یا آدرس خام)
@@ -163,6 +167,10 @@ class InsuranceSettingsIn(BaseModel):
 
     rate_table: dict | None = None
     notes: list[str] | None = None
+    change_approved_title: str | None = Field(default=None, max_length=255)
+    change_approved_body: str | None = Field(default=None, max_length=2000)
+    change_rejected_title: str | None = Field(default=None, max_length=255)
+    change_rejected_body: str | None = Field(default=None, max_length=2000)
     reject_notice_title: str | None = Field(default=None, max_length=255)
     reject_notice_body: str | None = Field(default=None, max_length=2000)
     invoice_guide: str | None = Field(default=None, max_length=20000)

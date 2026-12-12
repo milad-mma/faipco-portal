@@ -104,6 +104,8 @@ class InsuranceService:
         return {
             "rate_table": self._sanitize_rate_table(stored.get("rate_table")) or rules.DEFAULT_RATE_TABLE,
             "notes": self._sanitize_notes(stored.get("notes")) or list(rules.DEFAULT_NOTES),
+            **{key: str(stored.get(key) or "").strip() or default
+               for key, default in periods.CHANGE_DEFAULTS.items()},
             "reject_notice_title": (
                 str(stored.get("reject_notice_title") or "").strip() or DEFAULT_REJECT_NOTICE_TITLE
             )[:REJECT_TITLE_MAX],
@@ -133,6 +135,12 @@ class InsuranceService:
             current["rate_table"] = table
         if patch.get("notes") is not None:
             current["notes"] = self._sanitize_notes(patch["notes"]) or []
+        for key, default in periods.CHANGE_DEFAULTS.items():
+            if patch.get(key) is not None:
+                value = patch[key].strip()
+                if key.startswith("change_rejected_") and "{مهلت ویرایش}" in value:
+                    raise InsuranceError("مهلت ویرایش فقط برای اطلاعیه تأیید قابل استفاده است.")
+                current[key] = value or default
         # متن خالی = برگشت به متن پیش‌فرض
         if patch.get("reject_notice_title") is not None:
             current["reject_notice_title"] = (

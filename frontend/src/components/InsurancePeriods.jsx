@@ -396,7 +396,7 @@ export function PolicyEditor({ period, onSaved, Settings }) {
       </Card>
       {error && !form && <Alert severity="error">{error}</Alert>}
       <Button onClick={() => setAdvanced(!advanced)}>
-        تنظیمات مشترک، راهنمای فاکتورها و دوره اولیه
+        تنظیمات مشترک، اطلاعیه‌ها و راهنمای فاکتورها
       </Button>
       {advanced && <Settings />}
       {form && (

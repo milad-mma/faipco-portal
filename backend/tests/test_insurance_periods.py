@@ -273,3 +273,46 @@ async def test_short_public_window_preserves_new_hire_deadline(env):
     grant = await db.scalar(select(Grant).where(Grant.contract_id == cid))
     assert grant is not None
     assert p.notify.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["approve", "reject"])
+async def test_configured_decision_notice(env, action):
+    from datetime import datetime
+    from app.schemas.insurance import InsuranceSettingsIn, InsuranceSettingsOut
+    from app.services.insurance_service import InsuranceError
+
+    db, emp, user = env
+    svc = InsuranceService(db, 1)
+    reg = await svc.save(emp, form())
+    event = await p.record(db, 1, emp.id, "request", "درخواست تغییرات", state="pending",
+                           reason="ازدواج", registration_id=reg.id)
+    msg = InsuranceSettingsIn(
+        change_approved_title="تأیید {نوع درخواست}",
+        change_approved_body="{نام پرسنل} · {قرارداد} · {مهلت ویرایش} · {پاسخ منابع انسانی}",
+        change_rejected_title="رد {نوع درخواست}",
+        change_rejected_body="{نام پرسنل} · {قرارداد} · {پاسخ منابع انسانی}",
+    )
+    await svc.update_settings(msg.model_dump(exclude_unset=True))
+    await svc.update_settings({"reject_notice_body": "رد مدرک جداست"})
+    db.expire_all()
+    await db.refresh(emp)
+    await db.refresh(user)
+    await db.refresh(event)
+    saved = InsuranceSettingsOut.model_validate(await svc.get_settings())
+    assert saved.change_approved_title == msg.change_approved_title
+    response = "توضیح {قرارداد}"
+    await p.decide(db, event.id, InsuranceAction(action=action, note=response), {1}, user)
+    prefix = "رضا نمونه · اولیه · "
+    if action == "approve":
+        title = "تأیید ازدواج"
+        prefix += p.deadline_text(datetime.fromisoformat(event.data["until"])) + " · "
+    else:
+        title = "رد ازدواج"
+    p.notify.assert_awaited_once_with(db, [emp.id], title, prefix + response, user.id)
+    reset = await svc.update_settings({"change_approved_title":" "})
+    assert reset["change_approved_title"] == p.CHANGE_DEFAULTS["change_approved_title"]
+    assert reset["change_rejected_title"] == msg.change_rejected_title
+    assert reset["reject_notice_body"] == "رد مدرک جداست"
+    with pytest.raises(InsuranceError):
+        await svc.update_settings({"change_rejected_body":"{مهلت ویرایش}"})

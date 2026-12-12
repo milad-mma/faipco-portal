@@ -1,5 +1,6 @@
 """Policy dates use Tehran civil time. A policy end and a public close are inclusive."""
 
+import re
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -426,6 +427,35 @@ async def employee_action(service, emp, payload):
     return {"ok": True}
 
 
+CHANGE_DEFAULTS = {
+    "change_approved_title": "نتیجه درخواست تغییرات بیمه",
+    "change_approved_body": "{قرارداد} · ویرایش ثبت‌نام تا {مهلت ویرایش} مجاز است. از بخش بیمه تکمیلی اقدام کنید. {پاسخ منابع انسانی}",
+    "change_rejected_title": "نتیجه درخواست تغییرات بیمه",
+    "change_rejected_body": "{قرارداد} · درخواست تغییرات شما رد شد. {پاسخ منابع انسانی}",
+}
+
+
+def decision_message(settings, approved, emp, contract, reason, response, end):
+    prefix = "change_approved" if approved else "change_rejected"
+    values = {
+        "نام پرسنل": f"{emp.first_name} {emp.last_name}".strip(),
+        "قرارداد": contract.title,
+        "نوع درخواست": reason,
+        "پاسخ منابع انسانی": response.strip(),
+        "مهلت ویرایش": deadline_text(end) if approved else "",
+    }
+
+    def render(key):
+        # Substitute once, so braces inside HR's response stay literal.
+        template = settings.get(key) or CHANGE_DEFAULTS[key]
+        result = re.sub(r"\{([^{}]+)\}", lambda m: values.get(m[1], m[0]), template).strip()
+        if not result:
+            result = re.sub(r"\{([^{}]+)\}", lambda m: values.get(m[1], m[0]), CHANGE_DEFAULTS[key]).strip()
+        return result
+
+    return render(prefix + "_title")[:255], render(prefix + "_body")
+
+
 async def decide(db, event_id, payload, sites, user):
     event = await db.scalar(select(Activity).where(Activity.id == event_id).with_for_update())
     if not event or event.kind not in VISIBLE:
@@ -438,7 +468,7 @@ async def decide(db, event_id, payload, sites, user):
     if event.kind == "request" and event.state == "pending" and payload.action in ("approve", "reject"):
         approved = payload.action == "approve"
         event.state = "approved" if approved else "rejected"
-        text = "درخواست تغییرات شما رد شد."
+        end = None
         if approved:
             valid = await db.scalar(
                 select(Registration.id).where(
@@ -462,9 +492,12 @@ async def decide(db, event_id, payload, sites, user):
             db.add(grant)
             await db.flush()
             await record(db, c.id, emp.id, "notice", "مهلت ویرایش", "done", f"grant:{grant.id}")
-            text = f"ویرایش ثبت‌نام تا {deadline_text(end)} مجاز است. از بخش بیمه تکمیلی اقدام کنید."
             event.data = {**event.data, "until": end.isoformat()}
-        await notify(db, [emp.id], "نتیجه درخواست تغییرات بیمه", f"{c.title} · {text} {payload.note}", user.id)
+        from app.services.insurance_service import InsuranceService
+
+        settings = await InsuranceService(db).get_settings()
+        title, body = decision_message(settings, approved, emp, c, event.data["reason"], payload.note, end)
+        await notify(db, [emp.id], title, body, user.id)
     elif event.kind != "request" and payload.action in ("reviewed", "sent", "applied"):
         event.state = payload.action
     else:

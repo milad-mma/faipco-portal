@@ -1066,7 +1066,12 @@ function SettingsTab() {
     setSaving(true);
     setMessage(null);
     try {
-      setSettings(await updateInsuranceSettings(patch));
+      const updated = await updateInsuranceSettings(patch);
+      // Preserve unsaved edits in other sections.
+      setSettings((prev) => ({
+        ...prev,
+        ...Object.fromEntries(Object.keys(patch).map((key) => [key, updated[key]])),
+      }));
       setMessage({ severity: "success", text: successText });
     } catch (e) {
       setMessage({
@@ -1164,7 +1169,7 @@ function SettingsTab() {
       {readOnly ? (
         <>
           <Alert severity="info">
-            جدول نرخ، توضیحات و متن اطلاعیه‌ی رد بین همه‌ی سایت‌ها مشترک است و
+            جدول نرخ، توضیحات و متن اطلاعیه‌ها بین همه‌ی سایت‌ها مشترک است و
             فقط کسی که مجوز «تنظیمات بیمه تکمیلی» را برای همه‌ی سایت‌ها دارد
             می‌تواند آن‌ها را تغییر دهد. شما فعال/غیرفعال بودن ثبت‌نام سایت‌های
             خودتان را تنظیم می‌کنید.
@@ -1178,6 +1183,63 @@ function SettingsTab() {
         </>
       ) : (
         <>
+          <Card variant="outlined" sx={{ borderRadius: 2, p: { xs: 2, sm: 3 } }}>
+            <Typography fontWeight={700} sx={{ mb: 1 }}>
+              اطلاعیه نتیجه درخواست تغییرات بیمه
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              این پیام‌ها برای همه سایت‌ها مشترک‌اند. در عنوان و متن می‌توانید از
+              {" {نام پرسنل}، {قرارداد}، {نوع درخواست} و {پاسخ منابع انسانی} "}
+              استفاده کنید. با خالی گذاشتن هر فیلد و ذخیره، مقدار پیش‌فرض آن برمی‌گردد.
+            </Typography>
+            {["approved", "rejected"].map((state) => {
+              const approved = state === "approved";
+              const label = approved ? "تأیید" : "رد";
+              const titleKey = "change_" + state + "_title";
+              const bodyKey = "change_" + state + "_body";
+              return (
+                <Stack key={state} spacing={2} sx={{ mt: 3 }}>
+                  <Typography fontWeight={700} color={approved ? "success.main" : "error.main"}>
+                    {label} درخواست
+                  </Typography>
+                  <TextField
+                    label={"عنوان اطلاعیه " + label}
+                    value={settings[titleKey] || ""}
+                    onChange={(e) => setSettings({ ...settings, [titleKey]: e.target.value })}
+                    inputProps={{ maxLength: 255 }}
+                    disabled={saving}
+                    fullWidth
+                  />
+                  <TextField
+                    label={"متن اطلاعیه " + label}
+                    value={settings[bodyKey] || ""}
+                    onChange={(e) => setSettings({ ...settings, [bodyKey]: e.target.value })}
+                    inputProps={{ maxLength: 2000 }}
+                    helperText={approved ? "برای درج تاریخ و ساعت پایان مهلت از {مهلت ویرایش} استفاده کنید." : undefined}
+                    disabled={saving}
+                    multiline
+                    minRows={3}
+                    fullWidth
+                  />
+                </Stack>
+              );
+            })}
+            <Button
+              variant="contained"
+              sx={{ mt: 2 }}
+              startIcon={<SaveOutlinedIcon />}
+              disabled={saving}
+              onClick={() => save({
+                change_approved_title: settings.change_approved_title,
+                change_approved_body: settings.change_approved_body,
+                change_rejected_title: settings.change_rejected_title,
+                change_rejected_body: settings.change_rejected_body,
+              }, "اطلاعیه‌های نتیجه درخواست تغییرات بیمه ذخیره شدند.")}
+            >
+              ذخیره اطلاعیه‌های تأیید و رد
+            </Button>
+          </Card>
+
           {/* ویرایشگر جدول نرخ: عناوین ستون‌ها + یک ردیف ورودی به ازای هر بازه‌ی سنی */}
           <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
             <Typography fontWeight={700} sx={{ mb: 0.5 }}>
