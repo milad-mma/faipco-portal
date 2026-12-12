@@ -2,7 +2,7 @@
  * توابع فراخوانی API انتقادات و پیشنهادات (Feedback).
  * ثبت بازخورد، گزارش صفحه‌بندی‌شده‌ی بازخوردها، حذف و مدیریت عبارات ممنوعه.
  */
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // POST /feedback؛ ثبت بازخورد (دسته، عنوان، متن، ناشناس بودن)؛ خروجی: بازخورد ثبت‌شده
 export async function submitFeedback({ category, title, message, isAnonymous }) {
@@ -86,7 +86,7 @@ export async function fetchMyFeedback() {
 
 // GET /feedback/mine/unread-count؛ خروجی: { count } — پیام‌های با پاسخ دیده‌نشده (نشانگر داشبورد)
 export async function fetchMyFeedbackUnreadCount() {
-  const { data } = await apiClient.get("/feedback/mine/unread-count");
+  const { data } = await sharedGet("/feedback/mine/unread-count");
   return data.count || 0;
 }
 

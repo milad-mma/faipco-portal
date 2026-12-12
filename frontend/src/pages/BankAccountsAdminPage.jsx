@@ -44,7 +44,7 @@ import SearchField from "../components/SearchField";
 import SiteFilterSelect from "../components/SiteFilterSelect";
 import { useAuth } from "../context/AuthContext";
 import useDebounced from "../hooks/useDebounced";
-import { fetchMyAccessibleSites, fetchSites } from "../api/sites";
+import { fetchSiteOptions } from "../api/sites";
 import {
   addSiteBank,
   adminSaveBankAccount,
@@ -362,8 +362,7 @@ function BanksTab() {
 
   // سایت‌هایی که کاربر برایشان bank_accounts.manage دارد؛ پیش‌فرض اولین سایت
   useEffect(() => {
-    fetchMyAccessibleSites("bank_accounts.manage").then(async ({ unrestricted, sites: accessible }) => {
-      const list = unrestricted ? await fetchSites() : accessible;
+    fetchSiteOptions("bank_accounts.manage").then((list) => {
       setSites(list);
       setSiteId((current) => current ?? list[0]?.id ?? null);
     });

@@ -52,19 +52,14 @@ async def my_accessible_sites(
     permission: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    include_unrestricted_sites: bool = False,
 ):
-    """
-    ورودی: کد مجوز (permission). سایت‌هایی را برمی‌گرداند که کاربر جاری برای آن مجوز واقعاً دسترسی دارد؛
-    برای پر کردن فیلتر «سایت» در صفحات گزارش‌گیری (ورود/خروج، پرسنل آنلاین، گزارش اطلاعیه‌ها، ...).
-    دسترسی: هر کاربر لاگین‌شده. خروجی unrestricted=True (با sites خالی) یعنی Admin یا انتصاب
-    سراسری؛ در این حالت Frontend خودش GET /sites را برای «همه سایت‌ها» صدا می‌زند.
-    """
+    """فیلتر سایت گزارش‌ها. با پرچم اختیاری، فهرست برای دسترسی سراسری هم در همین پاسخ برمی‌گردد."""
     accessible = await get_sites_with_permission(db, current_user, permission)
-    # None یعنی محدودیت سایتی ندارد
-    if accessible is None:
+    if accessible is None and not include_unrestricted_sites:
         return {"unrestricted": True, "sites": []}
-    sites = await SiteService(db).list_sites()
-    return {"unrestricted": False, "sites": [SiteOut.model_validate(s) for s in sites if s.id in accessible]}
+    sites = await SiteService(db).list_sites(accessible)
+    return {"unrestricted": accessible is None, "sites": [SiteOut.model_validate(s) for s in sites]}
 
 
 @router.post("", response_model=SiteOut)

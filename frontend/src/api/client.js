@@ -4,6 +4,7 @@
  * و درخواست را تکرار می‌کند؛ درخواست‌های هم‌زمان در صف منتظر نتیجه‌ی رفرش می‌مانند.
  */
 import axios from "axios";
+import { createPendingReads } from "./pendingReads";
 import { normalizeSearchText } from "../utils/searchText";
 import { isAndroidApp } from "../utils/androidApp";
 import { reportClientError } from "../utils/errorReporter";
@@ -16,6 +17,20 @@ export const apiClient = axios.create({
   // اگر بک‌اند پاسخ ندهد، درخواست حداکثر پس از ۲۰ ثانیه با خطا رد می‌شود تا برنامه در حالت بارگذاری معلق نماند
   timeout: 20_000,
 });
+
+const reads = createPendingReads();
+
+// Only for JSON endpoints called with ordinary query parameters.
+export function sharedGet(url, { params } = {}) {
+  const session = localStorage.getItem("access_token");
+  const read = () => apiClient.get(url, { params });
+  if (!session) return read();
+  return reads.run(session, apiClient.getUri({ url, params }), read);
+}
+
+function invalidateOnWrite(config) {
+  if (config?.method && config.method !== "get") reads.clear();
+}
 
 // خطای اعتبارسنجی FastAPI (422) فهرستی از اشیای {type, loc, msg, ...} است، نه متن. صفحه‌هایی که
 // err.response.data.detail را مستقیم نمایش می‌دهند با این شیء از کار می‌افتادند (React error #31 / صفحه‌ی سفید)؛
@@ -104,6 +119,7 @@ const SEARCH_PARAM_KEYS = ["search", "q"]; // نام پارامترهای جست
 
 // --- تزریق خودکار Access Token در هر درخواست ---
 apiClient.interceptors.request.use((config) => {
+  invalidateOnWrite(config);
   const token = localStorage.getItem("access_token");
   // Never replace an explicitly pinned Authorization header (logout can be
   // in flight while a different user logs in on the same browser).
@@ -141,6 +157,7 @@ function resolvePendingQueue(error, token) {
 // --- در صورت دریافت 401، یک‌بار تلاش برای Refresh و تکرار درخواست ---
 apiClient.interceptors.response.use(
   (response) => {
+    invalidateOnWrite(response.config);
     // تغییر رمز همه‌ی توکن‌های قبلی کاربر را باطل می‌کند و سرور جفت توکن تازه برمی‌گرداند؛
     // همین‌جا ذخیره می‌شود تا نشست جاری بدون ورود مجدد ادامه یابد
     if (
@@ -155,6 +172,7 @@ apiClient.interceptors.response.use(
   },
   async (error) => {
     const originalRequest = error.config;
+    invalidateOnWrite(originalRequest);
     normalizeErrorDetail(error);
 
     // درخواستی که اصلاً جواب نگرفت (قطع ارتباط، Timeout) — نه خطای HTTP — در «گزارش خطاها» ثبت می‌شود تا کندی/قطعی

@@ -14,7 +14,7 @@ import logging
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.core import advance_rules as R
 from app.core.persian_date import get_current_jalali_date
@@ -49,6 +49,7 @@ class AdvanceService:
         self.db = db
         self._pushes: list[tuple] = []
         self._loans = LoanService(db)
+        self._supervisors: dict[int, bool] = {}
 
     # ---------- کمکی ----------
 
@@ -89,10 +90,11 @@ class AdvanceService:
                 select(AdvanceTier).where(AdvanceTier.site_id == site_id).order_by(AdvanceTier.group, AdvanceTier.min_months)
             )
         ).scalars().all()
-        return [
-            {"id": t.id, "group": t.group, "min_months": t.min_months, "amount": t.amount, "min_amount": t.min_amount}
-            for t in rows
-        ]
+        return [self._tier_dict(t) for t in rows]
+
+    @staticmethod
+    def _tier_dict(t):
+        return {"id": t.id, "group": t.group, "min_months": t.min_months, "amount": t.amount, "min_amount": t.min_amount}
 
     async def members(self, site_id: int) -> list[dict]:
         """تعیین‌های دستی گروه (مدیر / سرپرست) این سایت با نام پرسنل."""
@@ -106,13 +108,18 @@ class AdvanceService:
         ]
         return sorted(out, key=lambda m: (m["group"], m["label"] or ""))
 
+    async def _is_supervisor(self, employee: Employee) -> bool:
+        from app.services.my_staff_service import is_supervisor
+
+        if employee.id not in self._supervisors:
+            self._supervisors[employee.id] = await is_supervisor(self.db, employee)
+        return self._supervisors[employee.id]
+
     async def employee_group(self, employee: Employee) -> str:
         """
         گروه مساعده‌ی یک پرسنل: تعیین دستی (مدیر/سرپرست) مقدم است؛ وگرنه اگر سرپرست دست‌کم یک واحد باشد (همان
         تأییدکننده‌ی مرخصی) «سرپرستان»؛ وگرنه «پرسنل».
         """
-        from app.services.my_staff_service import is_supervisor
-
         manual = (
             await self.db.execute(
                 select(AdvanceGroupMember.group).where(AdvanceGroupMember.employee_id == employee.id)
@@ -121,7 +128,7 @@ class AdvanceService:
         if manual in R.GROUPS:
             return manual
         try:
-            if await is_supervisor(self.db, employee):
+            if await self._is_supervisor(employee):
                 return R.GROUP_SUPERVISOR
         except Exception:  # noqa: BLE001 - خطای کاراوب نباید ثبت درخواست را از کار بیندازد
             logger.exception("تشخیص سرپرست برای مساعده ناموفق بود")
@@ -191,7 +198,7 @@ class AdvanceService:
             return {}
         rows = (
             await self.db.execute(
-                select(Employee).options(selectinload(Employee.department)).where(Employee.id.in_(ids))
+                select(Employee).options(joinedload(Employee.department)).where(Employee.id.in_(ids))
             )
         ).scalars().all()
         return {e.id: e for e in rows}
@@ -267,9 +274,39 @@ class AdvanceService:
             )
         ).scalar_one()
 
-    async def my_overview(self, employee: Employee) -> dict:
-        """وضعیت فعلی برای صفحه‌ی پرسنل: فعال بودن، بازه، مبلغ قابل درخواست، امکان ثبت الان و درخواست‌های من."""
+    async def my_history(self, employee_id: int, page: int, page_size: int, *, total=None) -> dict:
+        own = AdvanceRequest.employee_id == employee_id
+        stmt = (select(AdvanceRequest).options(selectinload(AdvanceRequest.events))
+                .where(own).order_by(AdvanceRequest.id.desc()).limit(page_size))
+        if total is None and page <= 2**31:
+            # Read the total from this page, even when the user has more than 24 requests.
+            result = (await self.db.execute(
+                stmt.add_columns(func.count().over()).offset((page - 1) * page_size)
+            )).all()
+            if result or page == 1:
+                return {"page": page, "page_size": page_size, "total": result[0][1] if result else 0,
+                        "requests": await self.serialize_many([r for r, _ in result], public=True)}
+        if total is None:  # requested page no longer exists
+            total = await self.db.scalar(select(func.count(AdvanceRequest.id)).where(own))
+        page = max(1, min(page, (total + page_size - 1) // page_size))
+        rows = (await self.db.scalars(stmt.offset((page - 1) * page_size))).all() if total else []
+        return {"page": page, "page_size": page_size, "total": total,
+                "requests": await self.serialize_many(rows, public=True)}
+
+    async def my_overview(self, employee: Employee, *, page=1, page_size=10, include_access=False) -> dict:
         st = await self.settings(employee.site_id)
+        condition, scope = await self._approval_condition(employee) if include_access else (None, {})
+        overview, counts = await self._eligibility(employee, st, with_total=True, inbox_condition=condition)
+        overview.update(await self.my_history(employee.id, page, page_size, total=counts["total"]))
+        if include_access:
+            count = counts["inbox_count"]
+            overview["inbox_count"] = count
+            overview["can_approve"] = bool(count or scope or (st and st.is_enabled and (
+                st.site_manager_employee_id == employee.id or await self._is_supervisor(employee)
+            )))
+        return overview
+
+    async def _eligibility(self, employee, st, *, with_total=False, inbox_condition=None):
         enabled = bool(st and st.is_enabled)
         service = await self._loans.service_info(employee)
         group = await self.employee_group(employee) if enabled else R.GROUP_STAFF
@@ -281,6 +318,22 @@ class AdvanceService:
         bounds = R.amount_range(tier, amount_step) if tier and amount_mode == R.AMOUNT_RANGE else None
         y, m, d = get_current_jalali_date()
         month = R.request_month((y, m, d), st.window_from_day, st.window_to_day) if st else R.month_key((y, m, d))
+        counts = [
+            func.count().filter(AdvanceRequest.request_month == month,
+                                AdvanceRequest.status.in_(R.COUNTED_STATUSES)).label("used"),
+            func.count().filter(AdvanceRequest.status.in_(R.OPEN_STATUSES)).label("open_count"),
+        ]
+        if with_total:
+            counts.append(func.count().label("total"))
+        if inbox_condition is not None:
+            # Independent of the employee filter on the outer aggregate.
+            counts.append(select(func.count(AdvanceRequest.id)).where(
+                inbox_condition, AdvanceRequest.status == R.STATUS_IN_REVIEW
+            ).correlate(None).scalar_subquery().label("inbox_count"))
+        stats = (await self.db.execute(
+            select(*counts).select_from(AdvanceRequest).where(AdvanceRequest.employee_id == employee.id)
+        )).mappings().one()
+        used = stats["used"]
         reasons: list[str] = []
         if not enabled:
             reasons.append("درخواست مساعده برای سایت شما فعال نیست.")
@@ -295,31 +348,14 @@ class AdvanceService:
             hire_block = R.hire_month_block(employee.hire_date_jalali, (y, m, d)) if st.block_hire_month else None
             if hire_block:
                 reasons.append(hire_block)
-            used = await self._month_count(employee.id, month)
             if used >= st.max_per_month:
                 reasons.append(
                     "در این ماه به سقف تعداد درخواست رسیده‌اید."
                     if st.max_per_month > 1
                     else "در این ماه قبلاً درخواست مساعده ثبت کرده‌اید."
                 )
-            open_req = (
-                await self.db.execute(
-                    select(AdvanceRequest.id).where(
-                        AdvanceRequest.employee_id == employee.id, AdvanceRequest.status.in_(R.OPEN_STATUSES)
-                    )
-                )
-            ).first()
-            if open_req:
+            if stats["open_count"]:
                 reasons.append("یک درخواست باز دارید؛ تا تعیین تکلیف آن درخواست جدید ممکن نیست.")
-        mine = (
-            await self.db.execute(
-                select(AdvanceRequest)
-                .options(selectinload(AdvanceRequest.events))
-                .where(AdvanceRequest.employee_id == employee.id)
-                .order_by(AdvanceRequest.id.desc())
-                .limit(24)
-            )
-        ).scalars().all()
         return {
             "enabled": enabled,
             "window_label": R.window_label(st.window_from_day, st.window_to_day) if st else None,
@@ -338,18 +374,17 @@ class AdvanceService:
             "remaining_count": max(0, st.max_per_month - used) if enabled else None,
             "can_submit": enabled and not reasons,
             "block_reasons": reasons,
-            "requests": await self.serialize_many(list(mine), public=True),
-        }
+        }, stats
 
     async def submit(self, employee: Employee, user: User, reason: str | None, amount: int | None = None) -> dict:
         if not (employee.is_active and employee.is_enabled):
             raise AdvanceError("حساب پرسنلی شما فعال نیست", 403)
         # قفل ردیف پرسنل تا دو ثبت هم‌زمان (دو کلیک/دو تب) هر دو از بررسی «درخواست باز/دفعات ماه» رد نشوند
         await self.db.execute(select(Employee.id).where(Employee.id == employee.id).with_for_update())
-        overview = await self.my_overview(employee)
+        st = await self.settings(employee.site_id)
+        overview, _ = await self._eligibility(employee, st)
         if not overview["can_submit"]:
             raise AdvanceError(" ".join(overview["block_reasons"]) or "ثبت درخواست ممکن نیست")
-        st = await self.settings(employee.site_id)
         final_amount = overview["amount"]
         if overview["amount_mode"] == R.AMOUNT_RANGE:
             tier = R.tier_for(overview["service"]["months"], overview["tiers"])
@@ -416,10 +451,9 @@ class AdvanceService:
         )
         items = await self.serialize_many(rows, public=True)
         if scope:
-            people = await self._names({r.current_approver_employee_id for r in rows})
             for req, item in zip(rows, items):
                 if req.current_approver_employee_id != employee.id:
-                    item["as_substitute_for"] = employee_label(people.get(req.current_approver_employee_id), code=False)
+                    item["as_substitute_for"] = item["current_approver"]
         if include_access:
             from app.services.my_staff_service import is_supervisor
             can_approve = bool(items or scope)
@@ -494,8 +528,31 @@ class AdvanceService:
         if site_ids is not None:
             stmt = stmt.where(Site.id.in_(site_ids or {-1}))
         sites = (await self.db.execute(stmt)).scalars().all()
-        settings = {s.site_id: s for s in (await self.db.execute(select(AdvanceSettings))).scalars().all()}
-        managers = await self._names([s.site_manager_employee_id for s in settings.values()])
+        if not sites:
+            return []
+        from app.services.approver_reassign import stuck_counts_by_site
+
+        ids = [site.id for site in sites]
+        stuck = await stuck_counts_by_site(self.db, AdvanceRequest, ids, R.STATUS_IN_REVIEW, self.current_step)
+        settings = {st.site_id: st for st in await self.db.scalars(
+            select(AdvanceSettings).where(AdvanceSettings.site_id.in_(ids))
+        )}
+        tiers = {sid: [] for sid in ids}
+        members = {sid: [] for sid in ids}
+        for t in await self.db.scalars(
+            select(AdvanceTier).where(AdvanceTier.site_id.in_(ids))
+            .order_by(AdvanceTier.group, AdvanceTier.min_months)
+        ):
+            tiers[t.site_id].append(self._tier_dict(t))
+        assignments = (await self.db.scalars(
+            select(AdvanceGroupMember).where(AdvanceGroupMember.site_id.in_(ids))
+        )).all()
+        managers = await self._names(
+            [st.site_manager_employee_id for st in settings.values()] + [m.employee_id for m in assignments]
+        )
+        for m in assignments:
+            members[m.site_id].append({"employee_id": m.employee_id, "group": m.group,
+                                       "label": employee_label(managers.get(m.employee_id))})
         out = []
         for site in sites:
             st = settings.get(site.id)
@@ -517,9 +574,9 @@ class AdvanceService:
                     "amount_step": st.amount_step if st else None,
                     "allow_kara_substitute": bool(st and st.allow_kara_substitute),
                     "block_hire_month": st.block_hire_month if st else True,
-                    "tiers": await self.tiers(site.id),
-                    "members": await self.members(site.id),
-                    "stuck_count": await self.stuck_count(site.id),
+                    "tiers": tiers[site.id],
+                    "members": sorted(members[site.id], key=lambda m: (m["group"], m["label"] or "")),
+                    "stuck_count": stuck.get(site.id, 0),
                 }
             )
         return out

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MenuItem, TextField } from "@mui/material";
-import { fetchMyAccessibleSites, fetchSites } from "../api/sites";
+import { fetchSiteOptions } from "../api/sites";
 
 /**
  * دراپ‌داون فیلتر سایت برای گزارش‌های سایت‌محور پنل ادمین.
@@ -15,18 +15,14 @@ export default function SiteFilterSelect({ value, onChange, permission, size = "
 
   // فهرست سایت‌ها بر اساس مجوز داده‌شده بارگذاری می‌شود
   useEffect(() => {
-    if (permission) {
-      fetchMyAccessibleSites(permission).then(({ unrestricted, sites: accessibleSites }) => {
-        if (unrestricted) {
-          fetchSites().then(setSites);
-        } else {
-          setSites(accessibleSites);
-        }
-      });
-    } else {
-      // بدون permission، فهرست همه‌ی سایت‌ها نمایش داده می‌شود
-      fetchSites().then(setSites);
-    }
+    let active = true;
+    setSites([]);
+    fetchSiteOptions(permission).then((list) => {
+      if (active) setSites(list);
+    }).catch(() => {
+      if (active) setSites([]);
+    });
+    return () => { active = false; };
   }, [permission]);
 
   return (

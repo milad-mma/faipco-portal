@@ -2,11 +2,11 @@
  * توابع فراخوانی API کاربران، نقش‌ها و مجوزها.
  * فهرست و انتصاب نقش‌ها، نمای کلی دسترسی‌ها، کاتالوگ نقش‌ها (ایجاد/ویرایش/حذف) و انتصاب گروهی نقش.
  */
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // GET /users/roles؛ خروجی: فهرست نقش‌ها
 export async function fetchRoles() {
-  const { data } = await apiClient.get("/users/roles");
+  const { data } = await sharedGet("/users/roles");
   return data;
 }
 
@@ -34,7 +34,7 @@ export async function fetchAccessOverview() {
 
 // GET /users/permissions؛ خروجی: فهرست همه‌ی مجوزهای قابل تخصیص
 export async function fetchPermissions() {
-  const { data } = await apiClient.get("/users/permissions");
+  const { data } = await sharedGet("/users/permissions");
   return data;
 }
 

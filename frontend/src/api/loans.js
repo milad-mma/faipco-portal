@@ -1,5 +1,5 @@
 // توابع API ماژول «درخواست وام» (پیشوند /loans در بک‌اند؛ docs/loans.md)
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // ---------- پرسنل ----------
 
@@ -36,7 +36,7 @@ export async function fetchLoanInbox() {
 }
 
 export async function fetchLoanInboxCount() {
-  const { data } = await apiClient.get("/loans/inbox/count");
+  const { data } = await sharedGet("/loans/inbox/count");
   return data; // { count }
 }
 
@@ -54,7 +54,7 @@ export async function decideLoan(id, approve, note) {
 // ---------- مدیریت ----------
 
 export async function fetchLoanAdminSites() {
-  const { data } = await apiClient.get("/loans/admin/sites");
+  const { data } = await sharedGet("/loans/admin/sites");
   return data; // [{ site_id, site_name, is_enabled, site_manager_employee_id, site_manager, can_policy, can_finance, can_view }]
 }
 

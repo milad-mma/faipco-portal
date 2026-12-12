@@ -19,9 +19,14 @@ class SiteService:
         """ورودی: AsyncSession دیتابیس پرتال."""
         self.db = db
 
-    async def list_sites(self) -> list[Site]:
-        """همه سایت‌ها را برمی‌گرداند."""
-        result = await self.db.execute(select(Site))
+    async def list_sites(self, site_ids: set[int] | None = None) -> list[Site]:
+        """فقط سایت‌های خواسته‌شده، یا همه در حالت دسترسی سراسری."""
+        stmt = select(Site)
+        if site_ids is not None:
+            if not site_ids:
+                return []
+            stmt = stmt.where(Site.id.in_(site_ids))
+        result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
     async def create_site(self, payload: SiteCreate) -> Site:

@@ -3,11 +3,11 @@
  * فهرست و مدیریت سایت‌ها، موقعیت GPS، تنظیمات اتصال به دیتابیس سایت، کشف ساختار جداول،
  * نگاشت ستون‌های پرسنل و حضور و پیشنهاد خودکار نگاشت ستون‌ها.
  */
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // GET /sites؛ خروجی: همه‌ی سایت‌های سیستم
 export async function fetchSites() {
-  const { data } = await apiClient.get("/sites");
+  const { data } = await sharedGet("/sites");
   return data;
 }
 
@@ -17,8 +17,17 @@ export async function fetchSites() {
  * اگر unrestricted درست باشد (Admin یا انتصاب سراسری)، باید از fetchSites (همه‌ی سایت‌ها) استفاده کرد.
  */
 export async function fetchMyAccessibleSites(permission) {
-  const { data } = await apiClient.get("/sites/my-accessible", { params: { permission } });
+  const { data } = await sharedGet("/sites/my-accessible", { params: { permission } });
   return data;
+}
+
+// فهرست آماده برای فیلتر گزارش‌ها، حتی برای کاربر با دسترسی سراسری
+export async function fetchSiteOptions(permission) {
+  if (!permission) return fetchSites();
+  const { data } = await sharedGet("/sites/my-accessible", {
+    params: { permission, include_unrestricted_sites: true },
+  });
+  return data.sites;
 }
 
 // POST /sites؛ ایجاد سایت؛ خروجی: سایت ساخته‌شده

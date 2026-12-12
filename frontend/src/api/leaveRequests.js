@@ -3,7 +3,7 @@
  * شامل گرفتن انواع مرخصی، ثبت درخواست، لیست درخواست‌های خود کاربر،
  * لیست درخواست‌های در انتظار تصمیم مدیر، ثبت تصمیم و حذف درخواست.
  */
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // لیست انواع فعال درخواست مرخصی را برای نمایش در فرم برمی‌گرداند
 export async function fetchActiveLeaveRequestTypes() {
@@ -60,7 +60,7 @@ export async function deleteLeaveRequest(requestId) {
 
 // تعداد درخواست‌های در انتظار تصمیمِ کاربر جاری را برمی‌گرداند (برای نشانگر منو)
 export async function fetchPendingLeaveRequestCount() {
-  const { data } = await apiClient.get("/leave-requests/pending-count");
+  const { data } = await sharedGet("/leave-requests/pending-count");
   return data;
 }
 

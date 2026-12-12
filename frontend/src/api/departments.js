@@ -1,11 +1,11 @@
 /**
  * توابع فراخوانی API واحدهای سازمانی (Departments).
  */
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // GET /departments (در صورت ارسال siteId فقط واحدهای آن سایت)؛ خروجی: فهرست واحدها
 export async function fetchDepartments(siteId) {
-  const { data } = await apiClient.get("/departments", {
+  const { data } = await sharedGet("/departments", {
     params: siteId ? { site_id: siteId } : {},
   });
   return data;

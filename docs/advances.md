@@ -105,3 +105,7 @@ docs/bank-accounts.md) — به درخواست کاربر، پس دارنده‌
 ```sh
 python -m pytest -q tests/test_advance_finance.py tests/test_advance_rules.py tests/test_notification_templates.py tests/test_api_routes_runtime.py
 ```
+
+### صفحه‌بندی درخواست‌های من
+
+در بارگذاری اول، `GET /advances/me?page=1&page_size=10&include_access=true` همراه با وضعیت ثبت و سهمیه، تعداد کل درخواست‌های کاربر و شمارندهٔ کارتابل را برمی‌گرداند. ترتیب بر اساس شناسهٔ نزولی است. اندازهٔ صفحه از ۱ تا ۵۰ مجاز است. هنگام ورق زدن، `history_only=true` فقط `requests`، `total`، `page` و `page_size` را برمی‌گرداند. تاریخچهٔ تغییر مبلغ همراه همان صفحه دریافت می‌شود. برای جزئیات کارتابل، تب کارتابل را باز کنید. ثبت و لغو باعث خواندن مجدد وضعیت سهمیه می‌شود.

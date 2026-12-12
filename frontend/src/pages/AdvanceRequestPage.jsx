@@ -5,7 +5,7 @@
  * تب «کارتابل»: درخواست‌های در انتظار من (مدیر واحد / مدیر سایت) با انتخاب چندتایی و تأیید/رد گروهی.
  * کد پرسنلی همکاران در این صفحه نشان داده نمی‌شود (سرور با public=True می‌فرستد).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Alert,
@@ -19,7 +19,8 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
+  Pagination,
+  PaginationItem,
   FormControlLabel,
   Stack,
   TextField,
@@ -206,7 +207,7 @@ function MyAdvanceCard({ item, onCancel }) {
 export default function AdvanceRequestPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [canApprove, setCanApprove] = useState(false);
-  const tab = canApprove && searchParams.get("tab") === "inbox" ? "inbox" : "mine";
+  const tab = searchParams.get("tab") === "inbox" ? "inbox" : "mine";
   const [data, setData] = useState(null);
   const [inbox, setInbox] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -216,33 +217,58 @@ export default function AdvanceRequestPage() {
   const [action, setAction] = useState(null); // {ids, approve} | {cancel: item}
   const [selected, setSelected] = useState([]); // شناسه‌های انتخاب‌شده در کارتابل
 
-  const load = useCallback(async () => {
-    setLoadError("");
-    try {
-      const [mine, box] = await Promise.all([
-        fetchMyAdvances(),
-        fetchAdvanceInbox(true),
-      ]);
-      setData(mine);
-      setInbox(box.items);
-      setCanApprove(box.can_approve);
-      setSelected((prev) => prev.filter((id) => box.items.some((r) => r.id === id)));
-    } catch (e) {
-      setLoadError(errText(e, "دریافت اطلاعات ناموفق بود"));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [inboxCount, setInboxCount] = useState(0);
+  const [query, setQuery] = useState({ page: 1 });
+  const historyStart = useRef(null);
+  const lastTab = useRef(null);
 
   useEffect(() => {
+    let active = true;
+    const historyOnly = tab === "mine" && lastTab.current === tab && !!query.historyOnly;
+    lastTab.current = tab;
+    setLoading(true);
+    setLoadError("");
+    async function load() {
+      try {
+        if (tab === "inbox") {
+          const box = await fetchAdvanceInbox(true);
+          if (!active) return;
+          setCanApprove(box.can_approve);
+          if (!box.can_approve) {
+            setSearchParams({}, { replace: true });
+            return;
+          }
+          setInbox(box.items);
+          setInboxCount(box.items.length);
+          setSelected((prev) => prev.filter((id) => box.items.some((r) => r.id === id)));
+        } else {
+          const mine = await fetchMyAdvances(query.page, historyOnly);
+          if (!active) return;
+          setData((prev) => historyOnly ? { ...prev, ...mine } : mine);
+          if (historyOnly) {
+            requestAnimationFrame(() => {
+              if (active) historyStart.current?.scrollIntoView({ block: "start" });
+            });
+          } else {
+            setCanApprove(mine.can_approve);
+            setInboxCount(mine.inbox_count);
+          }
+        }
+      } catch (e) {
+        if (active) setLoadError(errText(e, "دریافت اطلاعات ناموفق بود"));
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
     load();
-  }, [load]);
+    return () => { active = false; };
+  }, [tab, query, setSearchParams]);
 
   const finish = (text, severity = "success") => {
     setResult({ severity, text });
     setNewOpen(false);
     setAction(null);
-    load();
+    setQuery({ page: action?.cancel ? data.page : 1 });
   };
 
   const confirmAction = async (note) => {
@@ -274,7 +300,7 @@ export default function AdvanceRequestPage() {
           { key: "mine", label: "درخواست‌های من" },
           ...(canApprove ? [{
             key: "inbox",
-            label: inbox.length ? `کارتابل (${fa(inbox.length)})` : "کارتابل",
+            label: inboxCount ? `کارتابل (${fa(inboxCount)})` : "کارتابل",
           }] : []),
         ]}
         value={tab}
@@ -283,9 +309,13 @@ export default function AdvanceRequestPage() {
         }
       />
       {loading && <CircularProgress />}
-      {loadError && <Alert severity="error">{loadError}</Alert>}
+      {loadError && (
+        <Alert severity="error" action={<Button onClick={() => setQuery({ page: query.page })}>تلاش دوباره</Button>}>
+          {loadError}
+        </Alert>
+      )}
 
-      {!loading && data && tab === "mine" && (
+      {!loadError && data && tab === "mine" && (
         <Stack spacing={2}>
           {!data.enabled && (
             <Alert severity="info">
@@ -337,7 +367,10 @@ export default function AdvanceRequestPage() {
               </CardContent>
             </Card>
           )}
-          {data.requests?.length > 0 && <Divider />}
+          <Typography ref={historyStart} variant="subtitle1" fontWeight={700} sx={{ scrollMarginTop: 100 }}>
+            درخواست‌های من ({fa(data.total)})
+          </Typography>
+          {!data.total && <Alert severity="info">هنوز درخواستی ثبت نشده است.</Alert>}
           {data.requests?.map((item) => (
             <MyAdvanceCard
               key={item.id}
@@ -345,10 +378,25 @@ export default function AdvanceRequestPage() {
               onCancel={(it) => setAction({ cancel: it })}
             />
           ))}
+          {data.total > data.page_size && (
+            <Pagination
+              sx={{ alignSelf: "center" }}
+              count={Math.ceil(data.total / data.page_size)}
+              page={data.page}
+              disabled={loading}
+              color="primary"
+              siblingCount={0}
+              aria-label="صفحه‌بندی درخواست‌های مساعده"
+              getItemAriaLabel={(type, page) => type === "page" ? `صفحه ${fa(page)}` :
+                type === "next" ? "صفحه بعد" : "صفحه قبل"}
+              renderItem={(item) => <PaginationItem {...item} page={item.page == null ? null : fa(item.page)} />}
+              onChange={(_, page) => setQuery({ page, historyOnly: true })}
+            />
+          )}
         </Stack>
       )}
 
-      {!loading && tab === "inbox" && (
+      {!loading && !loadError && tab === "inbox" && (
         <Stack spacing={2}>
           {inbox.length === 0 && (
             <Alert severity="info">درخواستی در انتظار تصمیم شما نیست.</Alert>

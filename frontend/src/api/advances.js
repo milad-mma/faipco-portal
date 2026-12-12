@@ -1,10 +1,12 @@
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 /** ماژول «درخواست مساعده» — پرسنل، کارتابل تأیید (گروهی) و مدیریت (docs/advances.md). */
 
 // ---------- پرسنل ----------
-export async function fetchMyAdvances() {
-  const { data } = await apiClient.get("/advances/me");
+export async function fetchMyAdvances(page = 1, historyOnly = false) {
+  const { data } = await sharedGet("/advances/me", {
+    params: { page, page_size: 10, history_only: historyOnly, include_access: !historyOnly },
+  });
   return data;
 }
 
@@ -23,12 +25,12 @@ export async function cancelAdvance(id) {
 }
 
 export async function fetchAdvanceInbox(includeAccess = false) {
-  const { data } = await apiClient.get("/advances/inbox", { params: { include_access: includeAccess } });
+  const { data } = await sharedGet("/advances/inbox", { params: { include_access: includeAccess } });
   return data;
 }
 
 export async function fetchAdvanceInboxCount() {
-  const { data } = await apiClient.get("/advances/inbox/count");
+  const { data } = await sharedGet("/advances/inbox/count");
   return data;
 }
 
@@ -44,7 +46,7 @@ export async function decideAdvances(requestIds, approve, note) {
 
 // ---------- مدیریت ----------
 export async function fetchAdvanceAdminSites() {
-  const { data } = await apiClient.get("/advances/admin/sites");
+  const { data } = await sharedGet("/advances/admin/sites");
   return data;
 }
 

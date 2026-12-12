@@ -2,7 +2,7 @@
  * توابع API فرایند انجام ارزیابی عملکرد: تولید تخصیص‌ها، شروع/ذخیره/ارسال/بازگشایی ارزیابی
  * و دریافت ارزیابی‌ها و نتایج کاربر جاری (ارزیاب یا ارزیابی‌شونده).
  */
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // POST /performance/periods/{id}/generate-assignments با form_id؛ تخصیص‌های ارزیابی دوره را تولید و نتیجه را برمی‌گرداند
 // scope: site | departments | supervisors | employees (دامنه‌ی ارزیابی‌شونده‌ها)
@@ -96,7 +96,7 @@ export async function fetchMyYearlyAverage(jalaliYear) {
 
 // GET /performance/my-dashboard-summary؛ خلاصه‌ی داشبورد (تعداد نتایج و ارزیابی‌های در انتظار) را برمی‌گرداند
 export async function fetchMyEvaluationDashboardSummary() {
-  const { data } = await apiClient.get("/performance/my-dashboard-summary");
+  const { data } = await sharedGet("/performance/my-dashboard-summary");
   return data;
 }
 

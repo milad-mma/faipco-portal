@@ -131,3 +131,24 @@ async def stuck_count(db: AsyncSession, requests: list, current_step: Callable[[
         if current_step(req) in STEP_FIELDS and not await checker.ok(req.current_approver_employee_id):
             n += 1
     return n
+
+
+async def stuck_counts_by_site(db, model, site_ids, review_status, current_step) -> dict[int, int]:
+    """فقط مراحل شخصی با تأییدکننده نامعتبر را در سایت‌های مجاز بشمار."""
+    if not site_ids:
+        return {}
+    usable = (
+        select(Employee.id).join(User, User.employee_id == Employee.id)
+        .where(Employee.id == model.current_approver_employee_id,
+               Employee.is_active.is_(True), Employee.is_enabled.is_(True))
+        .exists()
+    )
+    rows = await db.execute(
+        select(model.site_id, model.status, model.steps, model.step_index)
+        .where(model.site_id.in_(site_ids), model.status == review_status, ~usable)
+    )
+    counts = {}
+    for row in rows:
+        if current_step(row) in STEP_FIELDS:
+            counts[row.site_id] = counts.get(row.site_id, 0) + 1
+    return counts

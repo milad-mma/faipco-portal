@@ -14,7 +14,7 @@ from app.db.session import Base
 from app.models.advance import AdvanceRequest, AdvanceRequestEvent, AdvanceSettings, AdvanceTier, AdvanceGroupMember
 from app.models.bank_account import BankDefinition
 from app.models.employee import Employee, Department
-from app.models.loan import LoanServiceOverride
+from app.models.loan import LoanServiceOverride, LoanRequest, LoanSiteSettings
 from app.models.site import Site
 from app.models.user import User
 from app.services import advance_service, business_push, notification_templates
@@ -26,7 +26,7 @@ async def setup(monkeypatch):
     pytest.importorskip("aiosqlite")
     engine = create_async_engine("sqlite+aiosqlite://")
     tables = [Employee, Department, User, Site, AdvanceSettings, AdvanceRequest, AdvanceRequestEvent,
-              AdvanceTier, AdvanceGroupMember, BankDefinition, LoanServiceOverride]
+              AdvanceTier, AdvanceGroupMember, BankDefinition, LoanServiceOverride, LoanRequest, LoanSiteSettings]
     async with engine.begin() as c:
         await c.run_sync(lambda conn: Base.metadata.create_all(conn, tables=[t.__table__ for t in tables]))
     async with async_sessionmaker(engine, expire_on_commit=False)() as db:
@@ -129,3 +129,87 @@ async def test_only_scoped_finance(monkeypatch):
 def test_invalid_amount(amount):
     with pytest.raises(ValidationError):
         api.ManualAdvanceIn(employee_id=1,request_month="1405/08",amount=amount)
+
+
+@pytest.mark.asyncio
+async def test_personal_pages_bound_queries_and_isolate_inbox(setup, monkeypatch):
+    from sqlalchemy import event
+
+    svc, _, emp, _ = setup
+    monkeypatch.setattr(svc, "_approval_condition", AsyncMock(return_value=(
+        AdvanceRequest.current_approver_employee_id == emp.id, {}
+    )))
+    svc.db.add_all([
+        AdvanceRequest(id=i, employee_id=1, site_id=1, request_month="1405/07", amount=i,
+                       status="approved", events=[AdvanceRequestEvent(action="manual")])
+        for i in range(1, 28)
+    ])
+    svc.db.add(AdvanceRequest(id=28, employee_id=2, site_id=1, request_month="1405/07",
+                              amount=42, status="in_review", current_approver_employee_id=1))
+    await svc.db.commit()
+    queries = []
+    event.listen(svc.db.bind.sync_engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
+    first = await svc.my_overview(emp, include_access=True)
+    assert first["can_approve"] and first["inbox_count"] == 1
+    assert first["total"] == 27 and first["remaining_count"] == 0
+    assert [r["id"] for r in first["requests"]] == list(range(27, 17, -1))
+    assert len(queries) <= 7
+    queries.clear()
+    last = await svc.my_history(emp.id, 3, 10)
+    assert last["total"] == 27 and [r["id"] for r in last["requests"]] == list(range(7, 0, -1))
+    assert all(r["manual"] for r in last["requests"])
+    assert len(queries) == 3
+    assert await svc.my_history(emp.id, 12, 10) == last
+    empty = await svc.my_history(3, 1, 10)
+    assert empty == {"page": 1, "page_size": 10, "total": 0, "requests": []}
+
+
+@pytest.mark.asyncio
+async def test_admin_sites_bulk_queries_and_approver_validity(setup):
+    from sqlalchemy import event
+
+    svc, user, emp, _ = setup
+    user.employee_id = emp.id
+    emp.is_enabled = emp.is_active = True
+    svc.db.add_all([Site(id=i, name=str(i), code=str(i)) for i in range(2, 12)])
+    svc.db.add(AdvanceGroupMember(site_id=2, employee_id=1, group="staff"))
+    for approver in [None, 1, 888]:
+        svc.db.add(AdvanceRequest(employee_id=2, site_id=2, amount=1, request_month="1405/07",
+                                  steps=["unit_manager"], status="in_review", current_approver_employee_id=approver))
+    await svc.db.commit()
+    queries = []
+    event.listen(svc.db.bind.sync_engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
+    result = await svc.admin_sites(set(range(1, 11)))
+    assert len(queries) <= 6
+    assert len(result) == 10 and result[1]["members"] == await svc.members(2)
+    assert result[1]["stuck_count"] == await svc.stuck_count(2) == 2
+    assert result[0]["stuck_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_loan_site_counts_keep_only_personal_approval_steps(setup):
+    svc, _, _, _ = setup
+    for step in ["hr", "site_manager", "finance"]:
+        svc.db.add(LoanRequest(site_id=1, employee_id=1, type_title="loan", amount_requested=1,
+                               steps=[step], status="in_review"))
+    await svc.db.commit()
+    sites = await svc._loans.admin_sites({1})
+    assert sites[0]["stuck_count"] == await svc._loans.stuck_count(1) == 2
+
+
+@pytest.mark.asyncio
+async def test_site_options_respect_scope_and_legacy_response(setup, monkeypatch):
+    from app.api.v1.endpoints import sites
+
+    svc, user, _, _ = setup
+    svc.db.add(Site(id=2, name="B", code="b"))
+    await svc.db.commit()
+    scope = AsyncMock(return_value=None)
+    monkeypatch.setattr(sites, "get_sites_with_permission", scope)
+    options = sites.my_accessible_sites
+    assert await options("x", svc.db, user) == {"unrestricted": True, "sites": []}
+    for allowed, expected in [(None, {1, 2}), ({2}, {2}), (set(), set())]:
+        scope.return_value = allowed
+        data = await options("x", svc.db, user, include_unrestricted_sites=True)
+        assert {s.id for s in data["sites"]} == expected
+        assert data["unrestricted"] == (allowed is None)

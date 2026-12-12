@@ -1068,10 +1068,15 @@ class LoanService:
         if site_ids is not None:
             stmt = stmt.where(Site.id.in_(site_ids or {-1}))
         sites = (await self.db.execute(stmt)).scalars().all()
-        settings = {
-            s.site_id: s
-            for s in (await self.db.execute(select(LoanSiteSettings))).scalars().all()
-        }
+        if not sites:
+            return []
+        from app.services.approver_reassign import stuck_counts_by_site
+
+        ids = [site.id for site in sites]
+        stuck = await stuck_counts_by_site(self.db, LoanRequest, ids, R.STATUS_IN_REVIEW, self.current_step)
+        settings = {st.site_id: st for st in await self.db.scalars(
+            select(LoanSiteSettings).where(LoanSiteSettings.site_id.in_(ids))
+        )}
         managers = await self._names(
             [s.site_manager_employee_id for s in settings.values()] + [s.hr_employee_id for s in settings.values()]
         )
@@ -1092,7 +1097,7 @@ class LoanService:
                     "payslip_loan_title": st.payslip_loan_title if st else None,
                     "allow_kara_substitute": bool(st and st.allow_kara_substitute),
                     # درخواست‌های معطلِ تأییدکننده‌ی ترک‌کار/غیرفعال (هشدار + دکمه‌ی انتقال در پنل)
-                    "stuck_count": await self.stuck_count(site.id),
+                    "stuck_count": stuck.get(site.id, 0),
                 }
             )
         return out

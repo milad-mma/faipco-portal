@@ -1,5 +1,5 @@
 // توابع API اتوماسیون اداری فاز ۲: قالب نامه و پیش‌نویس شخصی (بک‌اند: endpoints/automation_letters.py).
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // ---------- قالب‌ها (مجوز automation.templates) ----------
 
@@ -246,7 +246,7 @@ export async function saveSecretariat(siteId, payload) {
 
 // کارت داشبورد: { counters: {unread, pending, overdue}, items: [حداکثر ۳ مورد اولویت‌دار] }
 export async function fetchOaDashboard() {
-  const { data } = await apiClient.get("/automation/dashboard");
+  const { data } = await sharedGet("/automation/dashboard");
   return data;
 }
 

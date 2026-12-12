@@ -258,7 +258,6 @@ export function EmployeeSearch(props) {
 
 const EVENT_LABELS = {
   submitted: "ثبت درخواست",
-  amount_changed: "تغییر مبلغ توسط مالی",
   guarantee_accepted: "قبول ضمانت",
   guarantee_rejected: "رد ضمانت",
   guarantor_replaced: "تغییر ضامن",
@@ -275,14 +274,28 @@ const EVENT_LABELS = {
   guarantor_left: "ترک کار ضامن",
 };
 
+function historyLabel(event) {
+  const action = String(event.action ?? "").trim().toLowerCase();
+  if (action === "amount_changed") {
+    const before = event.previous_amount ?? event.old_amount;
+    const after = event.new_amount;
+    if (before != null && before !== "" && after != null && after !== "") {
+      return `تغییر مبلغ از ${formatRial(before)} به ${formatRial(after)}`;
+    }
+    return "تغییر مبلغ";
+  }
+  return Object.prototype.hasOwnProperty.call(EVENT_LABELS, action)
+    ? EVENT_LABELS[action]
+    : "به‌روزرسانی درخواست";
+}
+
 export function LoanHistory({ item }) {
   if (!item.events?.length) return null;
   return (
     <Stack spacing={0.5} sx={{ mt: 1 }}>
       {item.events.map((e, i) => (
         <Typography key={i} variant="caption" color="text.secondary">
-          {formatDateTime(e.created_at)} — {EVENT_LABELS[e.action] || e.action}
-          {e.action === "amount_changed" && ` از ${formatRial(e.previous_amount)} به ${formatRial(e.new_amount)}`}
+          {formatDateTime(e.created_at)} — {historyLabel(e)}
           {e.actor ? ` — ${e.actor}` : ""}
           {e.note ? `: ${e.note}` : ""}
         </Typography>

@@ -36,7 +36,7 @@ import {
   fetchAllAttendanceLogs,
   updateAttendanceLog,
 } from "../api/attendance";
-import { fetchMyAccessibleSites, fetchSites } from "../api/sites";
+import { fetchSiteOptions } from "../api/sites";
 import { useAuth } from "../context/AuthContext";
 import EmployeeSearchField from "../components/EmployeeSearchField";
 import JalaliMonthYearFilter from "../components/JalaliMonthYearFilter";
@@ -386,15 +386,7 @@ export default function ClockInOutReportPage() {
   // (اگر مجوز بدون محدودیت سایت باشد، همه‌ی سایت‌ها)
   useEffect(() => {
     if (canManage) {
-      fetchMyAccessibleSites("attendance.manage_clock_records").then(
-        ({ unrestricted, sites }) => {
-          if (unrestricted) {
-            fetchSites().then((data) => setSiteOptions(data || []));
-          } else {
-            setSiteOptions(sites);
-          }
-        },
-      );
+      fetchSiteOptions("attendance.manage_clock_records").then(setSiteOptions);
     }
   }, [canManage]);
 

@@ -3,7 +3,7 @@
  * فهرست و شمارش پرسنل، ایجاد، فعال/غیرفعال‌سازی و رمز عبور، نقش‌ها و واحدهای تحت سرپرستی،
  * عکس‌ها، تولدهای امروز و پاک‌سازی پرسنل غیرفعالِ بی‌استفاده.
  */
-import { apiClient } from "./client";
+import { apiClient, sharedGet } from "./client";
 
 // GET /employees با فیلتر سایت/واحد/جستجو/نقش، صفحه‌بندی و مرتب‌سازی؛ خروجی: { items, total }
 export async function fetchEmployees({
@@ -33,7 +33,7 @@ export async function fetchEmployees({
   if (pageSize) params.append("page_size", pageSize);
   if (sortBy) params.append("sort_by", sortBy);
   if (sortDir) params.append("sort_dir", sortDir);
-  const { data } = await apiClient.get("/employees", { params });
+  const { data } = await sharedGet("/employees", { params });
   return data; // { items, total }
 }
 

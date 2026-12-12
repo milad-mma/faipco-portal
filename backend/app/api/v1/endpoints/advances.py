@@ -150,9 +150,19 @@ async def _require(db: AsyncSession, user: User, site_id: int, *codes: str) -> d
 
 
 @router.get("/me")
-async def me(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def me(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=50),
+    history_only: bool = False,
+    include_access: bool = False,
+):
     employee = await _require_employee(db, current_user)
-    return await AdvanceService(db).my_overview(employee)
+    svc = AdvanceService(db)
+    if history_only:
+        return await svc.my_history(employee.id, page, page_size)
+    return await svc.my_overview(employee, page=page, page_size=page_size, include_access=include_access)
 
 
 @router.post("")
