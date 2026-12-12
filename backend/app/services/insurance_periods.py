@@ -69,19 +69,24 @@ def eligible_on(hire, cfg):
     return jdatetime.date(y, month + 1, min(j.day, length)).togregorian()
 
 
+def undated(c):
+    """Only the original, not-yet-configured import has no period dates."""
+    return c.id == 1 and not c.config.get("start")
+
+
 def applies(c, site):
-    return c.id == 1 or site in c.config["sites"]
+    return undated(c) or site in c.config["sites"]
 
 
 def closed(c, contracts, site, day):
-    if c.id == 1:
-        return any(o.id != 1 and applies(o, site) and parse(o.config["opens"]) <= day for o in contracts)
+    if undated(c):
+        return any(not undated(o) and applies(o, site) and parse(o.config["opens"]) <= day for o in contracts)
     return day > parse(c.config["end"])
 
 
 def public_end(c, emp, day):
     cfg = c.config
-    if c.id == 1 or not (parse(cfg["opens"]) <= day <= parse(cfg["closes"])):
+    if undated(c) or not (parse(cfg["opens"]) <= day <= parse(cfg["closes"])):
         return None
     due = eligible_on(emp.hire_date_jalali, cfg)
     return midnight_after(parse(cfg["closes"])) if due and due <= day else None
@@ -95,6 +100,7 @@ def policy_query():
     # Earlier builds of 168 seeded ID 1 unconditionally. Keep any associated history intact.
     return select(Contract).where(
         (Contract.id != 1)
+        | Contract.config["start"].as_string().is_not(None)
         | legacy_registration()
         | select(Grant.id).where(Grant.contract_id == 1).exists()
         | select(Activity.id).where(Activity.contract_id == 1).exists()
@@ -125,6 +131,8 @@ async def update_legacy(db, payload, user):
     c = await db.scalar(policy_query().where(Contract.id == 1).with_for_update())
     if not c:
         raise HTTPException(404, "قرارداد اولیه یافت نشد.")
+    if not undated(c):
+        raise HTTPException(409, "این قرارداد تاریخ دارد. از فرم کامل ویرایش قرارداد استفاده کنید.")
     sites = set(await db.scalars(select(Site.id).where(Site.is_active.is_(True))))
     policies = await contracts(db)
     if not sites or all(closed(c, policies, sid, today()) for sid in sites):
@@ -135,11 +143,44 @@ async def update_legacy(db, payload, user):
     return {"id": 1}
 
 
+async def validate_policy_edit(db, policy, sites, start, end):
+    # Do not hide records when the scope changes, or truncate a granted deadline.
+    if undated(policy) or set(policy.config["sites"]) - sites:
+        references = [
+            select(model.employee_id).where(model.contract_id == policy.id)
+            for model in (Registration, Grant, Activity)
+        ]
+        referenced = references[0].union_all(*references[1:])
+        where = Employee.site_id.not_in(sites)
+        if not undated(policy):
+            where = Employee.site_id.in_(set(policy.config["sites"]) - sites)
+        if await db.scalar(select(Employee.id).where(Employee.id.in_(referenced), where).limit(1)):
+            raise HTTPException(409, "سایت دارای سابقه ثبت‌نام، مهلت یا رویداد را در قرارداد نگه دارید.")
+    if await db.scalar(select(Grant.id).where(
+        Grant.contract_id == policy.id, Grant.revoked_at.is_(None),
+        Grant.ends_at > datetime.now(timezone.utc), Grant.ends_at > midnight_after(end),
+    ).limit(1)):
+        raise HTTPException(409, "پایان قرارداد پیش از پایان یک مهلت اختصاصی است.")
+    if await db.scalar(select(Registration.id).where(
+        Registration.contract_id == policy.id,
+        (Registration.coverage_start < jalali(start)) | (Registration.coverage_start > jalali(end)),
+    ).limit(1)):
+        raise HTTPException(409, "تاریخ پوشش ثبت‌شده خارج از بازه پیشنهادی است.")
+
+
 async def create_policy(service, payload, allowed, user, cid=None):
     db = service.db
     cfg = payload.model_dump(exclude={"title"})
     if not payload.title.strip() or not payload.insurer.strip():
         raise HTTPException(422, "عنوان و بیمه‌گر را وارد کنید.")
+    # Serialize edits, including moves between disjoint sets of sites.
+    existing = None
+    if cid is not None:
+        existing = await db.scalar(policy_query().where(Contract.id == cid).with_for_update())
+        if not existing:
+            raise HTTPException(404, "قرارداد یافت نشد.")
+        if allowed is not None and (undated(existing) or not set(existing.config["sites"]) <= allowed):
+            raise HTTPException(403, "ویرایش به مجوز مدیریت همه سایت‌های این قرارداد نیاز دارد.")
     sites = set(payload.sites)
     if allowed is not None and not sites <= allowed:
         raise HTTPException(403, "سایت غیرمجاز است.")
@@ -153,7 +194,7 @@ async def create_policy(service, payload, allowed, user, cid=None):
     for k in ("start", "end", "opens", "closes"):
         cfg[k] = jalali(parse(cfg[k]))
     start, end, opens, finish = [parse(cfg[k]) for k in ("start", "end", "opens", "closes")]
-    if not (start <= end and opens <= finish <= end and end >= today()):
+    if not (start <= end and opens <= finish <= end and (existing is not None or end >= today())):
         raise HTTPException(422, "بازهٔ قرارداد و ثبت‌نام را بررسی کنید.")
     if payload.unit == "months" and payload.wait > 240:
         raise HTTPException(422, "سابقهٔ ماهانه بیش از حد مجاز است.")
@@ -176,17 +217,11 @@ async def create_policy(service, payload, allowed, user, cid=None):
     cfg.update(
         sites=sorted(ids), rate_table=table, notes=service._sanitize_notes(payload.notes) or [], manager=user.id
     )
-    existing = None
     policies = await contracts(db)
     for c in policies:
-        if c.id == 1:
+        if c.id == cid or undated(c):
             continue
         old = c.config
-        if c.id == cid:
-            if sites != set(old["sites"]) or today() >= min(parse(old["opens"]), parse(old["start"])):
-                raise HTTPException(409, "فقط پیش از آغاز دوره یا ثبت‌نام و با همان سایت‌ها قابل ویرایش است.")
-            existing = c
-            continue
         if sites.intersection(old["sites"]) and (
             start <= parse(old["end"])
             and end >= parse(old["start"])
@@ -194,8 +229,8 @@ async def create_policy(service, payload, allowed, user, cid=None):
             and finish >= parse(old["opens"])
         ):
             raise HTTPException(409, "بازهٔ قرارداد یا مهلت عمومی با دورهٔ دیگری در همین سایت تداخل دارد.")
-    if cid is not None and not existing:
-        raise HTTPException(404, "قرارداد یافت نشد.")
+    if existing is not None:
+        await validate_policy_edit(db, existing, sites, start, end)
     row = existing or Contract()
     row.title, row.config = payload.title.strip(), cfg
     db.add(row)
@@ -313,15 +348,15 @@ def differences(before, after):
 
 
 async def previous(db, c, employee_id):
-    if c.id == 1:
+    if undated(c):
         return None
     candidates = await contracts(db)
-    ids = [v.id for v in candidates if v.id == 1 or parse(v.config["end"]) < parse(c.config["start"])]
+    ids = [v.id for v in candidates if undated(v) or parse(v.config["end"]) < parse(c.config["start"])]
     if not ids:
         return None
     from sqlalchemy import case
 
-    rank = {v.id: (parse(v.config["end"]).toordinal() if v.id != 1 else 0) for v in candidates if v.id in ids}
+    rank = {v.id: (parse(v.config["end"]).toordinal() if not undated(v) else 0) for v in candidates if v.id in ids}
     return await db.scalar(
         select(Registration)
         .where(
@@ -366,7 +401,7 @@ async def windows(service, emp):
             private = private.replace(tzinfo=timezone.utc)
         deadline = max(filter(None, (public, private)), default=None)
         legacy = False
-        if c.id == 1 and not archived and not c.config.get("private_only"):
+        if undated(c) and not archived and not c.config.get("private_only"):
             if c.config.get("hire_enabled"):
                 # Preserve edit access. First enrollment requires a dated grant.
                 registered = await db.scalar(select(Registration.id).where(
@@ -405,7 +440,7 @@ async def personal(service, emp):
             rows,
             key=lambda pair: (
                 pair[1]["enabled"],
-                not pair[1]["archived"] and (pair[0].id == 1 or parse(pair[0].config["start"]) <= today()),
+                not pair[1]["archived"] and (undated(pair[0]) or parse(pair[0].config["start"]) <= today()),
                 pair[1]["start"] or "",
             ),
             reverse=True,
@@ -527,7 +562,7 @@ async def decide(db, event_id, payload, sites, user):
                 raise HTTPException(409, "پرسنل یا ثبت‌نام فعال نیست.")
             await get_policy(db, c.id, emp.site_id, writable=True)
             end = now + timedelta(days=payload.days)
-            if c.id != 1:
+            if not undated(c):
                 end = min(end, midnight_after(parse(c.config["end"])))
             grant = Grant(
                 contract_id=c.id,
@@ -583,7 +618,7 @@ async def process_windows(db):
     policies = await contracts(db)
     for c in policies:
         cfg = c.config
-        if c.id != 1 and (day > parse(cfg["end"]) or day < parse(cfg["opens"])):
+        if not undated(c) and (day > parse(cfg["end"]) or day < parse(cfg["opens"])):
             continue
         active = (
             (
@@ -602,12 +637,12 @@ async def process_windows(db):
             .all()
         )
         grants = {g.employee_id: g for g in active}
-        legacy_hires = c.id == 1 and cfg.get("hire_enabled")
-        if c.id == 1 and not grants and not legacy_hires:
+        legacy_hires = undated(c) and cfg.get("hire_enabled")
+        if undated(c) and not grants and not legacy_hires:
             continue
         if legacy_hires:
             scope = Employee.site_id.in_(select(Site.id).where(Site.is_active.is_(True)))
-        elif c.id == 1:
+        elif undated(c):
             scope = Employee.id.in_(list(grants))
         else:
             scope = Employee.site_id.in_(cfg["sites"])
@@ -647,11 +682,11 @@ async def process_windows(db):
                 if not end.tzinfo:
                     end = end.replace(tzinfo=timezone.utc)
                 key = f"grant:{g.id}"
-                if c.id == 1 and g.note == "استخدام خودکار":
+                if g.note == "استخدام خودکار" and (undated(c) or f"hire:1:{emp.id}" in sent):
                     if emp.id in done:
                         continue
                     key = f"hire:1:{emp.id}"
-                elif c.id != 1 and g.note == "استخدام خودکار":
+                elif not undated(c) and g.note == "استخدام خودکار":
                     due = eligible_on(emp.hire_date_jalali, cfg)
                     if emp.id in done or not due:
                         continue
@@ -671,9 +706,10 @@ async def process_windows(db):
             else:
                 end = public_end(c, emp, day)
                 key = f"public:{c.id}:{emp.id}"
-                if c.id != 1:
+                if not undated(c) and cfg.get("hire_enabled", True):
                     due = eligible_on(emp.hire_date_jalali, cfg)
-                    if due and parse(cfg["opens"]) < due <= day:
+                    if (due and parse(cfg["opens"]) < due <= day
+                            and f"hire:{c.id}:{emp.id}" not in sent):
                         # When eligibility is reached just before the public deadline, retain the
                         # longer of that deadline and the employee's own enrollment window.
                         first = due if due <= parse(cfg["closes"]) else max(due, parse(cfg["start"]))

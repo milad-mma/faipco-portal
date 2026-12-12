@@ -280,6 +280,7 @@ class LegacyContractIn(BaseModel):
 
 
 class ContractIn(BaseModel):
+    hire_enabled: bool = True
     title: str = Field(min_length=1, max_length=150)
     insurer: str = Field(min_length=1, max_length=100)
     number: str = Field(default="", max_length=80)

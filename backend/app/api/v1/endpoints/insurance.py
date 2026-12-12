@@ -255,21 +255,20 @@ async def set_site_status(
     return await service.list_site_statuses(await get_sites_with_permission(db, current_user, "insurance.manage"))
 
 
+async def _insurance_scopes(db: AsyncSession, user: User):
+    managed = await get_sites_with_permission(db, user, "insurance.manage")
+    if managed is None:
+        return None, None
+    viewed = await get_sites_with_permission(db, user, "insurance.view")
+    allowed = None if viewed is None else viewed | managed
+    if allowed is not None and not allowed:
+        raise HTTPException(403, "اجازه مشاهده ثبت‌نام‌های بیمه را ندارید")
+    return allowed, managed
+
+
 async def _accessible_sites(db: AsyncSession, user: User) -> set[int] | None:
-    """
-    مجموعه سایت‌هایی که کاربر در آن‌ها insurance.view یا insurance.manage دارد.
-    None یعنی همه‌ی سایت‌ها (مدیر کل یا مجوز سراسری)؛ مجموعه خالی → 403.
-    """
-    view_sites = await get_sites_with_permission(db, user, "insurance.view")
-    manage_sites = await get_sites_with_permission(db, user, "insurance.manage")
-    if view_sites is None or manage_sites is None:
-        return None
-    sites = view_sites | manage_sites
-    if not sites:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="اجازه مشاهده ثبت‌نام‌های بیمه را ندارید"
-        )
-    return sites
+    allowed, _ = await _insurance_scopes(db, user)
+    return allowed
 
 
 @router.get("/registrations", response_model=InsuranceListOut)
@@ -452,7 +451,7 @@ async def policy_scope(db, cid, sites):
     c = await db.scalar(periods.policy_query().where(periods.Contract.id == cid))
     if not c:
         raise HTTPException(404, "دوره یافت نشد.")
-    if cid == 1:
+    if periods.undated(c):
         return sites
     ids = set(c.config["sites"])
     return ids if sites is None else ids & sites
@@ -460,12 +459,14 @@ async def policy_scope(db, cid, sites):
 
 @router.get("/contracts")
 async def list_contracts(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    allowed = await _accessible_sites(db, user)
+    allowed, managed = await _insurance_scopes(db, user)
     rows = await periods.contracts(db)
     if not rows:
         return []
     result = []
-    ids = set(await db.scalars(select(Site.id).where(Site.is_active.is_(True)))) if allowed is None else allowed
+    ids = allowed
+    if ids is None and any(periods.undated(c) for c in rows):
+        ids = set(await db.scalars(select(Site.id).where(Site.is_active.is_(True))))
     pending_stmt = (
         select(periods.Activity.contract_id, func.count())
         .join(Employee, Employee.id == periods.Activity.employee_id)
@@ -477,19 +478,20 @@ async def list_contracts(db: AsyncSession = Depends(get_db), user: User = Depend
     pending = dict((await db.execute(pending_stmt)).all())
     for c in rows:
         cfg = dict(c.config)
+        imported = periods.undated(c)
+        cfg["undated"] = imported
+        cfg["editable"] = managed is None or (not imported and set(cfg["sites"]) <= managed)
         cfg.pop("manager", None)
-        if allowed is not None and c.id != 1:
+        if allowed is not None and not imported:
             cfg["sites"] = sorted(set(cfg["sites"]) & allowed)
             if not cfg["sites"]:
                 continue
-        archived = (periods.parse(cfg["end"]) < periods.today()) if c.id != 1 else False
-        if c.id == 1:
+        if imported:
             archived = bool(ids) and all(periods.closed(c, rows, sid, periods.today()) for sid in ids)
+        else:
+            archived = periods.parse(cfg["end"]) < periods.today()
         cfg["pending"] = pending.get(c.id, 0)
-        cfg["editable"] = c.id != 1 and periods.today() < min(
-            periods.parse(cfg["opens"]), periods.parse(cfg["start"])
-        )
-        cfg["current"] = not archived and (c.id == 1 or periods.parse(cfg["opens"]) <= periods.today())
+        cfg["current"] = not archived and (imported or periods.parse(cfg["opens"]) <= periods.today())
         result.append(dict(id=c.id, title=c.title, archived=archived, **cfg))
     return result
 
@@ -601,7 +603,7 @@ async def coverage(
         )
     elif payload.action == "coverage" and payload.date and not reg.withdrawn_at:
         value = periods.parse(payload.date)
-        if c.id != 1 and not periods.parse(c.config["start"]) <= value <= periods.parse(c.config["end"]):
+        if not periods.undated(c) and not periods.parse(c.config["start"]) <= value <= periods.parse(c.config["end"]):
             raise HTTPException(422, "تاریخ باید داخل دورهٔ قرارداد باشد.")
         old = reg.coverage_start
         reg.coverage_start = periods.jalali(value)

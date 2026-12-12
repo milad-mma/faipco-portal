@@ -124,7 +124,7 @@ class InsuranceService:
         current = await self.get_settings()
         if patch.get("rate_table") is not None or patch.get("notes") is not None:
             if any(
-                c.id != 1 and periods.parse(c.config["opens"]) <= periods.today()
+                not periods.undated(c) and periods.parse(c.config["opens"]) <= periods.today()
                 for c in await periods.contracts(self.db)
             ):
                 raise InsuranceError("نرخ و توضیحات دوره اولیه پس از آغاز دوره جدید برای حفظ سوابق قفل شده‌اند.")
@@ -275,7 +275,7 @@ class InsuranceService:
         info = registration = previous = None
         if employee:
             c, info, registration, previous = await periods.personal(self, employee)
-            if c is not None and c.id != 1:
+            if c is not None and not periods.undated(c):
                 settings = c.config
         settings = settings or await self.get_settings()
         return {
@@ -453,7 +453,8 @@ class InsuranceService:
             select(periods.legacy_registration())
         ):
             legacy = await self.db.get(periods.Contract, 1)
-            legacy.config = {**legacy.config, "private_only": True}
+            if periods.undated(legacy):
+                legacy.config = {**legacy.config, "private_only": True}
         before = periods.snapshot(registration)
         if len({m["national_id"] for m in members}) != len(members):
             raise InsuranceError("کد ملی اعضای خانواده نباید تکراری باشد.")
@@ -866,7 +867,7 @@ class InsuranceService:
         cfg = policy.config
         rate_table = cfg.get("rate_table") or (await self.get_settings())["rate_table"]
         today = get_current_jalali_date()
-        if policy.id != 1 and periods.today() > periods.parse(cfg["end"]):
+        if not periods.undated(policy) and periods.today() > periods.parse(cfg["end"]):
             today = tuple(map(int, cfg["end"].split("/")))
 
         q = (
@@ -1086,7 +1087,7 @@ class InsuranceService:
         if ends_at - starts_at > timedelta(days=366):
             raise InsuranceError("بازه‌ی ثبت‌نام اختصاصی حداکثر یک سال است.")
         c = await periods.get_policy(self.db, self.cid or 1, employee.site_id, writable=True)
-        if c.id != 1 and (
+        if not periods.undated(c) and (
             ends_at > periods.midnight_after(periods.parse(c.config["end"]))
             or starts_at < periods.midnight_after(periods.parse(c.config["opens"]) - timedelta(days=1))
         ):

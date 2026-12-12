@@ -435,3 +435,60 @@ async def test_legacy_guards(env, monkeypatch):
     with pytest.raises(HTTPException) as ex:
         await api.update_legacy_contract(legacy_input(), db, user)
     assert ex.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_full_edit_import_and_active_contract(env):
+    db, emp, user = env
+    await seed_legacy(db, emp)
+    svc = InsuranceService(db, 1)
+    original = await svc.save(emp, form())
+    xlsx = list(load_workbook(BytesIO(await svc.export_xlsx({1}))).active.values)
+    assert (await api.list_contracts(db, user))[0]["undated"]
+    assert await api.create_contract(policy(start=dt(-30), opens=dt(-40)), 1, db, user) == {"id": 1}
+    assert list(load_workbook(BytesIO(await svc.export_xlsx({1}))).active.values) == xlsx
+    assert (await svc.my_status(emp))["registration"].id == original.id
+    assert await svc.can_register(emp)
+    with pytest.raises(HTTPException):
+        await api.update_legacy_contract(legacy_input(), db, user)
+    with pytest.raises(HTTPException):
+        await p.create_policy(svc, policy(), None, user)
+    changed = policy(title="ویرایش", number="122", insurer="بیمه نمونه", template="general",
+                     sites=[1, 2], notes=["متن جدید"], start=dt(-31), end=dt(200),
+                     opens=dt(-39), closes=dt(-2), wait=2, unit="months", days=11,
+                     hire_enabled=False, rate_table={**DEFAULT_RATE_TABLE, "unit": "ریال"})
+    await api.create_contract(changed, 1, db, user)
+    current, = await api.list_contracts(db, user)
+    assert not current["undated"] and current["editable"]
+    assert current["title"] == changed.title and current["sites"] == [1, 2]
+    assert current["number"] == "122" and current["template"] == "general"
+    status = await svc.my_status(emp)
+    assert not status["enabled"] and status["notes"] == ["متن جدید"]
+    assert status["rate_table"]["unit"] == "ریال"
+    assert len(list(load_workbook(BytesIO(await svc.export_xlsx({1}))).active.values)[0]) != 31
+    with pytest.raises(HTTPException) as denied:
+        await p.create_policy(svc, policy(), {1}, user, 1)
+    assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as protected:
+        await p.create_policy(svc, policy(sites=[2]), None, user, 1)
+    assert protected.value.status_code == 409
+    await api.create_contract(policy(), 1, db, user)
+    assert list(load_workbook(BytesIO(await svc.export_xlsx({1}))).active.values) == xlsx
+
+
+@pytest.mark.asyncio
+async def test_edit_started_policy_and_archived_dates(env):
+    db, emp, user = env
+    svc = InsuranceService(db)
+    cid = (await p.create_policy(svc, policy(start=dt(-1)), None, user))["id"]
+    assert (await api.list_contracts(db, user))[0]["editable"]
+    await p.create_policy(svc, policy(sites=[2], start=dt(-30), end=dt(-8),
+                                      opens=dt(-32), closes=dt(-20)), {1, 2}, user, cid)
+    assert (await api.list_contracts(db, user))[0]["archived"]
+    assert await api.policy_scope(db, cid, None) == {2}
+    await p.create_policy(svc, policy(sites=[1, 2]), None, user, cid)
+    await p.process_windows(db)
+    await p.create_policy(svc, policy(title="اصلاح"), None, user, cid)
+    await p.process_windows(db)
+    assert p.notify.await_count == 1
+    assert await InsuranceService(db, cid).can_register(emp)

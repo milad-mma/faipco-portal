@@ -44,7 +44,6 @@ import EmployeeSearchField from "../components/EmployeeSearchField";
 import JalaliDateTimePicker from "../components/JalaliDateTimePicker";
 import PillTabs from "../components/PillTabs";
 import SiteFilterSelect from "../components/SiteFilterSelect";
-import InsuranceRateInfo from "../components/InsuranceRateInfo";
 import LinkifiedText from "../components/LinkifiedText";
 import { useAuth } from "../context/AuthContext";
 import SearchField from "../components/SearchField";
@@ -56,22 +55,13 @@ import {
   fetchInsuranceRegistration,
   fetchInsuranceRegistrations,
   fetchInsuranceSettings,
-  fetchInsuranceSiteStatuses,
   rejectInsuranceDocument,
   reviewInsuranceLeft,
   fetchInsuranceGrants,
   addInsuranceGrant,
   deleteInsuranceGrant,
-  setInsuranceSiteEnabled,
   updateInsuranceSettings,
 } from "../api/insurance";
-
-/**
- * صفحه‌ی مدیریت بیمه تکمیلی (مسیر /insurance/admin).
- * دو تب دارد: «ثبت‌نام‌ها» (فهرست، جستجو، جزئیات، حذف، خروجی Excel) برای
- * دارندگان insurance.view و «تنظیمات» (فعال/غیرفعال، جدول نرخ، نکات) برای
- * دارندگان insurance.manage.
- */
 
 // برچسب کدهای عددی جنسیت/تأهل و عنوان فارسی انواع عضو
 const GENDER_LABEL = { 1: "مرد", 2: "زن" };
@@ -1014,54 +1004,9 @@ function GrantsTab({ period }) {
   );
 }
 
-/**
- * تب «تنظیمات»: کلید فعال/غیرفعال به‌ازای هر سایت (ذخیره‌ی فوری؛ فقط سایت‌های با insurance.manage)، ویرایشگر جدول نرخ
- * (عناوین ستون‌ها و سطرها با جابه‌جایی/حذف/افزودن)، ویرایشگر نکات و پیش‌نمایش
- * زنده؛ جدول و نکات با دکمه‌ی ذخیره ارسال می‌شوند.
- */
-function SettingsTab({ hasLegacy }) {
-  const [settings, setSettings] = useState(null);
-  const [siteStatuses, setSiteStatuses] = useState(null); // [{ site_id, site_name, enabled }]
+function SettingsTab({ settings, setSettings }) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
-
-  useEffect(() => {
-    fetchInsuranceSettings()
-      .then(setSettings)
-      .catch(() =>
-        setMessage({
-          severity: "error",
-          text: "دریافت تنظیمات با خطا مواجه شد.",
-        }),
-      );
-    if (hasLegacy) fetchInsuranceSiteStatuses()
-      .then(setSiteStatuses)
-      .catch(() => setSiteStatuses([]));
-  }, [hasLegacy]);
-
-  // فعال/غیرفعال کردن ثبت‌نام یک سایت؛ فهرست با پاسخ سرور جایگزین می‌شود
-  async function toggleSite(siteId, enabled) {
-    setSaving(true);
-    setMessage(null);
-    try {
-      setSiteStatuses(await setInsuranceSiteEnabled(siteId, enabled));
-      setMessage({
-        severity: "success",
-        text: enabled
-          ? "ثبت‌نام این سایت فعال شد."
-          : "ثبت‌نام این سایت غیرفعال شد.",
-      });
-    } catch (e) {
-      setMessage({
-        severity: "error",
-        text: e.response?.data?.detail || "ذخیره با خطا مواجه شد.",
-      });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // بخشی از تنظیمات را به سرور می‌فرستد و state را با پاسخ کامل سرور جایگزین می‌کند
   async function save(patch, successText) {
     setSaving(true);
     setMessage(null);
@@ -1083,104 +1028,12 @@ function SettingsTab({ hasLegacy }) {
     }
   }
 
-  if (!settings)
-    return message ? (
-      <Alert severity={message.severity}>{message.text}</Alert>
-    ) : (
-      <CircularProgress size={24} />
-    );
-  // مدیر یک یا چند سایت (نه همه): تنظیمات مشترک فقط خواندنی؛ فقط کلید فعال/غیرفعال سایت‌های خودش
-  const readOnly = settings.editable === false;
-  // توابع کمکی ویرایش جدول نرخ و نکات در state محلی (بدون ارسال به سرور)
-  const table = settings.rate_table;
-  const setTable = (next) => setSettings({ ...settings, rate_table: next });
-  const setRow = (i, key, value) =>
-    setTable({
-      ...table,
-      rows: table.rows.map((r, j) => (j === i ? { ...r, [key]: value } : r)),
-    });
-  // جابه‌جایی سطر i با سطر قبلی (dir=-1) یا بعدی (dir=+1)
-  const moveRow = (i, dir) => {
-    const rows = [...table.rows];
-    const j = i + dir;
-    if (j < 0 || j >= rows.length) return;
-    [rows[i], rows[j]] = [rows[j], rows[i]];
-    setTable({ ...table, rows });
-  };
-  const notes = settings.notes;
-  const setNotes = (next) => setSettings({ ...settings, notes: next });
-  const moveNote = (i, dir) => {
-    const arr = [...notes];
-    const j = i + dir;
-    if (j < 0 || j >= arr.length) return;
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-    setNotes(arr);
-  };
 
   return (
     <Stack spacing={3}>
       {message && <Alert severity={message.severity}>{message.text}</Alert>}
-
-      {/* کلید فعال/غیرفعال به‌ازای هر سایت؛ هر تغییر بلافاصله ذخیره می‌شود */}
-      {hasLegacy && (<Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
-        <Typography fontWeight={700} sx={{ mb: 0.5 }}>
-          ثبت‌نام عمومی دوره اولیه به تفکیک سایت
-        </Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-          این کلیدها فقط تا پیش از آغاز ثبت‌نام قرارداد جدید در هر سایت اثر
-          دارند. مهلت قراردادهای جدید از روی تقویم تعیین می‌شود.
-        </Typography>
-        {siteStatuses === null ? (
-          <CircularProgress size={20} />
-        ) : siteStatuses.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">
-            سایتی برای مدیریت در دسترس شما نیست.
-          </Typography>
-        ) : (
-          <Stack spacing={0.5}>
-            {siteStatuses.map((s) => (
-              <FormControlLabel
-                key={s.site_id}
-                control={
-                  <Switch
-                    checked={s.enabled}
-                    disabled={saving}
-                    onChange={(e) => toggleSite(s.site_id, e.target.checked)}
-                  />
-                }
-                label={
-                  <Typography>
-                    {s.site_name}{" "}
-                    <Typography
-                      component="span"
-                      variant="caption"
-                      color={s.enabled ? "success.main" : "text.secondary"}
-                    >
-                      ({s.enabled ? "فعال" : "غیرفعال"})
-                    </Typography>
-                  </Typography>
-                }
-              />
-            ))}
-          </Stack>
-        )}
-      </Card>)}
-
-      {readOnly ? (
-        <>
-          <Alert severity="info">
-            جدول نرخ، توضیحات و متن اطلاعیه‌ها بین همه‌ی سایت‌ها مشترک است و
-            فقط کسی که مجوز «تنظیمات بیمه تکمیلی» را برای همه‌ی سایت‌ها دارد
-            می‌تواند آن‌ها را تغییر دهد. شما فعال/غیرفعال بودن ثبت‌نام سایت‌های
-            خودتان را تنظیم می‌کنید.
-          </Alert>
-          <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
-            <Typography fontWeight={700} sx={{ mb: 1.5 }}>
-              جدول نرخ و توضیحات (همان‌طور که پرسنل می‌بینند)
-            </Typography>
-            <InsuranceRateInfo rateTable={table} notes={notes} />
-          </Card>
-        </>
+      {!settings.editable ? (
+        <Alert severity="info">ویرایش اطلاعیه‌ها و راهنمای فاکتورها به مجوز مدیریت بیمه همه سایت‌ها نیاز دارد.</Alert>
       ) : (
         <>
           <Card variant="outlined" sx={{ borderRadius: 2, p: { xs: 2, sm: 3 } }}>
@@ -1239,263 +1092,6 @@ function SettingsTab({ hasLegacy }) {
               ذخیره اطلاعیه‌های تأیید و رد
             </Button>
           </Card>
-
-          {/* ویرایشگر جدول نرخ: عناوین ستون‌ها + یک ردیف ورودی به ازای هر بازه‌ی سنی */}
-          <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
-            <Typography fontWeight={700} sx={{ mb: 0.5 }}>
-              جدول نرخ حق بیمه تکمیلی پرسنل
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              همان‌طور که در بخش ۴ فرم ثبت‌نام به پرسنل نمایش داده می‌شود. مبالغ
-              عدد بدون جداکننده.
-            </Typography>
-            <Alert severity="info" sx={{ mb: 2 }}>
-              ستون «مبلغ حق بیمه» خروجی Excel از همین جدول و سن هر نفر (در روز
-              گرفتن خروجی) محاسبه می‌شود: شخص اصلی و اعضای تحت تکفل با نرخ «تحت
-              تکفل»، اعضای غیر تحت تکفل با نرخ «غیر تحت تکفل». «سن از / تا» (سال
-              کامل) را اگر خالی بگذارید از متن بازه حدس زده می‌شود (مثلاً «۱ تا
-              ۶۰ سال» یا «بالاتر از ۷۱ سال»).
-            </Alert>
-            <Grid container spacing={1.5} sx={{ mb: 2 }}>
-              <Grid item xs={6} md={3}>
-                <TextField
-                  size="small"
-                  fullWidth
-                  label="عنوان ستون سن"
-                  value={table.age_header}
-                  onChange={(e) =>
-                    setTable({ ...table, age_header: e.target.value })
-                  }
-                />
-              </Grid>
-              <Grid item xs={6} md={3}>
-                <TextField
-                  size="small"
-                  fullWidth
-                  label="واحد"
-                  value={table.unit}
-                  onChange={(e) => setTable({ ...table, unit: e.target.value })}
-                />
-              </Grid>
-              <Grid item xs={6} md={3}>
-                <TextField
-                  size="small"
-                  fullWidth
-                  label="عنوان ستون غیر تحت تکفل"
-                  value={table.non_dependent_header}
-                  onChange={(e) =>
-                    setTable({ ...table, non_dependent_header: e.target.value })
-                  }
-                />
-              </Grid>
-              <Grid item xs={6} md={3}>
-                <TextField
-                  size="small"
-                  fullWidth
-                  label="عنوان ستون تحت تکفل"
-                  value={table.dependent_header}
-                  onChange={(e) =>
-                    setTable({ ...table, dependent_header: e.target.value })
-                  }
-                />
-              </Grid>
-            </Grid>
-            <Stack spacing={1.5}>
-              {table.rows.map((row, i) => (
-                // دکمه‌های جابه‌جایی/حذف با پایین فیلدها (که برچسب بالای خود دارند) هم‌تراز می‌شوند
-                <Stack
-                  key={i}
-                  direction="row"
-                  spacing={1}
-                  alignItems="flex-end"
-                  flexWrap="wrap"
-                  useFlexGap
-                >
-                  <TextField
-                    size="small"
-                    label="بازه سنی"
-                    value={row.age_label}
-                    onChange={(e) => setRow(i, "age_label", e.target.value)}
-                    sx={{ minWidth: 180 }}
-                  />
-                  <TextField
-                    size="small"
-                    label="سن از"
-                    type="number"
-                    value={row.age_from ?? ""}
-                    onChange={(e) => setRow(i, "age_from", e.target.value)}
-                    inputProps={{ dir: "ltr", min: 0 }}
-                    placeholder="خودکار"
-                    sx={{ width: 90 }}
-                  />
-                  <TextField
-                    size="small"
-                    label="سن تا"
-                    type="number"
-                    value={row.age_to ?? ""}
-                    onChange={(e) => setRow(i, "age_to", e.target.value)}
-                    inputProps={{ dir: "ltr", min: 0 }}
-                    placeholder="بی‌انتها"
-                    sx={{ width: 90 }}
-                  />
-                  <TextField
-                    size="small"
-                    label="غیر تحت تکفل"
-                    type="number"
-                    value={row.non_dependent}
-                    onChange={(e) => setRow(i, "non_dependent", e.target.value)}
-                    inputProps={{ dir: "ltr", min: 0 }}
-                    sx={{ width: 170 }}
-                  />
-                  <TextField
-                    size="small"
-                    label="تحت تکفل"
-                    type="number"
-                    value={row.dependent}
-                    onChange={(e) => setRow(i, "dependent", e.target.value)}
-                    inputProps={{ dir: "ltr", min: 0 }}
-                    sx={{ width: 170 }}
-                  />
-                  <Button
-                    size="small"
-                    onClick={() => moveRow(i, -1)}
-                    disabled={i === 0}
-                  >
-                    ▲
-                  </Button>
-                  <Button
-                    size="small"
-                    onClick={() => moveRow(i, 1)}
-                    disabled={i === table.rows.length - 1}
-                  >
-                    ▼
-                  </Button>
-                  <IconButton
-                    size="small"
-                    color="error"
-                    onClick={() =>
-                      setTable({
-                        ...table,
-                        rows: table.rows.filter((_, j) => j !== i),
-                      })
-                    }
-                    disabled={table.rows.length <= 1}
-                  >
-                    <DeleteOutlineOutlinedIcon fontSize="small" />
-                  </IconButton>
-                </Stack>
-              ))}
-            </Stack>
-            <Button
-              size="small"
-              startIcon={<AddOutlinedIcon />}
-              sx={{ mt: 1.5 }}
-              onClick={() =>
-                setTable({
-                  ...table,
-                  rows: [
-                    ...table.rows,
-                    { age_label: "", non_dependent: 0, dependent: 0 },
-                  ],
-                })
-              }
-            >
-              افزودن ردیف
-            </Button>
-          </Card>
-
-          {/* ویرایشگر نکات: هر نکته یک فیلد چندخطی با جابه‌جایی و حذف */}
-          <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
-            <Typography fontWeight={700} sx={{ mb: 0.5 }}>
-              توضیحات زیر جدول (باکس آبی)
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              هر نکته یک ردیف. برای پررنگ کردن بخشی از متن آن را بین دو ستاره
-              بگذارید: **متن**؛ برای زیرخط: __متن__.
-            </Typography>
-            <Stack spacing={1.5}>
-              {notes.map((n, i) => (
-                <Stack
-                  key={i}
-                  direction="row"
-                  spacing={1}
-                  alignItems="flex-start"
-                >
-                  <TextField
-                    size="small"
-                    fullWidth
-                    multiline
-                    value={n}
-                    onChange={(e) =>
-                      setNotes(
-                        notes.map((x, j) => (j === i ? e.target.value : x)),
-                      )
-                    }
-                    inputProps={{ maxLength: 500 }}
-                  />
-                  <Button
-                    size="small"
-                    onClick={() => moveNote(i, -1)}
-                    disabled={i === 0}
-                  >
-                    ▲
-                  </Button>
-                  <Button
-                    size="small"
-                    onClick={() => moveNote(i, 1)}
-                    disabled={i === notes.length - 1}
-                  >
-                    ▼
-                  </Button>
-                  <IconButton
-                    size="small"
-                    color="error"
-                    onClick={() => setNotes(notes.filter((_, j) => j !== i))}
-                  >
-                    <DeleteOutlineOutlinedIcon fontSize="small" />
-                  </IconButton>
-                </Stack>
-              ))}
-            </Stack>
-            <Button
-              size="small"
-              startIcon={<AddOutlinedIcon />}
-              sx={{ mt: 1.5 }}
-              onClick={() => setNotes([...notes, ""])}
-            >
-              افزودن نکته
-            </Button>
-          </Card>
-
-          {/* پیش‌نمایش زنده با همان کامپوننتی که در فرم پرسنل استفاده می‌شود */}
-          <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
-            <Typography fontWeight={700} sx={{ mb: 1.5 }}>
-              پیش‌نمایش (همان‌طور که پرسنل می‌بینند)
-            </Typography>
-            <InsuranceRateInfo rateTable={table} notes={notes} />
-          </Card>
-
-          <Box>
-            <Button
-              variant="contained"
-              startIcon={
-                saving ? (
-                  <CircularProgress size={16} color="inherit" />
-                ) : (
-                  <SaveOutlinedIcon />
-                )
-              }
-              disabled={saving}
-              onClick={() =>
-                save(
-                  { rate_table: table, notes },
-                  "جدول نرخ و توضیحات ذخیره شد.",
-                )
-              }
-            >
-              ذخیره جدول و توضیحات
-            </Button>
-          </Box>
 
           {/* متن پیش‌فرض اطلاعیه‌ی رد مدرک؛ در پنجره‌ی رد هر مورد هم قابل ویرایش است */}
           <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
@@ -1735,7 +1331,6 @@ export default function InsuranceAdminPage() {
             ) : (
               <PolicyEditor
                 period={period}
-                hasLegacy={periods.some((c) => c.id === 1 && !c.private_only)}
                 Settings={SettingsTab}
                 onSaved={load}
               />

@@ -1,3 +1,6 @@
+import InsuranceRateInfo from "./InsuranceRateInfo";
+import DeleteOutlineOutlinedIcon from "@mui/icons-material/DeleteOutlineOutlined";
+import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -13,6 +16,8 @@ import {
   DialogTitle,
   Divider,
   FormControlLabel,
+  Grid,
+  IconButton,
   MenuItem,
   Pagination,
   Stack,
@@ -23,6 +28,7 @@ import JalaliCalendarField from "./JalaliCalendarField";
 import { apiClient } from "../api/client";
 import {
   fetchInsuranceSettings,
+  setInsuranceSiteEnabled,
   fetchInsuranceSiteStatuses,
 } from "../api/insurance";
 import useDebounced from "../hooks/useDebounced";
@@ -262,101 +268,273 @@ export function Coverage({ reg, refresh }) {
   );
 }
 
-function LegacyEditor({ period, onSaved, editable }) {
-  const [form, setForm] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  function open() {
-    setError("");
-    setForm({
-      title: period.title,
-      number: period.number || "",
-      wait: period.wait ?? 90,
-      unit: period.unit || "days",
-      days: period.days ?? 7,
-      hire_enabled: period.hire_enabled ?? false,
+function ContractRates({ settings, setSettings }) {
+  const table = settings.rate_table;
+  const setTable = (next) => setSettings({ ...settings, rate_table: next });
+  const setRow = (i, key, value) =>
+    setTable({
+      ...table,
+      rows: table.rows.map((r, j) => (j === i ? { ...r, [key]: value } : r)),
     });
-  }
-  async function save() {
-    setBusy(true);
-    setError("");
-    try {
-      await apiClient.put("/insurance/contracts/legacy", form);
-      setForm(null);
-      onSaved(1);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  const patch = (fields) => setForm({ ...form, ...fields });
-  const valid = form && form.title.trim() && form.wait !== "" && form.days !== "" &&
-    Number.isInteger(+form.wait) && +form.wait >= 0 && +form.wait <= (form.unit === "days" ? 3650 : 240) &&
-    Number.isInteger(+form.days) && +form.days >= 1 && +form.days <= 365;
+  // جابه‌جایی سطر i با سطر قبلی (dir=-1) یا بعدی (dir=+1)
+  const moveRow = (i, dir) => {
+    const rows = [...table.rows];
+    const j = i + dir;
+    if (j < 0 || j >= rows.length) return;
+    [rows[i], rows[j]] = [rows[j], rows[i]];
+    setTable({ ...table, rows });
+  };
+  const notes = settings.notes;
+  const setNotes = (next) => setSettings({ ...settings, notes: next });
+  const moveNote = (i, dir) => {
+    const arr = [...notes];
+    const j = i + dir;
+    if (j < 0 || j >= arr.length) return;
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+    setNotes(arr);
+  };
+
   return (
-    <Stack spacing={1} alignItems="flex-start" sx={{ my: 2 }}>
-      <Typography>
-        {period.wait != null
-          ? `حداقل سابقه ${fa(period.wait)} ${period.unit === "days" ? "روز" : "ماه شمسی"} · مهلت تازه‌استخدام‌ها ${fa(period.days)} روز`
-          : "حداقل سابقه و مهلت تازه‌استخدام‌ها هنوز تعیین نشده است."}
-      </Typography>
-      <Typography variant="body2" color="text.secondary">
-        {period.archived ? "قرارداد آرشیو شده است." : period.hire_enabled
-          ? "صدور مهلت خودکار فعال است. ثبت‌نام اول به مهلت اختصاصی نیاز دارد."
-          : "صدور مهلت خودکار غیرفعال است."}
-      </Typography>
-      {editable && !period.archived && (
-        <Button variant="outlined" onClick={open}>ویرایش قرارداد اولیه</Button>
-      )}
-      {form && (
-        <Dialog open fullWidth maxWidth="sm" onClose={() => !busy && setForm(null)}>
-          <DialogTitle>ویرایش قرارداد اولیه</DialogTitle>
-          <DialogContent dividers>
-            <Stack spacing={2}>
-              <TextField label="عنوان قرارداد" value={form.title} inputProps={{ maxLength: 150 }}
-                onChange={(e) => patch({ title: e.target.value })} />
-              <TextField label="شماره قرارداد" value={form.number} inputProps={{ maxLength: 80 }}
-                onChange={(e) => patch({ number: e.target.value })} />
-              <Stack direction="row" spacing={1}>
-                <TextField fullWidth label="حداقل سابقه" type="number" value={form.wait}
-                  inputProps={{ min: 0, max: form.unit === "days" ? 3650 : 240 }}
-                  helperText={form.unit === "days" ? "۰ تا ۳۶۵۰ روز" : "۰ تا ۲۴۰ ماه"}
-                  onChange={(e) => patch({ wait: e.target.value })} />
-                <TextField select label="واحد" sx={{ minWidth: 130 }} value={form.unit}
-                  onChange={(e) => patch({ unit: e.target.value })}>
-                  <MenuItem value="days">روز</MenuItem>
-                  <MenuItem value="months">ماه شمسی</MenuItem>
-                </TextField>
-              </Stack>
-              <TextField label="مهلت ثبت‌نام تازه‌استخدام‌ها (روز)" type="number" value={form.days}
-                inputProps={{ min: 1, max: 365 }} helperText="۱ تا ۳۶۵ روز، از روز تکمیل حداقل سابقه"
-                onChange={(e) => patch({ days: e.target.value })} />
-              <FormControlLabel control={<Checkbox checked={form.hire_enabled}
-                onChange={(e) => patch({ hire_enabled: e.target.checked })} />}
-                label="صدور خودکار مهلت و ارسال اطلاعیه به تازه‌استخدام‌ها" />
-              <Alert severity="info">
-                {form.hire_enabled
-                  ? "ثبت‌نام اول فقط در مهلت اختصاصی ممکن است. برای افراد واجد شرایطی که هنوز در بازه ثبت‌نام هستند، حتی در صورت بسته بودن ثبت‌نام عمومی سایت، مهلت صادر می‌شود. برای سایر افراد می‌توانید مهلت دستی بدهید."
-                  : "حداقل سابقه و مهلت خودکار اعمال نمی‌شوند. ثبت‌نام عمومی تابع تنظیمات هر سایت است."}
-              </Alert>
-              <Typography variant="body2">
-                ثبت‌نام‌ها، مدارک، کدهای بیمه ایران و مهلت‌های صادرشده حفظ می‌شوند.
-              </Typography>
-              {error && <Alert severity="error">{error}</Alert>}
+    <>
+      {/* ویرایشگر جدول نرخ: عناوین ستون‌ها + یک ردیف ورودی به ازای هر بازه‌ی سنی */}
+      <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
+        <Typography fontWeight={700} sx={{ mb: 0.5 }}>
+          جدول نرخ حق بیمه تکمیلی پرسنل
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          همان‌طور که در بخش ۴ فرم ثبت‌نام به پرسنل نمایش داده می‌شود. مبالغ
+          عدد بدون جداکننده.
+        </Typography>
+        <Alert severity="info" sx={{ mb: 2 }}>
+          ستون «مبلغ حق بیمه» فایل اکسل بر اساس همین جدول و سن هر نفر محاسبه می‌شود.
+          برای دوره پایان‌یافته، سن در پایان قرارداد ملاک است. شخص اصلی و اعضای تحت تکفل با نرخ «تحت
+          تکفل»، اعضای غیر تحت تکفل با نرخ «غیر تحت تکفل». «سن از / تا» (سال
+          کامل) را اگر خالی بگذارید از متن بازه حدس زده می‌شود (مثلاً «۱ تا
+          ۶۰ سال» یا «بالاتر از ۷۱ سال»).
+        </Alert>
+        <Grid container spacing={1.5} sx={{ mb: 2 }}>
+          <Grid item xs={6} md={3}>
+            <TextField
+              size="small"
+              fullWidth
+              label="عنوان ستون سن"
+              value={table.age_header}
+              onChange={(e) =>
+                setTable({ ...table, age_header: e.target.value })
+              }
+            />
+          </Grid>
+          <Grid item xs={6} md={3}>
+            <TextField
+              size="small"
+              fullWidth
+              label="واحد"
+              value={table.unit}
+              onChange={(e) => setTable({ ...table, unit: e.target.value })}
+            />
+          </Grid>
+          <Grid item xs={6} md={3}>
+            <TextField
+              size="small"
+              fullWidth
+              label="عنوان ستون غیر تحت تکفل"
+              value={table.non_dependent_header}
+              onChange={(e) =>
+                setTable({ ...table, non_dependent_header: e.target.value })
+              }
+            />
+          </Grid>
+          <Grid item xs={6} md={3}>
+            <TextField
+              size="small"
+              fullWidth
+              label="عنوان ستون تحت تکفل"
+              value={table.dependent_header}
+              onChange={(e) =>
+                setTable({ ...table, dependent_header: e.target.value })
+              }
+            />
+          </Grid>
+        </Grid>
+        <Stack spacing={1.5}>
+          {table.rows.map((row, i) => (
+            // دکمه‌های جابه‌جایی/حذف با پایین فیلدها (که برچسب بالای خود دارند) هم‌تراز می‌شوند
+            <Stack
+              key={i}
+              direction="row"
+              spacing={1}
+              alignItems="flex-end"
+              flexWrap="wrap"
+              useFlexGap
+            >
+              <TextField
+                size="small"
+                label="بازه سنی"
+                value={row.age_label}
+                onChange={(e) => setRow(i, "age_label", e.target.value)}
+                sx={{ minWidth: 180 }}
+              />
+              <TextField
+                size="small"
+                label="سن از"
+                type="number"
+                value={row.age_from ?? ""}
+                onChange={(e) => setRow(i, "age_from", e.target.value)}
+                inputProps={{ dir: "ltr", min: 0 }}
+                placeholder="خودکار"
+                sx={{ width: 90 }}
+              />
+              <TextField
+                size="small"
+                label="سن تا"
+                type="number"
+                value={row.age_to ?? ""}
+                onChange={(e) => setRow(i, "age_to", e.target.value)}
+                inputProps={{ dir: "ltr", min: 0 }}
+                placeholder="بی‌انتها"
+                sx={{ width: 90 }}
+              />
+              <TextField
+                size="small"
+                label="غیر تحت تکفل"
+                type="number"
+                value={row.non_dependent}
+                onChange={(e) => setRow(i, "non_dependent", e.target.value)}
+                inputProps={{ dir: "ltr", min: 0 }}
+                sx={{ width: 170 }}
+              />
+              <TextField
+                size="small"
+                label="تحت تکفل"
+                type="number"
+                value={row.dependent}
+                onChange={(e) => setRow(i, "dependent", e.target.value)}
+                inputProps={{ dir: "ltr", min: 0 }}
+                sx={{ width: 170 }}
+              />
+              <Button
+                size="small"
+                onClick={() => moveRow(i, -1)}
+                disabled={i === 0}
+              >
+                ▲
+              </Button>
+              <Button
+                size="small"
+                onClick={() => moveRow(i, 1)}
+                disabled={i === table.rows.length - 1}
+              >
+                ▼
+              </Button>
+              <IconButton
+                size="small"
+                color="error"
+                onClick={() =>
+                  setTable({
+                    ...table,
+                    rows: table.rows.filter((_, j) => j !== i),
+                  })
+                }
+                disabled={table.rows.length <= 1}
+              >
+                <DeleteOutlineOutlinedIcon fontSize="small" />
+              </IconButton>
             </Stack>
-          </DialogContent>
-          <DialogActions>
-            <Button disabled={busy} onClick={() => setForm(null)}>انصراف</Button>
-            <Button variant="contained" disabled={busy || !valid} onClick={save}>ذخیره تغییرات</Button>
-          </DialogActions>
-        </Dialog>
-      )}
-    </Stack>
+          ))}
+        </Stack>
+        <Button
+          size="small"
+          startIcon={<AddOutlinedIcon />}
+          sx={{ mt: 1.5 }}
+          onClick={() =>
+            setTable({
+              ...table,
+              rows: [
+                ...table.rows,
+                { age_label: "", non_dependent: 0, dependent: 0 },
+              ],
+            })
+          }
+        >
+          افزودن ردیف
+        </Button>
+      </Card>
+
+      {/* ویرایشگر نکات: هر نکته یک فیلد چندخطی با جابه‌جایی و حذف */}
+      <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
+        <Typography fontWeight={700} sx={{ mb: 0.5 }}>
+          توضیحات زیر جدول (باکس آبی)
+        </Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          هر نکته یک ردیف. برای پررنگ کردن بخشی از متن آن را بین دو ستاره
+          بگذارید: **متن**؛ برای زیرخط: __متن__.
+        </Typography>
+        <Stack spacing={1.5}>
+          {notes.map((n, i) => (
+            <Stack
+              key={i}
+              direction="row"
+              spacing={1}
+              alignItems="flex-start"
+            >
+              <TextField
+                size="small"
+                fullWidth
+                multiline
+                value={n}
+                onChange={(e) =>
+                  setNotes(
+                    notes.map((x, j) => (j === i ? e.target.value : x)),
+                  )
+                }
+                inputProps={{ maxLength: 500 }}
+              />
+              <Button
+                size="small"
+                onClick={() => moveNote(i, -1)}
+                disabled={i === 0}
+              >
+                ▲
+              </Button>
+              <Button
+                size="small"
+                onClick={() => moveNote(i, 1)}
+                disabled={i === notes.length - 1}
+              >
+                ▼
+              </Button>
+              <IconButton
+                size="small"
+                color="error"
+                onClick={() => setNotes(notes.filter((_, j) => j !== i))}
+              >
+                <DeleteOutlineOutlinedIcon fontSize="small" />
+              </IconButton>
+            </Stack>
+          ))}
+        </Stack>
+        <Button
+          size="small"
+          startIcon={<AddOutlinedIcon />}
+          sx={{ mt: 1.5 }}
+          onClick={() => setNotes([...notes, ""])}
+        >
+          افزودن نکته
+        </Button>
+      </Card>
+
+      {/* پیش‌نمایش زنده با همان کامپوننتی که در فرم پرسنل استفاده می‌شود */}
+      <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
+        <Typography fontWeight={700} sx={{ mb: 1.5 }}>
+          پیش‌نمایش (همان‌طور که پرسنل می‌بینند)
+        </Typography>
+        <InsuranceRateInfo rateTable={table} notes={notes} />
+      </Card>
+    </>
   );
 }
 
-export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
+export function PolicyEditor({ period, onSaved, Settings }) {
   const [form, setForm] = useState(null);
   const [sites, setSites] = useState([]);
   const [settings, setSettings] = useState(null);
@@ -377,7 +555,8 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
     setForm({
       title: editing ? base.title : "",
       insurer: base.insurer || "",
-      number: editing ? base.number : "",
+      number: editing ? base.number || "" : "",
+      hire_enabled: base.hire_enabled ?? !(editing && base.undated),
       sites: base.sites?.length ? base.sites : sites.map((s) => s.site_id),
       start: "",
       end: "",
@@ -388,14 +567,14 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
       days: base.days || 7,
       template: base.template || (copy ? "iran" : "general"),
       rate_table: base.rate_table || settings.rate_table,
-      notes: (base.notes || settings.notes).join("\n"),
+      notes: base.notes || settings.notes,
       ...(editing
         ? {
             id: base.id,
-            start: base.start,
-            end: base.end,
-            opens: base.opens,
-            closes: base.closes,
+            start: base.start || "",
+            end: base.end || "",
+            opens: base.opens || "",
+            closes: base.closes || "",
           }
         : {}),
     });
@@ -404,10 +583,11 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
     setBusy(true);
     setError("");
     try {
+      const { id, ...payload } = form;
       const { data } = await apiClient.post(
         "/insurance/contracts",
-        { ...form, notes: form.notes.split("\n").filter(Boolean) },
-        { params: { contract_id: form.id } },
+        payload,
+        { params: { contract_id: id } },
       );
       setForm(null);
       onSaved(data.id);
@@ -418,8 +598,17 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
     }
   }
   const patch = (x) => setForm({ ...form, ...x });
-  const table = form?.rate_table;
-  const rates = (rows) => patch({ rate_table: { ...table, rows } });
+  async function toggleSite(id, enabled) {
+    setBusy(true);
+    setError("");
+    try {
+      setSites(await setInsuranceSiteEnabled(id, enabled));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <Stack spacing={2}>
       {!period ? (
@@ -437,8 +626,23 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
             ? "قالب فعلی بیمه ایران"
             : "اکسل عمومی فارسی"}
         </Typography>
-        {period.id === 1 ? (
-          <LegacyEditor key={period.id} period={period} editable={settings?.editable} onSaved={onSaved} />
+        {period.undated ? (
+          <Box sx={{ my: 2 }}>
+            <Alert severity="info">
+              این قرارداد از سوابق قبلی وارد شده است. در اولین ویرایش، تاریخ‌ها و سایت‌های مشمول را مشخص کنید.
+              پس از ذخیره، تقویم قرارداد جایگزین کلیدهای ثبت‌نام قبلی می‌شود.
+            </Alert>
+            {!period.private_only && !period.archived && (
+              <details>
+                <summary>ثبت‌نام عمومی سایت‌ها تا پیش از تعیین تاریخ قرارداد</summary>
+                {sites.map((site) => (
+                  <FormControlLabel key={site.site_id} label={site.site_name}
+                    control={<Checkbox checked={site.enabled} disabled={busy}
+                      onChange={(e) => toggleSite(site.site_id, e.target.checked)} />} />
+                ))}
+              </details>
+            )}
+          </Box>
         ) : (
           <Box sx={{ my: 2 }}>
             <Typography>
@@ -448,7 +652,7 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
             <Typography>
               حداقل سابقه {fa(period.wait)}{" "}
               {period.unit === "days" ? "روز" : "ماه"} · مهلت استخدام{" "}
-              {fa(period.days)} روز
+              {fa(period.days)} روز · صدور خودکار {period.hire_enabled === false ? "غیرفعال" : "فعال"}
             </Typography>
             <Typography>
               {sites
@@ -458,15 +662,7 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
             </Typography>
             <details>
               <summary>نرخ‌ها و توضیحات</summary>
-              {period.rate_table.rows.map((r, i) => (
-                <Typography key={i}>
-                  {r.age_label} · تحت تکفل {fa(r.dependent)} · غیر تحت تکفل{" "}
-                  {fa(r.non_dependent)} {period.rate_table.unit}
-                </Typography>
-              ))}
-              {period.notes.map((n, i) => (
-                <Typography key={i}>{n}</Typography>
-              ))}
+              <InsuranceRateInfo rateTable={period.rate_table} notes={period.notes} />
             </details>
           </Box>
         )}
@@ -486,8 +682,8 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
             ایجاد از روی این قرارداد
           </Button>
           {period.editable && (
-            <Button disabled={!settings} onClick={() => start(true, true)}>
-              ویرایش پیش از شروع
+            <Button variant="outlined" disabled={!settings || busy} onClick={() => start(true, true)}>
+              ویرایش قرارداد
             </Button>
           )}
         </Stack>
@@ -496,7 +692,7 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
       <Button onClick={() => setAdvanced(!advanced)}>
         تنظیمات مشترک، اطلاعیه‌ها و راهنمای فاکتورها
       </Button>
-      {advanced && <Settings hasLegacy={hasLegacy} />}
+      {advanced && settings && <Settings settings={settings} setSettings={setSettings} />}
       {form && (
         <Dialog
           open
@@ -509,6 +705,12 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
           </DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
+              {form.id && period.undated && (
+                <Alert severity="warning">
+                  تاریخ‌های واقعی را وارد کنید. پس از ذخیره، ثبت‌نام عمومی برای همه سایت‌های انتخابی
+                  طبق تقویم قرارداد انجام می‌شود، حتی اگر کلید قبلی سایت خاموش بوده باشد.
+                </Alert>
+              )}
               <Box sx={grid}>
                 {Object.entries({
                   title: "عنوان قرارداد",
@@ -544,7 +746,6 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
                     label={s.site_name}
                     control={
                       <Checkbox
-                        disabled={!!form.id}
                         checked={form.sites.includes(s.site_id)}
                         onChange={(e) =>
                           patch({
@@ -597,6 +798,11 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
                   onChange={(e) => patch({ days: e.target.value })}
                 />
               </Box>
+              <FormControlLabel
+                control={<Checkbox checked={form.hire_enabled}
+                  onChange={(e) => patch({ hire_enabled: e.target.checked })} />}
+                label="صدور خودکار مهلت و اطلاعیه برای تازه‌استخدام‌ها"
+              />
               {form.template === "iran" && (
                 <Alert severity="info">
                   قالب فعلی پرتال شامل کد ثابت ۲۳ برای لیست اولیه و ۱۲ ماه پوشش
@@ -605,71 +811,11 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
                 </Alert>
               )}
               <Divider />
-              <Typography fontWeight={700}>
-                حق بیمه هر نفر ({table.unit})
-              </Typography>
-              {table.rows.map((r, i) => (
-                <Box
-                  key={i}
-                  sx={{
-                    ...grid,
-                    gridTemplateColumns: {
-                      xs: "1fr 1fr",
-                      md: "repeat(5,1fr) auto",
-                    },
-                  }}
-                >
-                  {Object.entries({
-                    age_label: "عنوان سن",
-                    age_from: "از سن",
-                    age_to: "تا سن",
-                    dependent: "تحت تکفل",
-                    non_dependent: "غیر تحت تکفل",
-                  }).map(([k, label]) => (
-                    <TextField
-                      key={k}
-                      label={label}
-                      type={k === "age_label" ? "text" : "number"}
-                      size="small"
-                      value={r[k] ?? ""}
-                      onChange={(e) =>
-                        rates(
-                          table.rows.map((x, j) =>
-                            i === j ? { ...x, [k]: e.target.value } : x,
-                          ),
-                        )
-                      }
-                    />
-                  ))}
-                  <Button
-                    color="error"
-                    disabled={table.rows.length === 1}
-                    onClick={() => rates(table.rows.filter((_, j) => j !== i))}
-                  >
-                    حذف نرخ
-                  </Button>
-                </Box>
-              ))}
-              <Button
-                onClick={() =>
-                  rates([
-                    ...table.rows,
-                    { age_label: "", dependent: 0, non_dependent: 0 },
-                  ])
-                }
-              >
-                افزودن رده سنی
-              </Button>
-              <TextField
-                multiline
-                minRows={3}
-                label="توضیحات برای پرسنل (هر نکته یک خط)"
-                value={form.notes}
-                onChange={(e) => patch({ notes: e.target.value })}
-              />
+              <ContractRates settings={form} setSettings={setForm} />
               <Alert severity="info">
-                با شروع ثبت‌نام، اطلاعیه برای افراد واجد شرایط ارسال می‌شود. پس
-                از شروع ثبت‌نام یا قرارداد، مشخصات دوره قفل می‌شود.
+                {form.id
+                  ? "ثبت‌نام‌ها و مدارک حفظ می‌شوند. تاریخ‌ها و سایت‌ها روی دسترسی و اطلاعیه‌های بعدی اثر دارند. خروجی‌های بعدی با نرخ و قالب انتخابی ساخته می‌شوند."
+                  : "با شروع ثبت‌نام، اطلاعیه برای افراد واجد شرایط ارسال می‌شود."}
               </Alert>
               {error && <Alert severity="error">{error}</Alert>}
             </Stack>
@@ -684,6 +830,9 @@ export function PolicyEditor({ period, onSaved, Settings, hasLegacy = false }) {
                 !form.title.trim() ||
                 !form.insurer.trim() ||
                 !form.sites.length ||
+                form.wait === "" || !Number.isInteger(+form.wait) || +form.wait < 0 ||
+                +form.wait > (form.unit === "months" ? 240 : 3650) ||
+                !Number.isInteger(+form.days) || +form.days < 1 || +form.days > 365 ||
                 Object.keys(dates).some((k) => !form[k])
               }
               variant="contained"
