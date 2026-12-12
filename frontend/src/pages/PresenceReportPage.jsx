@@ -9,7 +9,7 @@ import {
   Pagination,
   Stack,
   Switch,
-  Tooltip,
+  TextField,
   Table,
   TableBody,
   TableCell,
@@ -18,7 +18,7 @@ import {
   TableRow,
   Typography,
 } from "@mui/material";
-import { fetchPresenceSessions } from "../api/attendance";
+import { fetchPresenceSessions, fetchWorkConnection } from "../api/attendance";
 import EmployeeSearchField from "../components/EmployeeSearchField";
 import SiteFilterSelect from "../components/SiteFilterSelect";
 import { monoFontSx } from "../theme";
@@ -48,6 +48,7 @@ export default function PresenceReportPage() {
   const [onlyOnline, setOnlyOnline] = useState(false);
   const [kind, setKind] = useState("app"); // "app" = آنلاین در پرتال، "gps" = آنلاین در محیط کار
 
+  const [shiftDate, setShiftDate] = useState("");
   // بارگذاری جلسات حضور با فیلترها و صفحه فعلی
   useEffect(() => {
     let current = true;
@@ -55,7 +56,7 @@ export default function PresenceReportPage() {
     let timer;
     async function refresh() {
       try {
-        const data = await fetchPresenceSessions({ page, pageSize: PAGE_SIZE, employeeId: selectedEmployee?.id,
+        const data = await (kind === "app" ? fetchPresenceSessions : fetchWorkConnection)({ shiftDate, page, pageSize: PAGE_SIZE, employeeId: selectedEmployee?.id,
           siteId: selectedSiteId, onlyOnline, kind });
         if (current) {
           setSessions(data.items);
@@ -70,7 +71,7 @@ export default function PresenceReportPage() {
     }
     refresh();
     return () => { current = false; clearTimeout(timer); };
-  }, [page, selectedEmployee, selectedSiteId, onlyOnline, kind]);
+  }, [page, selectedEmployee, selectedSiteId, onlyOnline, kind, shiftDate]);
 
   return (
     <Box>
@@ -84,6 +85,8 @@ export default function PresenceReportPage() {
         ]}
         value={kind}
         onChange={(k) => {
+          setSessions(null);
+          setOnlyOnline(false);
           setKind(k);
           setPage(1);
         }}
@@ -119,6 +122,8 @@ export default function PresenceReportPage() {
           }}
           label="فیلتر بر اساس پرسنل"
         />
+        {kind === "gps" && <TextField type="date" size="small" label="تاریخ شیفت" InputLabelProps={{ shrink: true }}
+          value={shiftDate} onChange={(e) => { setShiftDate(e.target.value); setPage(1); }} />}
         <FormControlLabel
           control={
             <Switch
@@ -129,10 +134,15 @@ export default function PresenceReportPage() {
               }}
             />
           }
-          label={kind === "gps" ? "فقط ارتباط‌های تأییدشده در ۹۰ ثانیهٔ اخیر" : "فقط کسانی که همین الان آنلاین‌اند"}
+          label={kind === "gps" ? "فقط ارتباط‌های تأییدشده در ۶ دقیقهٔ اخیر" : "فقط کسانی که همین الان آنلاین‌اند"}
         />
       </Stack>
 
+      {kind === "gps" && <Alert severity="info" sx={{ mb: 2 }}>
+        {shiftDate ? "شیفت روز " + new Date(shiftDate).toLocaleDateString("fa-IR") : "شیفت‌های جاری، شامل شیفت شب"} ·
+        مجموع اتصال تأییدشدهٔ گوشی بین ورود و خروج. زمان استفادهٔ شخص از اینترنت قابل تشخیص نیست.
+        برای مشاهدهٔ شیفت‌های پایان‌یافته، تاریخ را انتخاب کنید.
+      </Alert>}
       {/* جدول جلسات حضور (یا حالت بارگذاری/خالی) و صفحه‌بندی */}
       {refreshError ? <Alert severity="warning">ارتباط با پرتال برقرار نیست. وضعیت حضور پس از اتصال دوباره بررسی می‌شود.</Alert> : sessions === null ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
@@ -149,6 +159,24 @@ export default function PresenceReportPage() {
               borderRadius: 2,
             }}
           >
+            {kind === "gps" ? (
+              <Table size="small">
+                <TableHead><TableRow>
+                  <TableCell>پرسنل</TableCell><TableCell>کد پرسنلی</TableCell>
+                  <TableCell>مدت اتصال (ساعت، دقیقه، ثانیه)</TableCell><TableCell>آخرین اتصال تأییدشده</TableCell>
+                </TableRow></TableHead>
+                <TableBody>{sessions.map((s) => {
+                  const n = s.duration_seconds;
+                  const duration = [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60]
+                    .map(v => String(v).padStart(2, "0")).join(":");
+                  return <TableRow key={s.id}>
+                    <TableCell>{s.employee_name}</TableCell><TableCell>{s.personnel_code}</TableCell>
+                    <TableCell sx={monoFontSx}><bdi dir="ltr">{duration}</bdi></TableCell>
+                    <TableCell>{new Date(s.last_seen_at).toLocaleString("fa-IR", { timeZone: "Asia/Tehran" })}</TableCell>
+                  </TableRow>;
+                })}</TableBody>
+              </Table>
+            ) : (
             <Table size="small">
               <TableHead>
                 <TableRow>
@@ -156,7 +184,7 @@ export default function PresenceReportPage() {
                   <TableCell>وضعیت</TableCell>
                   <TableCell>{kind === "app" ? "دستگاه" : "سایت"}</TableCell>
                   {kind === "app" && <TableCell>صفحه</TableCell>}
-                  {kind === "gps" && <TableCell>منبع</TableCell>}
+
                   <TableCell>شروع</TableCell>
                   <TableCell>پایان</TableCell>
                   <TableCell>مدت‌زمان</TableCell>
@@ -180,7 +208,7 @@ export default function PresenceReportPage() {
                         <Chip
                           size="small"
                           color="success"
-                          label={s.kind === "gps" ? "ارتباط در ۹۰ ثانیهٔ اخیر" : "الان آنلاین"}
+                          label={s.kind === "gps" ? "ارتباط در ۶ دقیقهٔ اخیر" : "الان آنلاین"}
                         />
                       ) : (
                         <Chip
@@ -213,36 +241,6 @@ export default function PresenceReportPage() {
                         )}
                       </TableCell>
                     )}
-                    {kind === "gps" && (
-                      <TableCell>
-                        <Stack
-                          direction="row"
-                          spacing={0.5}
-                          alignItems="center"
-                          flexWrap="wrap"
-                          useFlexGap
-                        >
-                          <Chip size="small" variant="outlined" label="پس‌زمینه" />
-                          {s.source === "background" && s.client && (
-                            <Typography
-                              variant="caption"
-                              color="text.secondary"
-                            >
-                              {s.client.replace(/^اپ \(پس‌زمینه\) · /, "")}
-                            </Typography>
-                          )}
-                          {s.time_uncertain && (
-                            <Tooltip title="زمان نامطمئن: گوشی بین آنلاین شدن و ارسال گزارش خاموش و روشن شده است">
-                              <Chip
-                                size="small"
-                                color="warning"
-                                label="زمان نامطمئن"
-                              />
-                            </Tooltip>
-                          )}
-                        </Stack>
-                      </TableCell>
-                    )}
                     <TableCell sx={monoFontSx}>
                       {new Date(s.connected_at).toLocaleString("fa-IR")}
                     </TableCell>
@@ -260,6 +258,7 @@ export default function PresenceReportPage() {
                 ))}
               </TableBody>
             </Table>
+            )}
           </TableContainer>
 
           {total > PAGE_SIZE && (

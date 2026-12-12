@@ -18,10 +18,10 @@ Endpoint های «حضور مبتنی بر موقعیت مکانی» (GPS).
 """
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta, date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from sqlalchemy import select
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user
@@ -283,7 +283,7 @@ async def _authenticate_websocket_user(token: str, in_app: bool = False) -> tupl
             from app.services.mobile_app_service import is_feature_enabled
 
             in_app = await is_feature_enabled(db)
-        return user, in_app, in_app
+        return user, False, in_app
 
 
 def _client_label(user_agent: str | None) -> str | None:
@@ -588,3 +588,46 @@ async def list_presence_sessions(
         )
 
     return PresenceSessionPageOut(items=items, total=total)
+
+
+@router.get("/work-connection")
+async def work_connection_report(
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    employee_id: int | None = None, site_id: int | None = None,
+    shift_date: date | None = None, only_online: bool = False,
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    from app.services.work_connection import TZ
+    access = await get_sites_with_permission(db, current_user, CLOCK_PERMISSION)
+    if access is not None and not access:
+        raise HTTPException(403, "دسترسی لازم را ندارید")
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(TZ).date()
+    p = PresenceSession
+    filters = [p.kind == "work_net", p.duration_seconds > 0]
+    if shift_date:
+        filters.append(p.work_shift_day == shift_date)
+    else:
+        filters.extend([p.work_shift_day.in_([today, today - timedelta(days=1)]), p.work_shift_end > now])
+    if access is not None:
+        filters.append(Employee.site_id.in_(access))
+    if site_id is not None:
+        filters.append(Employee.site_id == site_id)
+    if employee_id is not None:
+        filters.append(Employee.id == employee_id)
+    last = func.max(p.disconnected_at)
+    duration = func.sum(p.duration_seconds)
+    stmt = (select(Employee.id, Employee.first_name, Employee.last_name, Employee.personnel_code,
+                   duration.label("seconds"), last.label("last_seen"))
+            .join(p, p.employee_id == Employee.id).where(*filters)
+            .group_by(Employee.id, Employee.first_name, Employee.last_name, Employee.personnel_code))
+    recent = now - timedelta(minutes=6)
+    if only_online:
+        stmt = stmt.having(last >= recent)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = await db.execute(stmt.order_by(duration.desc(), Employee.id).offset((page-1)*page_size).limit(page_size))
+    return {"total": total, "items": [
+        {"id": r.id, "employee_name": f"{r.first_name} {r.last_name}", "personnel_code": r.personnel_code,
+         "duration_seconds": r.seconds, "last_seen_at": r.last_seen,
+         "is_online_now": r.last_seen.replace(tzinfo=timezone.utc) >= recent}
+        for r in rows]}

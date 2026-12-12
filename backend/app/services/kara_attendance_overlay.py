@@ -117,7 +117,7 @@ def _kind_for_card_type(card_type) -> str:
 
 
 def fetch_overlay_sync(
-    conn: SiteConnection, n: KaraNames, emp_no: int, from_date: int, to_date: int, branch_value: int | None = None
+    conn: SiteConnection, n: KaraNames, emp_no: int, from_date: int, to_date: int, branch_value: int | None = None, *, calendar_only: bool = False
 ) -> dict:
     """
     علامت‌های مرخصی/ماموریت، تقویم کاری و شیفت‌های یک پرسنل را در یک بازه از کاراوب می‌خواند (همگام).
@@ -143,7 +143,7 @@ def fetch_overlay_sync(
     try:
         with connection.cursor(as_dict=True) as cur:
             # ساعتی: علامت مرخصی/ماموریت روی خودِ تردد (ستون Status جدول تردد)
-            if n.can_read_hourly_marks:
+            if not calendar_only and n.can_read_hourly_marks:
                 status_col = n.c("datafile", "status")
                 cur.execute(
                     f"SELECT {n.df_date} AS DateInt, {n.df_time} AS TimeInt, {status_col} AS Status "
@@ -154,7 +154,7 @@ def fetch_overlay_sync(
                 punch_status = {(r["DateInt"], r["TimeInt"]): int(r["Status"]) for r in cur.fetchall()}
 
             # روزانه: جدول مرخصی/ماموریت روزانه (فقط کارت‌های روزانه و ردیف‌های مصرف)
-            if n.can_read_daily_marks:
+            if not calendar_only and n.can_read_daily_marks:
                 cur.execute(
                     f"SELECT m.{M('type')} AS CardNo, m.{M('s_date')} AS SDate, "
                     f"ISNULL(m.{M('e_date')}, m.{M('s_date')}) AS EDate "

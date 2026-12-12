@@ -10,9 +10,9 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, date
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
@@ -55,3 +55,5 @@ class PresenceSession(Base):
     )
     last_distance_meters: Mapped[float | None] = mapped_column(Float, nullable=True)
     is_within_geofence: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    work_shift_day: Mapped[date | None] = mapped_column(Date)
+    work_shift_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

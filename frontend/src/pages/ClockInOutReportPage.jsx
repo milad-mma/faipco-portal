@@ -261,7 +261,6 @@ function LogCell({ log, type, canManage, row, onEdit, onAdd, onDelete }) {
         label={
           <Stack direction="row" spacing={0.25} alignItems="center">
             <span>{timeLabel}</span>
-            {log.matched_site_name && <span> · {log.matched_site_name}</span>}
             {log.is_manual && (
               <Tooltip title="این رکورد دستی ثبت/ویرایش شده">
                 <StarIcon sx={{ fontSize: 14 }} />
@@ -292,6 +291,18 @@ function LogCell({ log, type, canManage, row, onEdit, onAdd, onDelete }) {
       )}
     </Stack>
   );
+}
+
+function eventSiteLabel(sessions) {
+  const events = sessions.flatMap(({ checkIn, checkOut }, index) =>
+    [checkIn, checkOut].filter(Boolean).map(log => ({
+      site: log.matched_site_name || "—",
+      slot: (log === checkIn ? "ورود" : "خروج") +
+        (sessions.length > 1 ? " " + (index + 1).toLocaleString("fa-IR") : ""),
+    }))
+  );
+  if (new Set(events.map(event => event.site)).size <= 1) return events[0]?.site || "—";
+  return events.map(event => event.slot + " " + event.site).join("، ");
 }
 
 /**
@@ -523,6 +534,7 @@ export default function ClockInOutReportPage() {
                 <TableRow>
                   <TableCell>پرسنل</TableCell>
                   <TableCell>تاریخ</TableCell>
+                  <TableCell>سایت ثبت تردد</TableCell>
                   {Array.from({ length: maxSessions }, (_, i) => i).flatMap(
                     (i) => [
                       <TableCell key={`h-in-${i}`}>
@@ -551,6 +563,7 @@ export default function ClockInOutReportPage() {
                       </Typography>
                     </TableCell>
                     <TableCell sx={monoFontSx}>{row.dateLabel}</TableCell>
+                    <TableCell>{eventSiteLabel(row.sessions)}</TableCell>
                     {/* به ازای هر نوبت، یک سلول ورود و یک سلول خروج */}
                     {Array.from({ length: maxSessions }, (_, i) => i).flatMap(
                       (i) => {

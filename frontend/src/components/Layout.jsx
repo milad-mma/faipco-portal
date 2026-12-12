@@ -45,7 +45,6 @@ import { apiClient } from "../api/client";
 import { useBranding } from "../context/BrandingContext";
 import { useThemeMode } from "../context/ThemeModeContext";
 import { setPresencePage, usePresenceMonitor } from "../utils/presenceSocket";
-import { isAndroidApp } from "../utils/androidApp";
 import AnnouncementDialog from "./AnnouncementDialog";
 import MobileAppPrompt from "./MobileAppPrompt";
 import MobileAppGate from "./MobileAppGate";
@@ -150,7 +149,7 @@ export default function Layout() {
   // نشانگر زنده‌ی آنلاین/آفلاین با WebSocket: تا وقتی این کامپوننت mount است یک Session باز می‌ماند
   // و سرور لحظه‌ی قطع اتصال و مدت‌زمان حضور را محاسبه می‌کند.
   // «آنلاین در پرتال» برای همه‌ی پرسنل؛ پایش GPS («آنلاین در محیط کار») فقط داخل اپ اندروید
-  usePresenceMonitor(Boolean(user?.employee_id), isAndroidApp() && Boolean(user?.mobile_app_enabled));
+  usePresenceMonitor(Boolean(user?.employee_id));
   // صفحه‌ی فعلی برای گزارش «پرسنل آنلاین» (فقط مسیر)
   useEffect(() => {
     setPresencePage(location.pathname);

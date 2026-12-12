@@ -461,8 +461,9 @@ async def geofence_config(db: AsyncSession) -> dict:
     ][:100]
     body = {
         "enabled": cfg.auto_clock_enabled,
-        # اپ فقط وقتی داخل محدوده است آنلاین شدن گوشی را گزارش می‌دهد (اپ قدیمی این کلید را نادیده می‌گیرد)
-        "online_tracking": cfg.online_tracking_enabled,
+        # پایش قدیمی وابسته به محدوده متوقف است. فقط اپ دارای پشتیبانی از بازهٔ اتصال گزارش می‌دهد.
+        "online_tracking": False,
+        "work_network": cfg.online_tracking_enabled,
         "loitering_ms": cfg.loitering_seconds * 1000,
         "responsiveness_ms": cfg.responsiveness_seconds * 1000,
         "sites": sites,

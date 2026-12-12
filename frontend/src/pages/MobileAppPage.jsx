@@ -98,6 +98,7 @@ export default function MobileAppPage() {
         user?.mobile_app_enabled && (inApp || inAndroidBrowser) && !error && <CircularProgress />
       ) : (
         <Stack spacing={2}>
+          {inApp && status.work_network && <Alert severity="info">در پس‌زمینه، بازه‌های اتصال اینترنت گوشی موقتاً روی دستگاه نگهداری می‌شوند. فقط قسمت منطبق با تردد شیفت برای گزارش مدت اتصال ارسال می‌شود. محتوای اینترنت و برنامه‌های مورد استفاده بررسی نمی‌شوند.</Alert>}
           {status.exempt && <Alert severity="info">شما از الزام نصب اپ معاف شده‌اید.</Alert>}
 
           {appOutdated && (

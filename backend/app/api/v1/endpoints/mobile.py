@@ -6,7 +6,7 @@ Endpointهای اپ اندروید (docs/android-app.md).
 - POST /device/status           گزارش وضعیت دسترسی‌ها و Geofenceها
 - GET  /device/geofences        محدوده‌ها و پارامترهای Geofencing
 - POST /device/events           رویدادهای ورود/خروج (ثبت خودکار در گزارش پرتال)
-- POST /device/connectivity     «آنلاین در محیط کار»: گوشی داخل محدوده آنلاین است (اپ بسته)
+- POST /device/connectivity     «آنلاین در محیط کار»: بازه اتصال تأییدشده در تردد شیفت
 
 پرتال (کاربر واردشده):
 - POST /pairing-code            کد یک‌بارمصرف اتصال گوشی
@@ -48,7 +48,7 @@ from app.schemas.mobile import (
     GeofenceEventsIn,
     MobileAppSettings,
 )
-from app.services import mobile_app_service as svc
+from app.services import mobile_app_service as svc, work_connection
 
 async def require_feature(db: AsyncSession = Depends(get_db)) -> None:
     """قابلیت اپ اندروید خاموش است ← 404 (انگار این Endpointها وجود ندارند)."""
@@ -215,18 +215,34 @@ async def device_errors(
     return {"received": len(payload.errors)}
 
 
+async def _work_enabled(db, device):
+    if not device.employee_id or not device.session_sid:
+        return False
+    user = await db.get(User, device.user_id)
+    return bool(user and user.employee_id == device.employee_id
+                and (await svc.get_mobile_settings(db)).online_tracking_enabled
+                and await svc.active_device_session(db, device))
+
+
+@router.get("/device/work-windows")
+async def work_windows(device: MobileDevice = Depends(current_device), db: AsyncSession = Depends(get_db)):
+    enabled = await _work_enabled(db, device)
+    now = datetime.now(timezone.utc)
+    allowed = await work_connection.authorized_windows(db, device.employee_id, now) if enabled else []
+    return {"enabled": enabled, "server_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+            "windows": [[int(a.timestamp()*1000), int(b.timestamp()*1000)] for a, b, _, _ in allowed]}
+
+
 @router.post("/device/connectivity")
 async def device_connectivity(
     payload: ConnectivityEventsIn, device: MobileDevice = Depends(current_device), db: AsyncSession = Depends(get_db)
 ):
-    """
-    «آنلاین در محیط کار» با اپ بسته: گوشی داخل محدوده‌ی سایت آنلاین شد (online) یا هنوز آنلاین است (alive).
-    خروجی: {applied}. همه‌ی گزارش‌ها از صف اپ پاک می‌شوند (ارسال دوباره بی‌اثر است).
-    """
-    return {"applied": await svc.process_connectivity_events(db, device, payload)}
-
-
-# ---------------------------------------------------------------- پرتال: کاربر جاری
+    # Legacy point samples cannot establish a duration.
+    if not payload.intervals or not await _work_enabled(db, device):
+        return {"applied": 0}
+    now = datetime.now(timezone.utc)
+    allowed = await work_connection.authorized_windows(db, device.employee_id, now)
+    return {"applied": await work_connection.store(db, device.employee_id, payload.intervals, allowed, now)}
 
 
 @router.post("/pairing-code")
@@ -257,7 +273,9 @@ async def my_mobile_status(installation: str | None = Query(None, max_length=64)
     required: پرسنل غیرمعاف روی گوشی اندروید ← پرتال در مرورگر قفل است و فقط از اپ باز می‌شود (فرانت).
     permission_issues: مشکلات دسترسی آخرین گوشی متصل ← پرتالِ داخل اپ قفل می‌شود تا کاربر دسترسی‌ها را کامل کند.
     """
-    return await svc.my_status(db, current_user, installation)
+    result = await svc.my_status(db, current_user, installation)
+    result["work_network"] = (await svc.get_mobile_settings(db)).online_tracking_enabled
+    return result
 
 
 # ---------------------------------------------------------------- عمومی: APK

@@ -143,8 +143,14 @@ class AppErrorsIn(BaseModel):
     errors: list[AppErrorIn] = Field(max_length=50)
 
 
+class NetworkIntervalIn(BaseModel):
+    start_ms: int = Field(ge=0, le=4102444800000)
+    end_ms: int = Field(ge=0, le=4102444800000)
+
+
 class ConnectivityEventsIn(BaseModel):
-    events: list[ConnectivityEventIn] = Field(max_length=200)
+    intervals: list[NetworkIntervalIn] = Field(default_factory=list, max_length=400)
+    events: list[ConnectivityEventIn] = Field(default_factory=list, max_length=200)
     now_elapsed_ms: int | None = Field(default=None, ge=0, le=10**13)
     boot_count: int | None = Field(default=None, ge=0, le=10**9)
     # ساعت گوشی لحظه‌ی ارسال؛ فقط برای تشخیص خاموش/روشن شدن در اندروید ۶ (بدون BOOT_COUNT)

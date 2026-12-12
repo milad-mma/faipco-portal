@@ -62,3 +62,11 @@ export async function updateAttendanceLog(logId, { logType, createdAt, siteId } 
 export async function deleteAttendanceLog(logId) {
   await apiClient.delete(`/attendance/logs/${logId}`);
 }
+
+export async function fetchWorkConnection({ page, pageSize, siteId, employeeId, shiftDate, onlyOnline }) {
+  const { data } = await apiClient.get("/attendance/work-connection", {
+    params: { page, page_size: pageSize, site_id: siteId ?? undefined, employee_id: employeeId,
+      shift_date: shiftDate || undefined, only_online: onlyOnline || undefined },
+  });
+  return data;
+}
