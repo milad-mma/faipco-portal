@@ -162,20 +162,27 @@ function MyAdvanceCard({ item, onCancel }) {
     item.status === "in_review" || item.status === "waiting_finance";
   return (
     <Card variant="outlined" sx={{ borderRadius: 3 }}>
-      <CardContent>
-        <Stack
-          direction="row"
-          justifyContent="space-between"
-          alignItems="center"
-          flexWrap="wrap"
-          gap={1}
-        >
-          <Typography fontWeight={800}>
-            {formatRial(item.amount)} — ماه {item.request_month}
-          </Typography>
-          {item.manual && <Typography variant="caption" color="info.main">ثبت دستی واحد مالی</Typography>}
-          <LoanStatusChip item={item} />
-        </Stack>
+      <CardContent sx={{ overflowWrap: "anywhere", "&:last-child": { pb: 2 } }}>
+        <Box sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", alignItems: "start", gap: 1 }}>
+          <Box>
+            <Typography fontWeight={800}>{formatRial(item.amount)}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              ماه <bdi>{item.request_month}</bdi>
+            </Typography>
+          </Box>
+          <Box
+            sx={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-end",
+              gap: 0.5,
+              "& .MuiChip-root": { height: "auto", minHeight: 24, maxWidth: "100%" },
+              "& .MuiChip-label": { whiteSpace: "normal", textAlign: "center", py: 0.25 },
+            }}
+          >
+            <LoanStatusChip item={item} />
+          </Box>
+        </Box>
         {item.reason && (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
             توضیح: {item.reason}
@@ -198,6 +205,16 @@ function MyAdvanceCard({ item, onCancel }) {
           >
             لغو درخواست
           </Button>
+        )}
+        {item.manual && (
+          <Typography
+            component="footer"
+            variant="caption"
+            color="info.main"
+            sx={{ display: "block", mt: 1.5, pt: 1, borderTop: 1, borderColor: "divider", fontWeight: 700 }}
+          >
+            ثبت دستی توسط واحد مالی
+          </Typography>
         )}
       </CardContent>
     </Card>
