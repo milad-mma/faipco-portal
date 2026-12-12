@@ -1,5 +1,5 @@
 {
-  "count": 575,
+  "count": 577,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -317,6 +317,7 @@
     "GET /api/v1/users/{user_id}/roles",
     "GET /api/v1/vehicles",
     "GET /api/v1/vehicles/me",
+    "PATCH /api/v1/advances/admin/sites/{site_id}/requests/{request_id}/amount",
     "PATCH /api/v1/employees/me/birthday-visibility",
     "PATCH /api/v1/employees/{employee_id}",
     "PATCH /api/v1/sites/{site_id}",
@@ -325,6 +326,7 @@
     "PATCH /api/v1/vehicles/{vehicle_id}",
     "POST /api/v1/advances",
     "POST /api/v1/advances/admin/sites/{site_id}/decide",
+    "POST /api/v1/advances/admin/sites/{site_id}/manual",
     "POST /api/v1/advances/admin/sites/{site_id}/pay",
     "POST /api/v1/advances/admin/sites/{site_id}/reassign-approvers",
     "POST /api/v1/advances/inbox/decide",

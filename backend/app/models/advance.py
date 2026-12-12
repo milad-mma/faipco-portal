@@ -104,6 +104,8 @@ class AdvanceRequestEvent(Base):
         ForeignKey("advance_requests.id", ondelete="CASCADE"), nullable=False, index=True
     )
     action: Mapped[str] = mapped_column(String(30), nullable=False)
+    previous_amount: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    new_amount: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     actor_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)

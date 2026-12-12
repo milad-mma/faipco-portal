@@ -20,9 +20,10 @@ API ماژول «درخواست مساعده» (پیشوند /advances؛ docs/ad
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, BeforeValidator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,7 +53,33 @@ class BulkDecisionIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+def _rial_integer(value):
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 19:
+        return int(value)
+    if type(value) is not int:
+        raise ValueError("مبلغ را به ریال و به صورت عدد صحیح وارد کنید.")
+    return value
+
+
+Rial = Annotated[int, Field(gt=0, le=2**63-1), BeforeValidator(_rial_integer)]
+
+
+class ManualAdvanceIn(BaseModel):
+    employee_id: int = Field(gt=0)
+    request_month: str = Field(pattern=r"^[1-9][0-9]{3}/(0[1-9]|1[0-2])$")
+    amount: Rial
+    note: str | None = Field(default=None, max_length=2000)
+    confirmed_open_id: int | None = Field(default=None, gt=0)
+
+
+class ChangeAdvanceAmountIn(BaseModel):
+    amount: Rial
+    expected_amount: Rial
+    note: str = Field(min_length=1, max_length=2000)
+
+
 class BulkPayIn(BaseModel):
+    expected_amounts: dict[int, Rial] | None = None
     request_ids: list[int] = Field(min_length=1, max_length=200)
     paid_date: str | None = Field(default=None, max_length=10)  # YYYY/MM/DD شمسی؛ خالی = امروز
     note: str | None = Field(default=None, max_length=500)
@@ -232,7 +259,7 @@ async def site_employees(
     current_user: User = Depends(get_current_user),
 ):
     """جست‌وجوی پرسنل فعال سایت (نام یا کد پرسنلی) برای انتخاب مدیر سایت مساعده و تعیین مدیران/سرپرستان."""
-    await _require(db, current_user, site_id, "advances.policy")
+    await _require(db, current_user, site_id, "advances.policy", "advances.finance")
     stmt = select(Employee).where(
         Employee.site_id == site_id, Employee.is_active.is_(True), Employee.is_enabled.is_(True)
     )
@@ -283,6 +310,32 @@ async def export_site_requests(
     )
 
 
+@router.post("/admin/sites/{site_id}/manual")
+async def manual_advance(site_id: int, payload: ManualAdvanceIn, db: AsyncSession = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    await _require(db, current_user, site_id, "advances.finance")
+    try:
+        result = await AdvanceService(db).finance_create(
+            site_id, current_user, payload.employee_id, payload.request_month, payload.amount,
+            payload.note, payload.confirmed_open_id)
+        if "open_request_id" in result:
+            raise HTTPException(409, detail=result)
+        return result
+    except AdvanceError as e:
+        raise _err(e) from e
+
+
+@router.patch("/admin/sites/{site_id}/requests/{request_id}/amount")
+async def change_advance_amount(site_id: int, request_id: int, payload: ChangeAdvanceAmountIn,
+                                db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    await _require(db, current_user, site_id, "advances.finance")
+    try:
+        return await AdvanceService(db).finance_change_amount(
+            site_id, current_user, request_id, payload.amount, payload.expected_amount, payload.note)
+    except AdvanceError as e:
+        raise _err(e) from e
+
+
 @router.post("/admin/sites/{site_id}/decide")
 async def finance_decide(
     site_id: int,
@@ -306,7 +359,7 @@ async def finance_pay(
     await _require(db, current_user, site_id, "advances.finance")
     try:
         return await AdvanceService(db).finance_pay(
-            site_id, current_user, payload.request_ids, payload.paid_date, payload.note
+            site_id, current_user, payload.request_ids, payload.paid_date, payload.note, payload.expected_amounts
         )
     except AdvanceError as e:
         raise _err(e) from e

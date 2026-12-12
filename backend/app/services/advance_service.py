@@ -212,7 +212,9 @@ class AdvanceService:
             "employee_id": req.employee_id,
             "employee": label(emp),
             "department": emp.department.name if emp is not None and emp.department else None,
-            "amount": req.amount,
+            "amount": req.amount if req.amount <= 2**53-1 else str(req.amount),
+            "manual": any(e.action == "manual" for e in req.events),
+            "original_amount": str(next((e.previous_amount for e in req.events if e.previous_amount is not None), req.amount)),
             "employee_group": req.employee_group,
             "group_label": R.GROUP_LABELS.get(req.employee_group, req.employee_group),
             "service_months": req.service_months,
@@ -242,6 +244,8 @@ class AdvanceService:
             "events": [  # همان شکل تاریخچه‌ی وام تا LoanHistory فرانت مشترک باشد
                 {
                     "action": e.action,
+                    "previous_amount": str(e.previous_amount) if e.previous_amount is not None else None,
+                    "new_amount": str(e.new_amount) if e.new_amount is not None else None,
                     "actor": _strip_codes(e.actor_label) if public else e.actor_label,
                     "note": _strip_codes(e.note) if public else e.note,
                     "created_at": e.created_at.isoformat() if e.created_at else None,
@@ -331,6 +335,7 @@ class AdvanceService:
             "amount_step": amount_step,
             "tiers": tiers,
             "current_month": month,
+            "remaining_count": max(0, st.max_per_month - used) if enabled else None,
             "can_submit": enabled and not reasons,
             "block_reasons": reasons,
             "requests": await self.serialize_many(list(mine), public=True),
@@ -499,6 +504,8 @@ class AdvanceService:
                 {
                     "site_id": site.id,
                     "site_name": site.name,
+                    "request_month": R.request_month(get_current_jalali_date(), st.window_from_day, st.window_to_day)
+                        if st else R.month_key(get_current_jalali_date()),
                     "is_enabled": bool(st and st.is_enabled),
                     "site_manager_employee_id": mid,
                     "site_manager": employee_label(managers.get(mid)),
@@ -771,18 +778,41 @@ class AdvanceService:
         ws = wb.active
         ws.title = "مساعده"
         ws.sheet_view.rightToLeft = True
+        changes = wb.create_sheet("سوابق مالی")
+        changes.sheet_view.rightToLeft = True
+        changes.append(["شماره درخواست", "کد پرسنلی", "ماه", "عملیات", "مبلغ قبلی (ریال)",
+                        "مبلغ جدید (ریال)", "کاربر مالی", "زمان", "توضیحات"])
+
+        def excel_amount(n):
+            # Excel only preserves 15 significant digits in numeric cells.
+            return str(n) if n is not None and n >= 10**15 else n
+
         header = [
-            "شماره", "کد پرسنلی", "نام", "نام خانوادگی", "واحد", "گروه", "سابقه (ماه)", "ماه درخواست", "مبلغ (ریال)",
-            "وضعیت", "زمان ثبت", "تاریخ پرداخت", "توضیح پرسنل", "توضیح پرداخت",
+            "شماره", "کد پرسنلی", "نام", "نام خانوادگی", "واحد", "گروه", "سابقه (ماه)", "ماه درخواست", "مبلغ نهایی (ریال)",
+            "وضعیت", "زمان ثبت", "تاریخ پرداخت", "توضیح درخواست", "توضیح پرداخت",
+            "روش ثبت", "مبلغ اولیه (ریال)", "ثبت‌کننده", "آخرین ویرایش‌کننده مبلغ", "زمان آخرین ویرایش مبلغ",
         ]  # fmt: skip
         ws.append(header + [c[2] for c in bank_cols])
         for req in rows:
             emp, dept = emps.get(req.employee_id, (None, None))
+            manual = next((e for e in req.events if e.action == "manual"), None)
+            edits = [e for e in req.events if e.action == "amount_changed"]
+            original = edits[0].previous_amount if edits else req.amount
+            for event in req.events:
+                if event.action in ("manual", "amount_changed"):
+                    changes.append([req.id, emp.personnel_code if emp else "", req.request_month,
+                                    "ثبت دستی" if event.action == "manual" else "ویرایش مبلغ",
+                                    excel_amount(event.previous_amount), excel_amount(event.new_amount),
+                                    event.actor_label, jalali_dt(event.created_at),
+                                    req.reason if event.action == "manual" else event.note])
             row = [
                 req.id, emp.personnel_code if emp else "", emp.first_name if emp else "", emp.last_name if emp else "",
                 dept or "", R.GROUP_LABELS.get(req.employee_group, req.employee_group or ""), req.service_months,
-                req.request_month, req.amount, R.status_label(req.status, self.current_step(req)),
+                req.request_month, excel_amount(req.amount), R.status_label(req.status, self.current_step(req)),
                 jalali_dt(req.created_at), req.paid_date or "", req.reason or "", req.paid_note or "",
+                "ثبت دستی مالی" if manual else "پرسنل", excel_amount(original),
+                manual.actor_label if manual else employee_label(emp),
+                edits[-1].actor_label if edits else "", jalali_dt(edits[-1].created_at) if edits else "",
             ]  # fmt: skip
             for bank_id, field, _ in bank_cols:
                 acc = accounts.get((req.employee_id, bank_id))
@@ -791,12 +821,76 @@ class AdvanceService:
         # مبلغ با جداکننده‌ی هزارگان؛ شماره‌های بانکی متن (صفرهای ابتدا و نمایش علمی)
         first_bank_col = len(header) + 1
         for row_cells in ws.iter_rows(min_row=2):
-            row_cells[8].number_format = "#,##0"
+            row_cells[8].number_format = row_cells[15].number_format = "#,##0"
             for cell in row_cells[first_bank_col - 1 :]:
                 cell.number_format = "@"
+        for sheet in (ws, changes):
+            sheet.freeze_panes = "A2"
+            sheet.auto_filter.ref = sheet.dimensions
+            for column in sheet.columns:
+                width = 14
+                for cell in column:
+                    if cell.data_type == "f":
+                        cell.data_type = "s"
+                    width = min(55, max(width, len(str(cell.value or "")) + 4))
+                sheet.column_dimensions[column[0].column_letter].width = width
         buffer = io.BytesIO()
         wb.save(buffer)
         return buffer.getvalue()
+
+    async def finance_create(self, site_id: int, user: User, employee_id: int, month: str,
+                             amount: int, note: str | None, confirmed_open_id: int | None = None) -> dict:
+        """Only the finance route calls this. Share the employee lock with normal submissions."""
+        employee = await self.db.scalar(select(Employee).where(
+            Employee.id == employee_id, Employee.site_id == site_id,
+            Employee.is_active.is_(True), Employee.is_enabled.is_(True)
+        ).with_for_update(of=Employee).execution_options(populate_existing=True))
+        if employee is None:
+            raise AdvanceError("پرسنل فعال در این سایت پیدا نشد.", 404)
+        if not await self.is_site_enabled(site_id):
+            raise AdvanceError("مساعده برای این سایت فعال نیست.")
+        open_id = await self.db.scalar(select(func.max(AdvanceRequest.id)).where(
+            AdvanceRequest.employee_id == employee.id, AdvanceRequest.status.in_(R.OPEN_STATUSES)))
+        if open_id is not None and confirmed_open_id != open_id:
+            return {"open_request_id": open_id}
+        service = await self._loans.service_info(employee)
+        req = AdvanceRequest(
+            site_id=site_id, employee_id=employee.id, amount=amount, request_month=month,
+            employee_group=await self.employee_group(employee), service_months=service["months"],
+            reason=_clean(note), status=R.STATUS_APPROVED, decided_at=_now(),
+            steps=[R.STEP_FINANCE], step_index=1, current_approver_employee_id=None, events=[],
+        )
+        actor = f"{await self._loans._actor(user)} — واحد مالی"
+        self._event(req, "manual", actor, user.id, f"ثبت و تأیید مبلغ {amount:,} ریال برای ماه {month}")
+        req.events[-1].new_amount = amount
+        self.db.add(req)
+        self._push([employee.id], MINE_URL, site_id, "advance.manual", request=req, amount=f"{amount:,}", month=month)
+        await self._commit()
+        return await self.serialize(await self._load(req.id), public=False)
+
+    async def finance_change_amount(self, site_id: int, user: User, request_id: int, amount: int,
+                                    expected_amount: int, note: str) -> dict:
+        req = await self._load(request_id, lock=True)
+        if req.site_id != site_id:
+            raise AdvanceError("درخواست متعلق به این سایت نیست.", 403)
+        if req.status not in R.OPEN_STATUSES:
+            raise AdvanceError("مبلغ درخواست پرداخت‌شده، ردشده یا لغوشده قابل تغییر نیست.", 409)
+        if req.amount != expected_amount:
+            raise AdvanceError("مبلغ قبلاً تغییر کرده است. فهرست را به‌روز کنید و مبلغ جدید را بررسی کنید.", 409)
+        if req.amount == amount:
+            raise AdvanceError("مبلغ جدید با مبلغ فعلی یکسان است.")
+        if not _clean(note):
+            raise AdvanceError("دلیل تغییر مبلغ را بنویسید.")
+        old = req.amount
+        req.amount = amount
+        actor = f"{await self._loans._actor(user)} — واحد مالی"
+        self._event(req, "amount_changed", actor, user.id, note)
+        req.events[-1].previous_amount = old
+        req.events[-1].new_amount = amount
+        self._push([req.employee_id], MINE_URL, site_id, "advance.amount_changed", request=req,
+                   old_amount=f"{old:,}", amount=f"{amount:,}", month=req.request_month)
+        await self._commit()
+        return await self.serialize(await self._load(req.id), public=False)
 
     async def finance_decide(self, site_id: int, user: User, request_ids: list[int], approve: bool, note) -> dict:
         """تأیید/رد گروهی واحد مالی روی درخواست‌های «در انتظار تأیید واحد مالی» همین سایت."""
@@ -827,7 +921,7 @@ class AdvanceService:
         await self._commit()
         return {"done": done, "failed": failed}
 
-    async def finance_pay(self, site_id: int, user: User, request_ids: list[int], paid_date: str | None, note) -> dict:
+    async def finance_pay(self, site_id: int, user: User, request_ids: list[int], paid_date: str | None, note, expected_amounts=None) -> dict:
         """ثبت پرداخت گروهی روی درخواست‌های تأییدشده؛ paid_date شمسی (پیش‌فرض امروز)."""
         from app.core.loan_rules import normalize_date
 
@@ -843,6 +937,8 @@ class AdvanceService:
                     raise AdvanceError("درخواست متعلق به این سایت نیست", 403)
                 if req.status != R.STATUS_APPROVED:
                     raise AdvanceError("فقط درخواست تأییدشده قابل ثبت پرداخت است")
+                if expected_amounts is not None and expected_amounts.get(rid) != req.amount:
+                    raise AdvanceError("مبلغ پس از انتخاب تغییر کرده است. مبلغ جدید را بررسی کنید.")
                 req.status = R.STATUS_PAID
                 req.paid_date = date
                 req.paid_note = _clean(note, 500)

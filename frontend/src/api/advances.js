@@ -109,10 +109,11 @@ export async function financeDecideAdvances(siteId, requestIds, approve, note) {
 }
 
 /** ثبت پرداخت گروهی (paidDate شمسی YYYY/MM/DD؛ خالی = امروز) */
-export async function payAdvances(siteId, requestIds, paidDate, note) {
+export async function payAdvances(siteId, requestIds, paidDate, note, expectedAmounts) {
   const { data } = await apiClient.post(`/advances/admin/sites/${siteId}/pay`, {
     request_ids: requestIds,
     paid_date: paidDate || null,
+      expected_amounts: expectedAmounts,
     note: note || null,
   });
   return data;
@@ -132,5 +133,15 @@ export async function saveAdvanceNotificationTemplates(siteId, texts) {
   );
   // Older portal backends acknowledge the write without returning the saved rows.
   if (data?.ok === true) return fetchAdvanceNotificationTemplates(siteId);
+  return data;
+}
+
+export async function createManualAdvance(siteId, payload) {
+  const { data } = await apiClient.post(`/advances/admin/sites/${siteId}/manual`, payload);
+  return data;
+}
+
+export async function changeAdvanceAmount(siteId, id, payload) {
+  const { data } = await apiClient.patch(`/advances/admin/sites/${siteId}/requests/${id}/amount`, payload);
   return data;
 }

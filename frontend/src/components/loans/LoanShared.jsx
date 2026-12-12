@@ -37,6 +37,8 @@ export function errText(e, fallback) {
 
 export function formatRial(value) {
   if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "string" && /^\d+$/.test(value))
+    return `${BigInt(value).toLocaleString("fa-IR")} ریال`;
   return `${Number(value).toLocaleString("fa-IR")} ریال`;
 }
 
@@ -256,6 +258,7 @@ export function EmployeeSearch(props) {
 
 const EVENT_LABELS = {
   submitted: "ثبت درخواست",
+  amount_changed: "تغییر مبلغ توسط مالی",
   guarantee_accepted: "قبول ضمانت",
   guarantee_rejected: "رد ضمانت",
   guarantor_replaced: "تغییر ضامن",
@@ -279,6 +282,7 @@ export function LoanHistory({ item }) {
       {item.events.map((e, i) => (
         <Typography key={i} variant="caption" color="text.secondary">
           {formatDateTime(e.created_at)} — {EVENT_LABELS[e.action] || e.action}
+          {e.action === "amount_changed" && ` از ${formatRial(e.previous_amount)} به ${formatRial(e.new_amount)}`}
           {e.actor ? ` — ${e.actor}` : ""}
           {e.note ? `: ${e.note}` : ""}
         </Typography>

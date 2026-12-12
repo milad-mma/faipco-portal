@@ -172,6 +172,7 @@ function MyAdvanceCard({ item, onCancel }) {
           <Typography fontWeight={800}>
             {formatRial(item.amount)} — ماه {item.request_month}
           </Typography>
+          {item.manual && <Typography variant="caption" color="info.main">ثبت دستی واحد مالی</Typography>}
           <LoanStatusChip item={item} />
         </Stack>
         {item.reason && (
@@ -309,6 +310,7 @@ export default function AdvanceRequestPage() {
                     : " — یک بار در ماه"}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
+                  {data.remaining_count != null && <>سهمیهٔ باقی‌مانده در {data.current_month} · {fa(data.remaining_count)} درخواست<br /></>}
                   سابقه‌ی شما: {formatService(data.service?.months)} — گروه:{" "}
                   {data.group_label}
                 </Typography>

@@ -20,6 +20,7 @@ import {
   FormControlLabel,
   IconButton,
   MenuItem,
+  Paper,
   Stack,
   Switch,
   Table,
@@ -34,6 +35,7 @@ import {
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import AddIcon from "@mui/icons-material/Add";
 import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
+import JalaliMonthYearFilter from "../components/JalaliMonthYearFilter";
 import PillTabs from "../components/PillTabs";
 import ResultDialog from "../components/ResultDialog";
 import NoteDialog from "../components/NoteDialog";
@@ -52,6 +54,8 @@ import {
   SubstituteSwitch,
 } from "../components/loans/LoanShared";
 import {
+  createManualAdvance,
+  changeAdvanceAmount,
   fetchAdvanceAdminSites,
   fetchAdvanceNotificationTemplates,
   fetchAdvanceRequests,
@@ -186,6 +190,94 @@ function DetailDialog({ item, onClose }) {
 }
 
 // ---------- تب درخواست‌ها ----------
+function FinanceDialog({ site, item, onClose, onSaved }) {
+  const edit = Boolean(item);
+  const [employee, setEmployee] = useState(null);
+  const [year, month] = site.request_month.split("/").map(Number);
+  const [period, setPeriod] = useState({ year, month });
+  const [amount, setAmount] = useState(edit ? String(item.amount) : "");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [warning, setWarning] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const monthKey = [period.year, String(period.month).padStart(2, "0")].join("/");
+  const tooLarge = amount.length > 19 || (amount.length === 19 && amount > "9223372036854775807");
+  const disabled = busy || invalid || tooLarge || !amount || amount === "0" ||
+    (edit ? (!note.trim() || amount === String(item.amount)) : !employee);
+
+  async function save() {
+    if (disabled) return;
+    setBusy(true);
+    setError("");
+    try {
+      const payload = { amount, note: note.trim() || null };
+      const saved = edit
+        ? await changeAdvanceAmount(site.site_id, item.id, { ...payload, expected_amount: String(item.amount) })
+        : await createManualAdvance(site.site_id, { ...payload, employee_id: employee.id,
+            request_month: monthKey, confirmed_open_id: warning });
+      onSaved(saved, edit);
+    } catch (e) {
+      const openId = e.response?.data?.detail?.open_request_id;
+      if (!edit && openId) setWarning(openId);
+      else setError(errText(e, "ثبت تغییرات ممکن نشد. دوباره تلاش کنید."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Dialog open fullWidth maxWidth="sm" onClose={busy ? undefined : onClose}>
+    <DialogTitle>{edit ? "ویرایش مبلغ مساعده" : "ثبت دستی مساعده"}</DialogTitle>
+    <DialogContent>
+      <Stack spacing={2} sx={{ pt: 1 }}>
+        <Typography variant="body2" color="text.secondary">{site.site_name} · واحد مالی</Typography>
+        {edit ? (
+          <Paper variant="outlined" sx={{ p: 1.5 }}>
+            <Typography fontWeight={700}>{item.employee}</Typography>
+            <Typography variant="body2">درخواست شماره {fa(item.id)} · ماه {item.request_month}</Typography>
+            <Typography>مبلغ فعلی {formatRial(item.amount)}</Typography>
+          </Paper>
+        ) : <>
+          <EmployeeSearch label="نام یا کد پرسنلی" value={employee} disabled={busy}
+            fetcher={q => searchAdvanceSiteEmployees(site.site_id, q)}
+            onChange={v => { setEmployee(v); setWarning(null); setError(""); }} />
+          <JalaliMonthYearFilter {...period} disabled={busy}
+            onChange={v => { setPeriod(v); setWarning(null); }} />
+        </>}
+        <TextField required disabled={busy} label={edit ? "مبلغ جدید (ریال)" : "مبلغ مساعده (ریال)"}
+          inputProps={{ dir: "ltr", inputMode: "numeric" }}
+          value={amount.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}
+          onChange={e => {
+            const value = e.target.value;
+            const bad = /[^0-9۰-۹٠-٩٬,\s]/.test(value);
+            setInvalid(bad);
+            if (!bad) setAmount(digitsOnly(value).replace(/^0+(?=\d)/, ""));
+            setWarning(null);
+          }}
+          error={invalid || tooLarge || amount === "0"}
+          helperText={invalid || amount === "0" ? "مبلغ را با عدد صحیح مثبت وارد کنید." :
+            tooLarge ? "این عدد از ظرفیت ثبت مبلغ در سامانه بیشتر است." : "محدودیت مبلغ و پله‌های سابقه برای واحد مالی اعمال نمی‌شود."} />
+        <TextField multiline minRows={2} required={edit} disabled={busy} inputProps={{ maxLength: 2000 }}
+          label={edit ? "دلیل تغییر مبلغ" : "توضیحات (اختیاری)"} value={note}
+          onChange={e => setNote(e.target.value)} helperText="این توضیح برای پرسنل قابل مشاهده است." />
+        <Alert severity="info">{edit
+          ? "مرحلهٔ جاری و تأییدهای قبلی حفظ می‌شوند. تغییر مبلغ به پرسنل اطلاع داده می‌شود."
+          : "مساعده مستقیم در انتظار پرداخت قرار می‌گیرد و در سهمیهٔ ماه انتخابی محاسبه می‌شود. تکمیل سهمیه مانع ثبت مالی نیست."}</Alert>
+        {warning && <Alert severity="warning">
+          {employee?.label} درخواست باز شماره {fa(warning)} دارد. با ادامه، یک مساعدهٔ جداگانه به مبلغ {formatRial(amount)} ثبت می‌شود.
+        </Alert>}
+        {error && <Alert severity="error">{error}</Alert>}
+      </Stack>
+    </DialogContent>
+    <DialogActions>
+      <Button disabled={busy} onClick={onClose}>انصراف</Button>
+      <Button variant="contained" disabled={disabled} onClick={save} color={warning ? "warning" : "primary"}>
+        {busy ? "در حال ثبت…" : edit ? "ذخیره مبلغ جدید" : warning ? "ادامه و ثبت مساعدهٔ جداگانه" : "ثبت و تأیید مساعده"}
+      </Button>
+    </DialogActions>
+  </Dialog>;
+}
+
 function RequestsTab({ site, reloadKey, onToast }) {
   const [status, setStatus] = useState("open");
   const [month, setMonth] = useState("");
@@ -199,6 +291,7 @@ function RequestsTab({ site, reloadKey, onToast }) {
   const [payIds, setPayIds] = useState(null);
   const [detail, setDetail] = useState(null);
   const [tick, setTick] = useState(0);
+  const [finance, setFinance] = useState(null);
   const [exporting, setExporting] = useState(false);
   // با تغییر فیلتر/صفحه انتخاب‌ها پاک می‌شوند تا شناسه‌های صفحه‌ی قبلی باقی نمانند
   useEffect(() => {
@@ -299,6 +392,8 @@ function RequestsTab({ site, reloadKey, onToast }) {
           }}
           sx={{ minWidth: 260, flexGrow: 1 }}
         />
+        {site.can_finance && <Button variant="contained" startIcon={<AddIcon />}
+          disabled={!site.is_enabled} onClick={() => setFinance({})}>ثبت دستی مساعده</Button>}
         <Button
           variant="outlined"
           startIcon={exporting ? <CircularProgress size={16} /> : <FileDownloadOutlinedIcon />}
@@ -413,11 +508,16 @@ function RequestsTab({ site, reloadKey, onToast }) {
                     )}
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
                       {r.employee}
+                      {r.manual && <Box><Chip size="small" color="info" variant="outlined" label="ثبت دستی مالی" /></Box>}
                     </TableCell>
                     <TableCell>{r.department || "—"}</TableCell>
                     <TableCell>{r.group_label}</TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
                       {formatRial(r.amount)}
+                      {r.events?.some(e => e.action === "amount_changed") &&
+                        <Typography variant="caption" display="block" color="text.secondary">
+                          مبلغ اولیه {formatRial(r.original_amount)}
+                        </Typography>}
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
                       {r.request_month}
@@ -429,6 +529,8 @@ function RequestsTab({ site, reloadKey, onToast }) {
                       {r.paid_date || "—"}
                     </TableCell>
                     <TableCell>
+                      {site.can_finance && ["approved", "waiting_finance", "in_review"].includes(r.status) &&
+                        <Button size="small" onClick={() => setFinance({ item: r })}>ویرایش مبلغ</Button>}
                       <Button size="small" onClick={() => setDetail(r)}>
                         جزئیات
                       </Button>
@@ -483,10 +585,23 @@ function RequestsTab({ site, reloadKey, onToast }) {
         count={payIds?.length || 0}
         onClose={() => setPayIds(null)}
         onConfirm={async (date, note) => {
-          const res = await payAdvances(site.site_id, payIds, date, note);
+          const res = await payAdvances(site.site_id, payIds, date, note,
+            Object.fromEntries(items.filter(r => payIds.includes(r.id)).map(r => [r.id, String(r.amount)])));
           done(res, "پرداخت ثبت شد");
         }}
       />
+      {finance && site.can_finance && <FinanceDialog site={site} item={finance.item}
+        onClose={() => setFinance(null)}
+        onSaved={(saved, edit) => {
+          setFinance(null);
+          setData(null);
+          setSelected([]);
+          setTick(k => k + 1);
+          if (!edit) {
+            setStatus("open"); setPage(0); setMonth(saved.request_month); setQ("");
+          }
+          onToast(edit ? "مبلغ مساعده تغییر کرد." : "مساعده ثبت و تأیید شد و در انتظار پرداخت است.");
+        }} />}
       <DetailDialog item={detail} onClose={() => setDetail(null)} />
     </Stack>
   );
