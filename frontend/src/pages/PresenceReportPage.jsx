@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import JalaliDateTimePicker from "../components/JalaliDateTimePicker";
 import PillTabs from "../components/PillTabs";
 import {
   Alert,
@@ -9,7 +10,7 @@ import {
   Pagination,
   Stack,
   Switch,
-  TextField,
+  Button,
   Table,
   TableBody,
   TableCell,
@@ -48,7 +49,8 @@ export default function PresenceReportPage() {
   const [onlyOnline, setOnlyOnline] = useState(false);
   const [kind, setKind] = useState("app"); // "app" = آنلاین در پرتال، "gps" = آنلاین در محیط کار
 
-  const [shiftDate, setShiftDate] = useState("");
+  const [shiftDate, setShiftDate] = useState(null);
+  const [pickerKey, setPickerKey] = useState(0);
   // بارگذاری جلسات حضور با فیلترها و صفحه فعلی
   useEffect(() => {
     let current = true;
@@ -56,7 +58,11 @@ export default function PresenceReportPage() {
     let timer;
     async function refresh() {
       try {
-        const data = await (kind === "app" ? fetchPresenceSessions : fetchWorkConnection)({ shiftDate, page, pageSize: PAGE_SIZE, employeeId: selectedEmployee?.id,
+        const data = await (kind === "app" ? fetchPresenceSessions : fetchWorkConnection)({
+          // The picker returns local midnight. UTC conversion could shift the requested day.
+          shiftDate: shiftDate && [shiftDate.getFullYear(), shiftDate.getMonth() + 1, shiftDate.getDate()]
+            .map(n => String(n).padStart(2, "0")).join("-"),
+          page, pageSize: PAGE_SIZE, employeeId: selectedEmployee?.id,
           siteId: selectedSiteId, onlyOnline, kind });
         if (current) {
           setSessions(data.items);
@@ -122,8 +128,23 @@ export default function PresenceReportPage() {
           }}
           label="فیلتر بر اساس پرسنل"
         />
-        {kind === "gps" && <TextField type="date" size="small" label="تاریخ شیفت" InputLabelProps={{ shrink: true }}
-          value={shiftDate} onChange={(e) => { setShiftDate(e.target.value); setPage(1); }} />}
+        {kind === "gps" && (
+          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="flex-end">
+            <JalaliDateTimePicker
+              key={pickerKey}
+              clearable
+              label="تاریخ شروع شیفت"
+              value={shiftDate}
+              onChange={(date) => { setShiftDate(date); setPage(1); }}
+            />
+            <Button onClick={() => {
+              setShiftDate(null);
+              setPickerKey(k => k + 1);
+              setOnlyOnline(false);
+              setPage(1);
+            }}>بازگشت به شیفت‌های جاری</Button>
+          </Stack>
+        )}
         <FormControlLabel
           control={
             <Switch
@@ -139,9 +160,10 @@ export default function PresenceReportPage() {
       </Stack>
 
       {kind === "gps" && <Alert severity="info" sx={{ mb: 2 }}>
-        {shiftDate ? "شیفت روز " + new Date(shiftDate).toLocaleDateString("fa-IR") : "شیفت‌های جاری، شامل شیفت شب"} ·
-        مجموع اتصال تأییدشدهٔ گوشی بین ورود و خروج. زمان استفادهٔ شخص از اینترنت قابل تشخیص نیست.
-        برای مشاهدهٔ شیفت‌های پایان‌یافته، تاریخ را انتخاب کنید.
+        {shiftDate
+          ? `شیفت‌هایی که در تاریخ ${shiftDate.toLocaleDateString("fa-IR")} شروع شده‌اند نمایش داده می‌شوند.`
+          : "شیفت‌هایی که هنوز تمام نشده‌اند نمایش داده می‌شوند. برای دیدن شیفت‌های قبلی، تاریخ شروع شیفت را انتخاب کنید."}
+        {" "}مدت اتصال نشان می‌دهد گوشی در زمان حضور ثبت‌شدهٔ فرد چه مدت به اینترنت وصل بوده است.
       </Alert>}
       {/* جدول جلسات حضور (یا حالت بارگذاری/خالی) و صفحه‌بندی */}
       {refreshError ? <Alert severity="warning">ارتباط با پرتال برقرار نیست. وضعیت حضور پس از اتصال دوباره بررسی می‌شود.</Alert> : sessions === null ? (
