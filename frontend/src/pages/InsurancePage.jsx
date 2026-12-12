@@ -1,3 +1,4 @@
+import { PersonalPeriod } from "../components/InsurancePeriods";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -173,6 +174,7 @@ function SectionCard({ num, title, subtitle, children }) {
  * نمی‌شوند؛ برای برخی اعضا بخش کفالت و آپلود مدرک نشان داده می‌شود.
  */
 function MemberCard({
+  periodId,
   member,
   index,
   typeInfo,
@@ -225,7 +227,7 @@ function MemberCard({
     setUploadErr("");
     setUploadPct(0);
     try {
-      const doc = await uploadInsuranceDocument(file, setUploadPct);
+      const doc = await uploadInsuranceDocument(file, setUploadPct, periodId);
       onChange({ ...member, document: doc, document_id: doc.id });
     } catch (e2) {
       setUploadErr(uploadErrorMessage(e2));
@@ -609,6 +611,17 @@ function MemberCard({
 let memberSeq = 0;
 
 export default function InsurancePage() {
+  const [choice, select] = useState({ id: undefined, key: 0 });
+  return (
+    <PeriodForm
+      key={choice.key}
+      periodId={choice.id}
+      select={(id) => select({ id, key: choice.key + 1 })}
+    />
+  );
+}
+
+function PeriodForm({ periodId, select }) {
   const { user } = useAuth();
   const [data, setData] = useState(null); // پاسخ کامل /insurance/me
   const [loadError, setLoadError] = useState("");
@@ -672,10 +685,11 @@ export default function InsurancePage() {
 
   // بارگذاری اولیه: داده‌ی سرور را می‌گیرد و فرم را پر می‌کند
   useEffect(() => {
-    fetchMyInsurance()
+    fetchMyInsurance(periodId)
       .then((d) => {
         setData(d);
-        fillForm(d.registration, d.employee);
+        fillForm(d.previous || d.registration, d.employee);
+        if (d.previous) setMode("edit");
       })
       .catch((e) =>
         setLoadError(
@@ -688,7 +702,9 @@ export default function InsurancePage() {
   const typeInfo = data?.member_types || {};
   const isEdit = Boolean(data?.registration?.insurance_no); // ثبت‌نام کامل قبلی وجود دارد
   // غیرفعال: ثبت‌نام سایت بسته و بازه‌ی ثبت‌نام اختصاصی هم ندارد (سرور مرجع است؛ فلگ کاربر ممکن است قدیمی باشد)
-  const disabled = data ? data.enabled === false : Boolean(user?.insurance_disabled);
+  const disabled = data
+    ? data.enabled === false
+    : Boolean(user?.insurance_disabled);
 
   // تعداد اعضای هر نوع، برای غیرفعال کردن دکمه‌ی افزودن وقتی به سقف رسید
   const memberCounts = useMemo(() => {
@@ -835,8 +851,13 @@ export default function InsurancePage() {
           document_id: m.document_id,
         })),
       };
-      const saved = await saveMyInsurance(payload);
-      setData({ ...data, registration: saved });
+      const saved = await saveMyInsurance(payload, data.period.id);
+      setData({
+        ...data,
+        registration: saved,
+        previous: null,
+        period: { ...data.period, request: null, declined: false },
+      });
       fillForm(saved, employee); // خروج از فرم و نمایش اطلاعات ثبت‌شده
       setReviewOpen(false);
       setResult({
@@ -889,17 +910,32 @@ export default function InsurancePage() {
       <Typography variant="h5" fontWeight={700} sx={{ mb: 0.5 }} ref={topRef}>
         فرم ثبت‌نام بیمه تکمیلی
       </Typography>
+      <PersonalPeriod
+        data={data}
+        select={select}
+        completed={isEdit}
+        confirm={handleReview}
+        edit={() =>
+          document
+            .getElementById("insurance-edit")
+            ?.scrollIntoView({ block: "start", behavior: "smooth" })
+        }
+      />
       {/* ثبت‌نام سایت بسته ولی برای این پرسنل یک بازه‌ی اختصاصی باز است */}
       {data.grant_ends_at && (
         <Alert severity="info" sx={{ my: 1.5 }}>
           ثبت‌نام و ویرایش بیمه تکمیلی برای شما تا{" "}
-          {new Date(data.grant_ends_at).toLocaleString("fa-IR", {
-            year: "numeric",
-            month: "long",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-          })}{" "}
+          {new Date(new Date(data.grant_ends_at).getTime() - 1).toLocaleString(
+            "fa-IR",
+            {
+              timeZone: "Asia/Tehran",
+              year: "numeric",
+              month: "long",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            },
+          )}{" "}
           باز است.
         </Alert>
       )}
@@ -913,8 +949,9 @@ export default function InsurancePage() {
       <Box sx={{ maxWidth: 1100, mx: "auto" }}>
         {header}
         <Alert severity="warning" sx={{ mt: 2 }}>
-          ثبت نام بیمه تکمیلی در حال حاضر غیر فعال است. در صورتی که تمایل به ثبت نام دارید به واحد منابع انسانی
-          مراجعه نمائید.
+          {data.period?.archived
+            ? "در این دوره ثبت‌نامی ندارید."
+            : "ثبت‌نام در این دوره برای شما باز نیست. در صورت نیاز با منابع انسانی تماس بگیرید."}
         </Alert>
       </Box>
     );
@@ -995,8 +1032,7 @@ export default function InsurancePage() {
         >
           {disabled ? (
             <Alert severity="info" sx={{ flex: 1 }}>
-              شما قبلاً ثبت نام نموده‌اید و اطلاعات شما به شرح زیر می‌باشد. در صورت نیاز به تغییرات یا ثبت نام عضو جدید
-              به واحد منابع انسانی مراجعه نمائید.
+              اطلاعات ثبت‌شده در این دوره را مشاهده می‌کنید.
             </Alert>
           ) : (
             <>
@@ -1226,6 +1262,7 @@ export default function InsurancePage() {
           : "اطلاعات خود و اعضای خانواده را برای بیمه تکمیلی تکمیل کنید."}
       </Typography>
 
+      <Box id="insurance-edit" sx={{ scrollMarginTop: 100 }} />
       {/* بخش ۱: فیلدهای فقط‌خواندنی از رکورد پرسنل + فیلدهای قابل ویرایش */}
       <SectionCard num="۱" title="اطلاعات شخص اصلی">
         <Grid container spacing={2} sx={{ mb: 2 }}>
@@ -1477,6 +1514,7 @@ export default function InsurancePage() {
 
               return (
                 <MemberCard
+                  periodId={data.period.id}
                   key={m.key}
                   member={m}
                   index={idx}

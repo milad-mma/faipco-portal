@@ -9,6 +9,7 @@
 - فهرست، جزئیات و خروجی Excel برای مدیران
 - پاک‌سازی مدارک آپلودشده‌ای که هرگز به فرم نهایی متصل نشده‌اند
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -23,6 +24,7 @@ from sqlalchemy.orm import selectinload, undefer
 
 from app.core.text_normalize import normalize_search_text
 from app.core import insurance_rules as rules
+from app.services import insurance_periods as periods
 from app.core.document_sanitizer import DocumentRejected, sanitize_document, sanitize_file_name
 from app.core.document_sanitizer import sniff_content_type as _sniff_content_type
 from app.models.employee import Department, Employee
@@ -80,7 +82,8 @@ class InsuranceDisabledError(InsuranceError):
 class InsuranceService:
     """عملیات ماژول بیمه تکمیلی روی یک نشست دیتابیس (AsyncSession)."""
 
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: AsyncSession, contract_id=None):
+        self.cid = contract_id
         self.db = db
 
     # ---------- تنظیمات ----------
@@ -101,8 +104,12 @@ class InsuranceService:
         return {
             "rate_table": self._sanitize_rate_table(stored.get("rate_table")) or rules.DEFAULT_RATE_TABLE,
             "notes": self._sanitize_notes(stored.get("notes")) or list(rules.DEFAULT_NOTES),
-            "reject_notice_title": (str(stored.get("reject_notice_title") or "").strip() or DEFAULT_REJECT_NOTICE_TITLE)[:REJECT_TITLE_MAX],
-            "reject_notice_body": (str(stored.get("reject_notice_body") or "").strip() or DEFAULT_REJECT_NOTICE_BODY)[:REJECT_BODY_MAX],
+            "reject_notice_title": (
+                str(stored.get("reject_notice_title") or "").strip() or DEFAULT_REJECT_NOTICE_TITLE
+            )[:REJECT_TITLE_MAX],
+            "reject_notice_body": (
+                str(stored.get("reject_notice_body") or "").strip() or DEFAULT_REJECT_NOTICE_BODY
+            )[:REJECT_BODY_MAX],
             "invoice_guide": str(stored.get("invoice_guide") or "").strip()[:INVOICE_GUIDE_MAX],
         }
 
@@ -113,6 +120,12 @@ class InsuranceService:
         نامعتبر باعث خطای InsuranceError می‌شود.
         """
         current = await self.get_settings()
+        if patch.get("rate_table") is not None or patch.get("notes") is not None:
+            if any(
+                c.id != 1 and periods.parse(c.config["opens"]) <= periods.today()
+                for c in await periods.contracts(self.db)
+            ):
+                raise InsuranceError("نرخ و توضیحات دوره اولیه پس از آغاز دوره جدید برای حفظ سوابق قفل شده‌اند.")
         if patch.get("rate_table") is not None:
             table = self._sanitize_rate_table(patch["rate_table"])
             if table is None:
@@ -122,9 +135,13 @@ class InsuranceService:
             current["notes"] = self._sanitize_notes(patch["notes"]) or []
         # متن خالی = برگشت به متن پیش‌فرض
         if patch.get("reject_notice_title") is not None:
-            current["reject_notice_title"] = str(patch["reject_notice_title"]).strip()[:REJECT_TITLE_MAX] or DEFAULT_REJECT_NOTICE_TITLE
+            current["reject_notice_title"] = (
+                str(patch["reject_notice_title"]).strip()[:REJECT_TITLE_MAX] or DEFAULT_REJECT_NOTICE_TITLE
+            )
         if patch.get("reject_notice_body") is not None:
-            current["reject_notice_body"] = str(patch["reject_notice_body"]).strip()[:REJECT_BODY_MAX] or DEFAULT_REJECT_NOTICE_BODY
+            current["reject_notice_body"] = (
+                str(patch["reject_notice_body"]).strip()[:REJECT_BODY_MAX] or DEFAULT_REJECT_NOTICE_BODY
+            )
         # راهنمای پیگیری فاکتورها؛ متن خالی = بدون راهنما (صفحه‌ی پرسنل پیام «هنوز نوشته نشده» نشان می‌دهد)
         if patch.get("invoice_guide") is not None:
             current["invoice_guide"] = str(patch["invoice_guide"]).strip()[:INVOICE_GUIDE_MAX]
@@ -229,7 +246,10 @@ class InsuranceService:
         result = await self.db.execute(
             select(InsuranceRegistration)
             .options(selectinload(InsuranceRegistration.members).selectinload(InsuranceMember.document))
-            .where(InsuranceRegistration.employee_id == employee_id)
+            .where(
+                InsuranceRegistration.employee_id == employee_id,
+                InsuranceRegistration.contract_id == (self.cid or 1),
+            )
             # جلسه expire_on_commit=False دارد؛ بدون populate_existing، بعد از ذخیره
             # فهرست اعضای قبلی (حذف‌شده) از identity map برمی‌گشت و تغییرات تا رفرش دیده نمی‌شد
             .execution_options(populate_existing=True)
@@ -243,14 +263,18 @@ class InsuranceService:
         (بانک‌ها، انواع حساب، انواع عضو). اگر کاربر به پرسنلی وصل نباشد
         employee و registration خالی برمی‌گردند.
         """
-        settings = await self.get_settings()
-        registration = await self.get_registration(employee.id) if employee else None
-        site_enabled = await self.is_site_enabled(employee.site_id) if employee else False
-        # ثبت‌نام سایت بسته ولی بازه‌ی اختصاصی برای همین پرسنل باز است (Migration 116)
-        grant = None if site_enabled or employee is None else await self.active_grant(employee.id)
+        settings = None
+        info = registration = previous = None
+        if employee:
+            c, info, registration, previous = await periods.personal(self, employee)
+            if c.id != 1:
+                settings = c.config
+        settings = settings or await self.get_settings()
         return {
-            "enabled": site_enabled or grant is not None,
-            "grant_ends_at": grant.ends_at if grant else None,
+            "period": info,
+            "previous": previous,
+            "enabled": bool(info and info["enabled"]),
+            "grant_ends_at": info["deadline"] if info else None,
             "employee": self.employee_view(employee) if employee else None,
             "registration": registration,
             "rate_table": settings["rate_table"],
@@ -258,7 +282,9 @@ class InsuranceService:
             "bank_codes": rules.BANK_CODES,
             "account_types": rules.ACCOUNT_TYPES,
             # کلید gender هر نوع عضو فقط برای اعتبارسنجی سرور است و به کلاینت نمی‌رود
-            "member_types": {k: {kk: vv for kk, vv in v.items() if kk != "gender"} for k, v in rules.MEMBER_TYPES.items()},
+            "member_types": {
+                k: {kk: vv for kk, vv in v.items() if kk != "gender"} for k, v in rules.MEMBER_TYPES.items()
+            },
         }
 
     # ---------- مدارک ----------
@@ -272,6 +298,8 @@ class InsuranceService:
         فایل به یک عضو موقت (pending) در ثبت‌نام همین پرسنل وصل می‌شود تا هنگام
         ثبت نهایی فرم به عضو واقعی منتقل شود.
         """
+        await periods.lock_employee(self.db, employee.id)
+        self.cid = self.cid or 1
         if not await self.can_register(employee):
             raise InsuranceDisabledError(
                 "ثبت‌نام بیمه تکمیلی در حال حاضر غیرفعال است. برای تغییرات به واحد منابع انسانی مراجعه نمائید."
@@ -373,9 +401,9 @@ class InsuranceService:
         if doc is None:
             return False
         member = await self.db.get(InsuranceMember, doc.member_id)
-        await self.db.delete(doc)
-        if member is not None and member.member_type == "pending":
-            await self.db.delete(member)
+        if not member or member.member_type != "pending":
+            return False
+        await self.db.delete(member)
         await self.db.commit()
         return True
 
@@ -386,8 +414,10 @@ class InsuranceService:
         فرم ثبت‌نام را اعتبارسنجی و ذخیره می‌کند و ثبت‌نام نهایی را برمی‌گرداند.
         ثبت مجدد یعنی ویرایش: اطلاعات شخص اصلی به‌روز می‌شود و همه‌ی اعضای
         قبلی با اعضای فرم جدید جایگزین می‌شوند. مدارکی که در فرم جدید ارجاع
-        داده شده‌اند به عضو جدید منتقل می‌شوند؛ بقیه همراه عضو قبلی حذف می‌شوند.
+        داده شده‌اند به عضو جدید منتقل می‌شوند؛ مدارک قبلیِ استفاده‌نشده با پیوند اصلی بایگانی می‌شوند.
         """
+        await periods.lock_employee(self.db, employee.id)
+        self.cid = self.cid or 1
         if not await self.can_register(employee):
             raise InsuranceDisabledError(
                 "ثبت‌نام بیمه تکمیلی در حال حاضر غیرفعال است. برای تغییرات به واحد منابع انسانی مراجعه نمائید."
@@ -395,7 +425,9 @@ class InsuranceService:
         view = self.employee_view(employee)
         if view.missing:
             raise InsuranceError(
-                "اطلاعات پرسنلی شما کامل نیست (" + "، ".join(view.missing) + "). لطفاً به واحد منابع انسانی اطلاع دهید."
+                "اطلاعات پرسنلی شما کامل نیست ("
+                + "، ".join(view.missing)
+                + "). لطفاً به واحد منابع انسانی اطلاع دهید."
             )
 
         # اعتبارسنجی فیلدهای شخص اصلی و اعضا با قواعد ماژول؛ خروجی داده‌ی نرمال‌شده است
@@ -406,16 +438,36 @@ class InsuranceService:
         )
 
         registration = await self._get_or_create_shell(employee)
+        if registration.withdrawn_at:
+            raise InsuranceError("ثبت‌نام از فهرست فعال خارج شده است. با منابع انسانی تماس بگیرید.")
+        before = periods.snapshot(registration)
+        if len({m["national_id"] for m in members}) != len(members):
+            raise InsuranceError("کد ملی اعضای خانواده نباید تکراری باشد.")
         existing_members = {m.id: m for m in registration.members}
         referenced_doc_ids = {m.document_id for m in payload.members if m.document_id}
 
         # هر مدرک ارجاع‌شده باید متعلق به همین ثبت‌نام باشد (عضو موقت یا عضو قبلی)
-        docs_result = await self.db.execute(
-            select(InsuranceDocument)
-            .join(InsuranceMember, InsuranceMember.id == InsuranceDocument.member_id)
-            .where(InsuranceMember.registration_id == registration.id)
-        )
-        own_docs = {d.id: d for d in docs_result.scalars().all()}
+        own_docs = {m.document.id: m.document for m in existing_members.values() if m.document}
+        # Reuse only this employee's verified links by copying, never moving a prior policy document.
+        if not before and referenced_doc_ids - own_docs.keys():
+            prev = await periods.previous(self.db, await self.db.get(periods.Contract, self.cid), employee.id)
+            if prev:
+                allowed = {
+                    m.document.id: m.national_id for m in prev.members if m.document and m.member_type != "pending"
+                }
+                missing = referenced_doc_ids - own_docs.keys()
+                for m in payload.members:
+                    if m.document_id in missing and allowed.get(m.document_id) == rules.normalize_national_id(
+                        m.national_id
+                    ):
+                        source = await self.get_document_for_download(m.document_id, employee.id)
+                        if source:
+                            own_docs[m.document_id] = InsuranceDocument(
+                                file_name=source.file_name,
+                                data=source.data,
+                                size_bytes=source.size_bytes,
+                                content_type=source.content_type,
+                            )
         for doc_id in referenced_doc_ids:
             if doc_id not in own_docs:
                 raise InsuranceError("مدرک ارجاع‌شده یافت نشد یا متعلق به شما نیست.")
@@ -428,7 +480,9 @@ class InsuranceService:
                 if not m_in.document_id:
                     raise InsuranceError(f"آپلود مدرک کفالت یا حضانت برای {cfg['title']} اجباری است.")
                 if m_in.document_id in used_doc_ids:
-                    raise InsuranceError(f"برای {cfg['title']} مدرک جداگانه آپلود کنید؛ یک مدرک برای دو نفر پذیرفته نمی‌شود.")
+                    raise InsuranceError(
+                        f"برای {cfg['title']} مدرک جداگانه آپلود کنید؛ یک مدرک برای دو نفر پذیرفته نمی‌شود."
+                    )
                 used_doc_ids.add(m_in.document_id)
 
         # فیلدهای هویتی شخص اصلی همیشه از رکورد پرسنل (نه از فرم) نوشته می‌شوند
@@ -459,22 +513,53 @@ class InsuranceService:
             if m_in.document_id and spec["kafala_status"] == "yes":
                 doc = own_docs[m_in.document_id]
                 doc.member_id = member.id
+                self.db.add(doc)
             new_members.append(member)
         await self.db.flush()
 
-        # حذف اعضای قبلی و عضوهای موقت با DELETE مستقیم: cascade دیتابیس فقط
-        # مدارکی را پاک می‌کند که هنوز به عضو قدیمی وصل‌اند؛ مدارک منتقل‌شده می‌مانند
-        if existing_members:
-            await self.db.execute(delete(InsuranceMember).where(InsuranceMember.id.in_(list(existing_members))))
+        # Keep historical documents in place. Retire old links that still own files.
+        for old in existing_members.values():
+            if old.member_type != "pending" and old.document and old.document.id not in used_doc_ids:
+                old.retired = True
+        removable = [
+            m.id
+            for m in existing_members.values()
+            if not m.retired and (m.member_type != "pending" or (m.document and m.document.id in used_doc_ids))
+        ]
+        if removable:
+            await self.db.execute(delete(InsuranceMember).where(InsuranceMember.id.in_(removable)))
+        now = datetime.now(timezone.utc)
+        if not before:
+            registration.submitted_at = now
+        else:
+            registration.edited_at = now
+        registration.updated_at = now
+        await self.db.flush()
+        reg = await self.get_registration(employee.id)
+        event = await periods.record(
+            self.db,
+            self.cid,
+            employee.id,
+            "edited" if before else "registered",
+            "ویرایش ثبت‌نام" if before else "ثبت‌نام جدید",
+            registration_id=reg.id,
+            changes=periods.differences(before, periods.snapshot(reg)) if before else [],
+        )
+        await periods.inform_hr(self, employee, await self.db.get(periods.Contract, self.cid), event)
         await self.db.commit()
-        return await self.get_registration(employee.id)
+        return reg
 
     async def delete_registration(self, employee_id: int) -> bool:
-        """ثبت‌نام پرسنل را همراه اعضا و مدارک (cascade) حذف می‌کند؛ False اگر نبود."""
-        registration = await self.get_registration(employee_id)
-        if registration is None:
+        await periods.lock_employee(self.db, employee_id)
+        reg = await self.get_registration(employee_id)
+        if not reg or reg.withdrawn_at or not reg.insurance_no:
             return False
-        await self.db.delete(registration)
+        emp = await self.db.get(Employee, employee_id)
+        await periods.get_policy(self.db, reg.contract_id, emp.site_id, writable=True)
+        reg.withdrawn_at = datetime.now(timezone.utc)
+        await periods.record(
+            self.db, reg.contract_id, employee_id, "withdrawn", "خروج از فهرست فعال", registration_id=reg.id
+        )
         await self.db.commit()
         return True
 
@@ -502,16 +587,27 @@ class InsuranceService:
             .join(Site, Site.id == Employee.site_id)
             .outerjoin(Department, Department.id == Employee.department_id)
         )
-        count_q = select(func.count()).select_from(InsuranceRegistration).join(
-            Employee, Employee.id == InsuranceRegistration.employee_id
+        count_q = (
+            select(func.count())
+            .select_from(InsuranceRegistration)
+            .join(Employee, Employee.id == InsuranceRegistration.employee_id)
         )
         eligible_q = select(func.count()).select_from(Employee).where(Employee.is_active.is_(True))
+        current = (
+            InsuranceRegistration.contract_id == (self.cid or 1),
+            InsuranceRegistration.insurance_no != "",
+            InsuranceRegistration.withdrawn_at.is_(None),
+        )
+        base = base.where(*current)
+        count_q = count_q.where(*current)
         # محدودیت سایت روی هر سه کوئری اعمال می‌شود
         if site_ids is not None:
             base = base.where(Employee.site_id.in_(site_ids))
             count_q = count_q.where(Employee.site_id.in_(site_ids))
             eligible_q = eligible_q.where(Employee.site_id.in_(site_ids))
-        registered = (await self.db.execute(count_q)).scalar_one()
+        registered, active_registered = (
+            await self.db.execute(count_q.add_columns(func.count().filter(Employee.is_active.is_(True))))
+        ).one()
         eligible = (await self.db.execute(eligible_q)).scalar_one()
         # جستجو روی کد پرسنلی، نام، نام خانوادگی و کد ملی
         search = normalize_search_text(search)  # ارقام فارسی/عربی و ي/ك ← لاتین/فارسی
@@ -530,9 +626,13 @@ class InsuranceService:
         if member_cond is not None:
             base = base.where(member_cond)
             count_q = count_q.where(member_cond)
-        total = (await self.db.execute(count_q)).scalar_one()
+        total = (await self.db.execute(count_q)).scalar_one() if search or member_cond is not None else registered
         # جدیدترین ویرایش اول؛ صفحه‌بندی با limit/offset
-        base = base.order_by(InsuranceRegistration.updated_at.desc()).limit(page_size).offset((page - 1) * page_size)
+        base = (
+            base.order_by(InsuranceRegistration.updated_at.desc(), InsuranceRegistration.id.desc())
+            .limit(page_size)
+            .offset((page - 1) * page_size)
+        )
         rows = (await self.db.execute(base)).all()
         # تعداد اعضا و مدارک هر ثبت‌نامِ همین صفحه با دو کوئری گروهی (عضو موقت شمرده نمی‌شود)
         reg_ids = [r[0].id for r in rows]
@@ -542,34 +642,25 @@ class InsuranceService:
         rejected_count: dict[int, int] = {}
         if reg_ids:
             # اعضای غیر تحت کفالت و اعضای دارای مدرک ردشده در هر ثبت‌نام
-            nd = await self.db.execute(
-                select(InsuranceMember.registration_id, func.count())
-                .where(InsuranceMember.registration_id.in_(reg_ids), InsuranceMember.kafala_status == "no")
-                .group_by(InsuranceMember.registration_id)
-            )
-            non_dependent_count = {rid: c for rid, c in nd.all()}
-            rj = await self.db.execute(
-                select(InsuranceMember.registration_id, func.count())
+            totals = await self.db.execute(
+                select(
+                    InsuranceMember.registration_id,
+                    func.count(),
+                    func.count(InsuranceDocument.id),
+                    func.count().filter(InsuranceMember.kafala_status == "no"),
+                    func.count(InsuranceMember.document_rejected_at),
+                )
+                .outerjoin(InsuranceDocument, InsuranceDocument.member_id == InsuranceMember.id)
                 .where(
                     InsuranceMember.registration_id.in_(reg_ids),
-                    InsuranceMember.document_rejected_at.is_not(None),
+                    InsuranceMember.retired.is_(False),
+                    InsuranceMember.member_type != "pending",
                 )
                 .group_by(InsuranceMember.registration_id)
             )
-            rejected_count = {rid: c for rid, c in rj.all()}
-            mc = await self.db.execute(
-                select(InsuranceMember.registration_id, func.count())
-                .where(InsuranceMember.registration_id.in_(reg_ids), InsuranceMember.member_type != "pending")
-                .group_by(InsuranceMember.registration_id)
-            )
-            members_count = {rid: c for rid, c in mc.all()}
-            dc = await self.db.execute(
-                select(InsuranceMember.registration_id, func.count(InsuranceDocument.id))
-                .join(InsuranceDocument, InsuranceDocument.member_id == InsuranceMember.id)
-                .where(InsuranceMember.registration_id.in_(reg_ids), InsuranceMember.member_type != "pending")
-                .group_by(InsuranceMember.registration_id)
-            )
-            docs_count = {rid: c for rid, c in dc.all()}
+            for rid, count, docs, nd, rejected in totals:
+                members_count[rid], docs_count[rid] = count, docs
+                non_dependent_count[rid], rejected_count[rid] = nd, rejected
         items = [
             InsuranceListItemOut(
                 id=reg.id,
@@ -589,7 +680,8 @@ class InsuranceService:
                 employee_active=bool(emp.is_active),
                 employee_left_at=reg.employee_left_at,
                 left_reviewed_at=reg.left_reviewed_at,
-                created_at=reg.created_at,
+                edited_at=reg.edited_at,
+                created_at=reg.submitted_at or reg.created_at,
                 updated_at=reg.updated_at,
             )
             for reg, emp, site_id, site_name, department_name in rows
@@ -598,6 +690,7 @@ class InsuranceService:
             items=items,
             total=total,
             registered=registered,
+            active_registered=active_registered,
             eligible=eligible,
             left_alert_count=await self.left_alert_count(site_ids),
         )
@@ -613,13 +706,17 @@ class InsuranceService:
         if member_filter == "left":
             return Employee.is_active.is_(False)
         if member_filter == "left_unreviewed":
-            return (Employee.is_active.is_(False)) & (InsuranceRegistration.left_reviewed_at.is_(None))
-        member_exists = (
-            select(InsuranceMember.id)
-            .where(
-                InsuranceMember.registration_id == InsuranceRegistration.id,
-                InsuranceMember.member_type != "pending",
+            return (
+                Employee.is_active.is_(False)
+                & InsuranceRegistration.left_reviewed_at.is_(None)
+                & InsuranceRegistration.employee_left_at.is_not(None)
+                & InsuranceRegistration.withdrawn_at.is_(None)
+                & (InsuranceRegistration.insurance_no != "")
             )
+        member_exists = select(InsuranceMember.id).where(
+            InsuranceMember.registration_id == InsuranceRegistration.id,
+            InsuranceMember.retired.is_(False),
+            InsuranceMember.member_type != "pending",
         )
         if member_filter == "non_dependent":
             return member_exists.where(InsuranceMember.kafala_status == "no").exists()
@@ -641,14 +738,20 @@ class InsuranceService:
         body: str | None = None,
     ) -> tuple[str, int] | None:
         """
-        مدرک یک عضو را رد می‌کند: فایل حذف، زمان رد روی عضو ثبت و یک اطلاعیه‌ی منتشرشده برای پرسنل
+        مدرک یک عضو را رد می‌کند: فایل بایگانی، زمان رد روی عضو ثبت و یک اطلاعیه‌ی منتشرشده برای پرسنل
         ثبت‌نام‌کننده ساخته می‌شود. ورودی: شناسه ثبت‌نام و عضو، سایت‌های مجاز مدیر (None = همه) و فرستنده.
         خروجی: (نام عضو، شناسه اطلاعیه) برای ارسال Push؛ ثبت‌نام/عضو ناموجود یا خارج از سایت‌ها → None؛
         عضو بدون مدرک → InsuranceError. title/body: متن ویرایش‌شده در پنجره‌ی رد (خالی = متن تنظیمات)؛
         «{نام عضو}» در هر دو با نام عضو جایگزین می‌شود.
         """
+        owner = await self.db.scalar(
+            select(InsuranceRegistration.employee_id).where(InsuranceRegistration.id == registration_id)
+        )
+        if not owner:
+            return None
+        await periods.lock_employee(self.db, owner)
         registration = await self.get_registration_by_id(registration_id, site_ids)
-        if registration is None:
+        if registration is None or registration.withdrawn_at:
             return None
         member = next((m for m in registration.members if m.id == member_id and m.member_type != "pending"), None)
         if member is None:
@@ -658,12 +761,38 @@ class InsuranceService:
 
         member_name = f"{member.first_name} {member.last_name}".strip()
         settings = await self.get_settings()
-        notice_title = ((title or "").strip() or settings["reject_notice_title"]).replace(MEMBER_NAME_PLACEHOLDER, member_name)
-        notice_body = ((body or "").strip() or settings["reject_notice_body"]).replace(MEMBER_NAME_PLACEHOLDER, member_name)
+        notice_title = ((title or "").strip() or settings["reject_notice_title"]).replace(
+            MEMBER_NAME_PLACEHOLDER, member_name
+        )
+        notice_body = ((body or "").strip() or settings["reject_notice_body"]).replace(
+            MEMBER_NAME_PLACEHOLDER, member_name
+        )
         if len(notice_title) > REJECT_TITLE_MAX or len(notice_body) > REJECT_BODY_MAX:
             raise InsuranceError("عنوان یا متن اطلاعیه بیش از حد طولانی است.")
-        await self.db.delete(member.document)
-        # زمان رد + (برای پدر/مادر) kafala_status="no" و dependency_code=2؛ همه با حذف مدرک و اطلاعیه در یک commit
+        emp = await self.db.get(Employee, registration.employee_id)
+        await periods.get_policy(self.db, registration.contract_id, emp.site_id, writable=True)
+        archive = InsuranceMember(
+            **{
+                col.name: getattr(member, col.name)
+                for col in InsuranceMember.__table__.columns
+                if col.name not in ("id", "retired")
+            },
+            retired=True,
+        )
+        self.db.add(archive)
+        await self.db.flush()
+        member.document.member_id = archive.id
+        await periods.record(
+            self.db,
+            registration.contract_id,
+            emp.id,
+            "rejected_doc",
+            "رد مدرک",
+            note=member_name,
+            registration_id=registration.id,
+            by=sender.id,
+        )
+        # زمان رد + (برای پدر/مادر) kafala_status="no" و dependency_code=2؛ همه با بایگانی مدرک و اطلاعیه در یک commit
         rules.apply_document_rejection(member, datetime.now(timezone.utc))
 
         # اطلاعیه‌ی شخصی برای ثبت‌نام‌کننده (مثل پیام تبریک تولد: هدف فقط همان پرسنل)
@@ -684,6 +813,7 @@ class InsuranceService:
             )
         )
         from app.services.push_dispatch import enqueue_notice_push
+
         await enqueue_notice_push(self.db, notice)
         await self.db.commit()
         return member_name, notice.id
@@ -718,13 +848,22 @@ class InsuranceService:
 
         from app.core.persian_date import get_current_jalali_date
 
-        rate_table = (await self.get_settings())["rate_table"]
+        policy = await self.db.get(periods.Contract, self.cid or 1)
+        cfg = policy.config
+        rate_table = cfg.get("rate_table") or (await self.get_settings())["rate_table"]
         today = get_current_jalali_date()
+        if policy.id != 1 and periods.today() > periods.parse(cfg["end"]):
+            today = tuple(map(int, cfg["end"].split("/")))
 
         q = (
             select(InsuranceRegistration)
             .options(selectinload(InsuranceRegistration.members))
             .join(Employee, Employee.id == InsuranceRegistration.employee_id)
+            .where(
+                InsuranceRegistration.contract_id == policy.id,
+                InsuranceRegistration.insurance_no != "",
+                InsuranceRegistration.withdrawn_at.is_(None),
+            )
             .order_by(InsuranceRegistration.personnel_code)
         )
         if site_ids is not None:
@@ -763,6 +902,34 @@ class InsuranceService:
                 f"مبلغ حق بیمه ({rate_table.get('unit') or 'تومان'})",
                 f"جمع حق بیمه پرسنل و اعضا ({rate_table.get('unit') or 'تومان'})",
             ]  # fmt: skip
+            general = cfg.get("template") == "general"
+            if general:
+                headers = [
+                    "کد پرسنلی",
+                    "نام",
+                    "نام خانوادگی",
+                    "نام پدر",
+                    "تاریخ تولد",
+                    "جنسیت",
+                    "تأهل",
+                    "کد ملی",
+                    "شماره شناسنامه",
+                    "موبایل",
+                    "نسبت",
+                    "وضعیت تکفل",
+                    "تاریخ استخدام",
+                    "شماره بیمه",
+                    "بانک",
+                    "شماره حساب",
+                    "شبا",
+                    "نوع حساب",
+                    "صاحب حساب",
+                    "کد ملی صاحب حساب",
+                    "کد پرسنلی اصلی",
+                    "کد ملی اصلی",
+                    "شروع پوشش",
+                    *headers[-2:],
+                ]
             ws.append(headers)
 
             for reg in registrations:
@@ -788,18 +955,45 @@ class InsuranceService:
                     )  # fmt: skip
                 amounts, family_total = rules.family_premiums(premium_input, rate_table, today)
                 for index, p in enumerate(people):
-                    (code, fn, ln, father, bdate, gender, marital, nid, cert, mobile, rel, dep) = p
+                    code, fn, ln, father, bdate, gender, marital, nid, cert, mobile, rel, dep = p
                     row = shared(reg) + [
                         code, fn, ln, father, bdate,
                         "مرد" if gender == rules.GENDER_MALE else "زن",
                         "مجرد" if marital == rules.MARITAL_SINGLE else "متاهل",
                         nid, cert, mobile, str(rel), str(dep),
                     ] + tail(reg)  # fmt: skip
+                    if general:
+                        who = premium_input[index]
+                        rel_name = (
+                            "بیمه‌شده اصلی" if not index else rules.MEMBER_TYPES[who["member_type"]]["title"]
+                        )
+                        dependent = not index or rules.member_is_dependent(
+                            who["member_type"], who["kafala_status"], dep
+                        )
+                        row = [
+                            *row[7:17],
+                            rel_name,
+                            "اصلی" if not index else ("تحت تکفل" if dependent else "غیر تحت تکفل"),
+                            reg.employment_date,
+                            reg.insurance_no,
+                            rules.BANK_CODES[reg.bank_code],
+                            reg.account_number,
+                            reg.sheba,
+                            rules.ACCOUNT_TYPES[reg.account_type],
+                            reg.account_owner,
+                            reg.account_owner_national_id,
+                            reg.personnel_code,
+                            reg.national_id,
+                            reg.coverage_start or "",
+                        ]
                     # همه‌ی مقادیر رشته تا صفر ابتدایی کدها حفظ شود؛ مبالغ عدد تا در Excel قابل جمع باشند
                     # (مبلغ نامعلوم به‌خاطر تاریخ تولد نامعتبر = خالی). جمع خانواده فقط در سطر شخص اصلی
                     ws.append(
                         [str(v) for v in row]
-                        + [amounts[index] if amounts[index] is not None else "", family_total if index == 0 else ""]
+                        + [
+                            amounts[index] if amounts[index] is not None else "",
+                            family_total if index == 0 else "",
+                        ]
                     )
             for col in ws.columns:
                 ws.column_dimensions[col[0].column_letter].width = 16
@@ -812,43 +1006,36 @@ class InsuranceService:
 
     # ---------- ثبت‌نام اختصاصی افراد خاص (Migration 116) ----------
 
-    async def active_grant(self, employee_id: int | None) -> InsuranceRegistrationGrant | None:
-        """بازه‌ی ثبت‌نام اختصاصی که «الان» داخلش است (اگر چند تا، دیرترین پایان)؛ نبود → None."""
-        if employee_id is None:
-            return None
-        now = datetime.now(timezone.utc)
-        result = await self.db.execute(
-            select(InsuranceRegistrationGrant)
-            .where(
-                InsuranceRegistrationGrant.employee_id == employee_id,
-                InsuranceRegistrationGrant.starts_at <= now,
-                InsuranceRegistrationGrant.ends_at > now,
-            )
-            .order_by(InsuranceRegistrationGrant.ends_at.desc())
-            .limit(1)
-        )
-        return result.scalar_one_or_none()
-
     async def can_register(self, employee: Employee | None) -> bool:
-        """ثبت‌نام/ویرایش برای این پرسنل باز است؟ ثبت‌نام سایتش باز، یا یک بازه‌ی اختصاصی فعال دارد."""
-        if employee is None:
+        if not employee:
             return False
-        if await self.is_site_enabled(employee.site_id):
-            return True
-        return await self.active_grant(employee.id) is not None
+        return any(
+            info["enabled"]
+            for c, info in await periods.windows(self, employee)
+            if self.cid is None or c.id == self.cid
+        )
 
-    async def list_grants(self, site_ids: set[int] | None, include_past: bool = False) -> list[dict]:
+    async def list_grants(
+        self, site_ids: set[int] | None, include_past: bool = False, page=None, grant_id=None
+    ) -> list[dict]:
         """بازه‌های ثبت‌نام اختصاصی (جاری و آینده؛ include_past → همه) در سایت‌های مجاز، جدیدترین اول."""
         now = datetime.now(timezone.utc)
         q = (
             select(InsuranceRegistrationGrant, Employee, Site.name)
             .join(Employee, Employee.id == InsuranceRegistrationGrant.employee_id)
             .outerjoin(Site, Site.id == Employee.site_id)
-            .order_by(InsuranceRegistrationGrant.starts_at.desc())
-            .limit(500)
+            .where(
+                InsuranceRegistrationGrant.contract_id == (self.cid or 1),
+                InsuranceRegistrationGrant.revoked_at.is_(None),
+            )
+            .order_by(InsuranceRegistrationGrant.starts_at.desc(), InsuranceRegistrationGrant.id.desc())
         )
         if site_ids is not None:
             q = q.where(Employee.site_id.in_(site_ids))
+        if page is not None:
+            q = q.offset(25 * (max(1, min(page, 100000)) - 1)).limit(26)
+        if grant_id:
+            q = q.where(InsuranceRegistrationGrant.id == grant_id)
         if not include_past:
             q = q.where(InsuranceRegistrationGrant.ends_at > now)
         rows = (await self.db.execute(q)).all()
@@ -863,7 +1050,9 @@ class InsuranceService:
                 "starts_at": g.starts_at,
                 "ends_at": g.ends_at,
                 "note": g.note,
-                "is_current": g.starts_at <= now < g.ends_at,
+                "is_current": g.starts_at.replace(tzinfo=g.starts_at.tzinfo or timezone.utc)
+                <= now
+                < g.ends_at.replace(tzinfo=g.ends_at.tzinfo or timezone.utc),
             }
             for g, emp, site_name in rows
         ]
@@ -882,7 +1071,14 @@ class InsuranceService:
             raise InsuranceError("زمان پایان گذشته است.")
         if ends_at - starts_at > timedelta(days=366):
             raise InsuranceError("بازه‌ی ثبت‌نام اختصاصی حداکثر یک سال است.")
+        c = await periods.get_policy(self.db, self.cid or 1, employee.site_id, writable=True)
+        if c.id != 1 and (
+            ends_at > periods.midnight_after(periods.parse(c.config["end"]))
+            or starts_at < periods.midnight_after(periods.parse(c.config["opens"]) - timedelta(days=1))
+        ):
+            raise InsuranceError("مهلت باید از آغاز ثبت‌نام تا پایان قرارداد باشد.")
         grant = InsuranceRegistrationGrant(
+            contract_id=c.id,
             employee_id=employee.id,
             starts_at=starts_at,
             ends_at=ends_at,
@@ -890,6 +1086,9 @@ class InsuranceService:
             created_by_user_id=user.id,
         )
         self.db.add(grant)
+        await self.db.flush()
+        if starts_at <= datetime.now(timezone.utc):
+            await periods.grant_notice(self.db, grant, c, employee.id, user.id)
         await self.db.commit()
         await self.db.refresh(grant)
         return grant
@@ -905,7 +1104,7 @@ class InsuranceService:
         ).first()
         if row is None or (site_ids is not None and row[1] not in site_ids):
             return False
-        await self.db.delete(row[0])
+        row[0].revoked_at = datetime.now(timezone.utc)
         await self.db.commit()
         return True
 
@@ -917,7 +1116,13 @@ class InsuranceService:
     LEFT_URL = "/insurance/admin?filter=left"
 
     def _left_alert_condition(self):
-        return (Employee.is_active.is_(False)) & (InsuranceRegistration.left_reviewed_at.is_(None))
+        return (
+            Employee.is_active.is_(False)
+            & InsuranceRegistration.left_reviewed_at.is_(None)
+            & InsuranceRegistration.employee_left_at.is_not(None)
+            & InsuranceRegistration.withdrawn_at.is_(None)
+            & (InsuranceRegistration.insurance_no != "")
+        )
 
     async def left_alert_count(self, site_ids: set[int] | None) -> int:
         """تعداد ثبت‌نام‌های پرسنل ترک‌کار بررسی‌نشده (شمارنده‌ی منوی «بیمه تکمیلی»)."""
@@ -929,6 +1134,8 @@ class InsuranceService:
         )
         if site_ids is not None:
             q = q.where(Employee.site_id.in_(site_ids))
+        if self.cid:
+            q = q.where(InsuranceRegistration.contract_id == self.cid)
         return int((await self.db.execute(q)).scalar_one() or 0)
 
     async def mark_employees_left(self, employee_ids: list[int]) -> list[dict]:
@@ -947,11 +1154,21 @@ class InsuranceService:
         ).all()
         now = datetime.now(timezone.utc)
         out = []
+        policies = await periods.contracts(self.db)
         for reg, emp in rows:
+            c = next(o for o in policies if o.id == reg.contract_id)
+            if (
+                not reg.insurance_no
+                or reg.withdrawn_at
+                or periods.closed(c, policies, emp.site_id, periods.today())
+            ):
+                continue
             reg.employee_left_at = now
             reg.left_reviewed_at = None
             reg.left_reviewed_by_user_id = None
-            out.append({"site_id": emp.site_id, "label": f"{emp.first_name} {emp.last_name} ({emp.personnel_code})"})
+            out.append(
+                {"site_id": emp.site_id, "label": f"{emp.first_name} {emp.last_name} ({emp.personnel_code})"}
+            )
         await self.db.flush()
         return out
 
@@ -960,16 +1177,20 @@ class InsuranceService:
         if not employee_ids:
             return
         regs = (
-            await self.db.execute(
-                select(InsuranceRegistration).where(
-                    InsuranceRegistration.employee_id.in_(employee_ids),
-                    or_(
-                        InsuranceRegistration.employee_left_at.is_not(None),
-                        InsuranceRegistration.left_reviewed_at.is_not(None),
-                    ),
+            (
+                await self.db.execute(
+                    select(InsuranceRegistration).where(
+                        InsuranceRegistration.employee_id.in_(employee_ids),
+                        or_(
+                            InsuranceRegistration.employee_left_at.is_not(None),
+                            InsuranceRegistration.left_reviewed_at.is_not(None),
+                        ),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for reg in regs:
             reg.employee_left_at = None
             reg.left_reviewed_at = None
@@ -981,14 +1202,18 @@ class InsuranceService:
         from app.core.permission_grants import grants_subquery
 
         g = grants_subquery()
-        site_cond = g.c.site_id.is_(None) if site_id is None else or_(g.c.site_id.is_(None), g.c.site_id == site_id)
+        site_cond = (
+            g.c.site_id.is_(None) if site_id is None else or_(g.c.site_id.is_(None), g.c.site_id == site_id)
+        )
         result = await self.db.execute(
             select(g.c.user_id)
             .join(User, User.id == g.c.user_id)
             .where(g.c.code.in_(("insurance.view", "insurance.manage")), site_cond, User.is_active.is_(True))
             .distinct()
         )
-        return {row[0] for row in result.all()}
+        return {row[0] for row in result.all()} | set(
+            await self.db.scalars(select(User.id).where(User.is_active.is_(True), User.is_superuser.is_(True)))
+        )
 
     async def create_left_notices(self, items: list[dict]) -> list[tuple[set[int], str]]:
         """
@@ -1004,18 +1229,19 @@ class InsuranceService:
             if not user_ids:
                 continue
             title = "ترک کار پرسنل دارای بیمه تکمیلی"
-            body = (
-                "ترک کار پرسنل زیر ثبت شد. ثبت‌نام بیمه تکمیلی آن‌ها حذف نشده و همچنان در فهرست و خروجی Excel است؛ "
-                "لطفاً در «پرسنل و سازمان ← بیمه تکمیلی» (فیلتر «ترک کار») بررسی کنید:\n"
-                + "\n".join(f"• {label}" for label in labels[:100])
-                + (f"\n… و {len(labels) - 100} نفر دیگر" if len(labels) > 100 else "")
+            body = "ترک کار پرسنل زیر ثبت شد. ثبت‌نام بیمه تکمیلی آن‌ها حذف نشده و همچنان در فهرست و خروجی Excel است؛ " "لطفاً در «پرسنل و سازمان ← بیمه تکمیلی» (فیلتر «ترک کار») بررسی کنید:\n" + "\n".join(
+                f"• {label}" for label in labels[:100]
+            ) + (
+                f"\n… و {len(labels) - 100} نفر دیگر" if len(labels) > 100 else ""
             )
             employee_ids = set(
                 (
                     await self.db.execute(
                         select(User.employee_id).where(User.id.in_(user_ids), User.employee_id.is_not(None))
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
             # فرستنده‌ی اطلاعیه‌ی سیستمی: ادمین اصلی (مثل پیام تبریک تولد)؛ نبود ادمین → یکی از گیرندگان
             sender_id = (
@@ -1047,9 +1273,16 @@ class InsuranceService:
             )
             from app.services.push_dispatch import business_event_key, enqueue_event_push
             from uuid import uuid4
+
             event_id = notice.id if employee_ids else uuid4().hex
-            await enqueue_event_push(self.db, user_ids, self.LEFT_URL, push_body, "high",
-                                     event_key=business_event_key("insurance", site_id, event_id, "left"))
+            await enqueue_event_push(
+                self.db,
+                user_ids,
+                self.LEFT_URL,
+                push_body,
+                "high",
+                event_key=business_event_key("insurance", site_id, event_id, "left"),
+            )
             pushes.append((user_ids, push_body))
         await self.db.flush()
         return pushes
@@ -1078,9 +1311,12 @@ class InsuranceService:
         وضعیت فعال/غیرفعال سایت‌ها برای صفحه‌ی مدیریت. site_ids=None → همه‌ی سایت‌های فعال؛
         وگرنه فقط همان سایت‌ها (سایت‌هایی که کاربر برایشان insurance.manage دارد).
         """
-        query = select(Site.id, Site.name, InsuranceSiteSetting.is_disabled).outerjoin(
-            InsuranceSiteSetting, InsuranceSiteSetting.site_id == Site.id
-        ).where(Site.is_active.is_(True)).order_by(Site.name)
+        query = (
+            select(Site.id, Site.name, InsuranceSiteSetting.is_disabled)
+            .outerjoin(InsuranceSiteSetting, InsuranceSiteSetting.site_id == Site.id)
+            .where(Site.is_active.is_(True))
+            .order_by(Site.name)
+        )
         if site_ids is not None:
             query = query.where(Site.id.in_(site_ids))
         result = await self.db.execute(query)
@@ -1115,6 +1351,7 @@ class InsuranceService:
             return registration
         view = self.employee_view(employee)
         registration = InsuranceRegistration(
+            contract_id=self.cid or 1,
             employee_id=employee.id,
             personnel_code=employee.personnel_code,
             first_name=employee.first_name,

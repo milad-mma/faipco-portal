@@ -9,25 +9,31 @@ export const INSURANCE_DOCUMENT_URL = (id, inline = false) =>
 // ---------- پرسنل ----------
 
 // داده‌ی کامل صفحه‌ی بیمه برای کاربر جاری
-export async function fetchMyInsurance() {
-  const { data } = await apiClient.get("/insurance/me");
+export async function fetchMyInsurance(contract_id) {
+  const { data } = await apiClient.get("/insurance/me", {
+    params: { contract_id },
+  });
   return data; // { enabled, employee, registration, rate_table, notes, bank_codes, account_types, member_types }
 }
 
 // ثبت یا ویرایش فرم ثبت‌نام؛ خروجی ثبت‌نام ذخیره‌شده است
-export async function saveMyInsurance(payload) {
-  const { data } = await apiClient.put("/insurance/me", payload);
+export async function saveMyInsurance(payload, contract_id) {
+  const { data } = await apiClient.put("/insurance/me", payload, {
+    params: { contract_id },
+  });
   return data;
 }
 
 // آپلود یک فایل مدرک به‌صورت multipart؛ onProgress با درصد پیشرفت (۰ تا ۱۰۰) صدا زده می‌شود
-export async function uploadInsuranceDocument(file, onProgress) {
+export async function uploadInsuranceDocument(file, onProgress, contract_id) {
   const formData = new FormData();
   formData.append("file", file);
   const { data } = await apiClient.post("/insurance/me/documents", formData, {
+    params: { contract_id },
     headers: { "Content-Type": "multipart/form-data" },
     timeout: 3 * 60 * 1000, // عکس گوشی (چند مگابایت) روی اینترنت همراه بیش از ۲۰ ثانیه‌ی پیش‌فرض طول می‌کشد
-    onUploadProgress: (e) => onProgress?.(e.total ? Math.round((e.loaded * 100) / e.total) : 0),
+    onUploadProgress: (e) =>
+      onProgress?.(e.total ? Math.round((e.loaded * 100) / e.total) : 0),
   });
   return data; // { id, file_name, content_type, size_bytes, uploaded_at }
 }
@@ -39,7 +45,9 @@ export async function deleteMyInsuranceDocument(id) {
 
 // دریافت محتوای یک مدرک به‌صورت Blob (برای پیش‌نمایش/ذخیره در کلاینت)
 export async function downloadInsuranceDocument(id) {
-  const { data } = await apiClient.get(`/insurance/documents/${id}`, { responseType: "blob" });
+  const { data } = await apiClient.get(`/insurance/documents/${id}`, {
+    responseType: "blob",
+  });
   return data;
 }
 
@@ -59,7 +67,9 @@ export async function fetchInsuranceSiteStatuses() {
 
 // فعال/غیرفعال کردن ثبت‌نام یک سایت؛ خروجی فهرست به‌روز
 export async function setInsuranceSiteEnabled(siteId, enabled) {
-  const { data } = await apiClient.put(`/insurance/sites/${siteId}`, { enabled });
+  const { data } = await apiClient.put(`/insurance/sites/${siteId}`, {
+    enabled,
+  });
   return data;
 }
 
@@ -83,10 +93,14 @@ export async function fetchInsuranceRegistration(id) {
 
 // رد مدرک کفالت یک عضو (حذف فایل + اطلاعیه برای ثبت‌نام‌کننده)؛ notice: { title, body } ویرایش‌شده (اختیاری)
 // خروجی: { member_name, notice_id }
-export async function rejectInsuranceDocument(registrationId, memberId, notice) {
+export async function rejectInsuranceDocument(
+  registrationId,
+  memberId,
+  notice,
+) {
   const { data } = await apiClient.post(
     `/insurance/registrations/${registrationId}/members/${memberId}/reject-document`,
-    notice || {}
+    notice || {},
   );
   return data;
 }
@@ -97,9 +111,9 @@ export async function deleteInsuranceRegistration(id) {
 }
 
 // دریافت فایل Excel ثبت‌نام‌ها به‌صورت Blob؛ siteId اختیاری برای محدود کردن به یک سایت
-export async function downloadInsuranceExport(siteId) {
+export async function downloadInsuranceExport(siteId, contract_id) {
   const { data } = await apiClient.get("/insurance/export", {
-    params: siteId ? { site_id: siteId } : {},
+    params: { site_id: siteId || undefined, contract_id },
     responseType: "blob",
   });
   return data;
@@ -113,12 +127,20 @@ export async function fetchInsuranceInvoiceGuide() {
 
 // POST /insurance/registrations/{id}/review-left؛ هشدار ترک کار یک ثبت‌نام «بررسی شد» (ثبت‌نام حذف نمی‌شود)
 export async function reviewInsuranceLeft(registrationId) {
-  await apiClient.post(`/insurance/registrations/${registrationId}/review-left`);
+  await apiClient.post(
+    `/insurance/registrations/${registrationId}/review-left`,
+  );
 }
 
 // GET /insurance/grants؛ بازه‌های ثبت‌نام اختصاصی افراد خاص (includePast → قبلی‌ها هم)
-export async function fetchInsuranceGrants(includePast = false) {
-  const { data } = await apiClient.get("/insurance/grants", { params: { include_past: includePast || undefined } });
+export async function fetchInsuranceGrants(
+  includePast = false,
+  contract_id,
+  page,
+) {
+  const { data } = await apiClient.get("/insurance/grants", {
+    params: { contract_id, page, include_past: includePast || undefined },
+  });
   return data;
 }
 

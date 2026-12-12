@@ -23,7 +23,11 @@ Endpoint های ماژول «بیمه تکمیلی» (پیشوند /insurance).
 منطق اصلی در services/insurance_service.py است؛ اینجا فقط احراز هویت، تعیین
 سایت‌های مجاز و تبدیل خطاهای سرویس به کد HTTP انجام می‌شود.
 """
+
 from datetime import datetime
+from sqlalchemy import select, func
+from app.services import insurance_periods as periods
+from app.schemas.insurance import ContractIn, InsuranceAction
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -63,7 +67,8 @@ async def _require_employee(db: AsyncSession, current_user: User) -> Employee:
     """
     if current_user.employee_id is None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="این قابلیت فقط برای حساب‌های متصل به پرسنل در دسترس است"
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="این قابلیت فقط برای حساب‌های متصل به پرسنل در دسترس است",
         )
     employee = await db.get(Employee, current_user.employee_id)
     if employee is None:
@@ -75,10 +80,14 @@ async def _require_employee(db: AsyncSession, current_user: User) -> Employee:
 
 
 @router.get("/me", response_model=InsuranceMyStatusOut)
-async def my_insurance(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def my_insurance(
+    contract_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     """داده‌ی کامل صفحه‌ی بیمه برای کاربر جاری (کاربر بدون پرسنل هم پاسخ می‌گیرد، با employee=null)."""
     employee = await db.get(Employee, current_user.employee_id) if current_user.employee_id else None
-    return await InsuranceService(db).my_status(employee)
+    return await InsuranceService(db, contract_id).my_status(employee)
 
 
 @router.get("/invoice-guide", response_model=InsuranceInvoiceGuideOut)
@@ -94,13 +103,14 @@ async def invoice_guide(db: AsyncSession = Depends(get_db), _user: User = Depend
 @router.put("/me", response_model=InsuranceRegistrationOut)
 async def save_my_insurance(
     payload: InsuranceRegistrationIn,
+    contract_id: int = 1,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """فرم ثبت‌نام را ذخیره می‌کند؛ ماژول غیرفعال → 403، خطای اعتبارسنجی → 400."""
     employee = await _require_employee(db, current_user)
     try:
-        return await InsuranceService(db).save(employee, payload)
+        return await InsuranceService(db, contract_id).save(employee, payload)
     except InsuranceDisabledError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except (InsuranceError, ValueError) as e:
@@ -110,6 +120,7 @@ async def save_my_insurance(
 @router.post("/me/documents", response_model=InsuranceDocumentOut, status_code=status.HTTP_201_CREATED)
 async def upload_my_document(
     file: UploadFile = File(...),
+    contract_id: int = 1,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -117,7 +128,9 @@ async def upload_my_document(
     employee = await _require_employee(db, current_user)
     content = await file.read()
     try:
-        return await InsuranceService(db).upload_document(employee, file.filename or "", file.content_type or "", content)
+        return await InsuranceService(db, contract_id).upload_document(
+            employee, file.filename or "", file.content_type or "", content
+        )
     except InsuranceDisabledError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except InsuranceError as e:
@@ -253,7 +266,9 @@ async def _accessible_sites(db: AsyncSession, user: User) -> set[int] | None:
         return None
     sites = view_sites | manage_sites
     if not sites:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="اجازه مشاهده ثبت‌نام‌های بیمه را ندارید")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="اجازه مشاهده ثبت‌نام‌های بیمه را ندارید"
+        )
     return sites
 
 
@@ -264,6 +279,7 @@ async def list_registrations(
     member_filter: str | None = None,
     page: int = 1,
     page_size: int = 25,
+    contract_id: int = 1,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -275,8 +291,11 @@ async def list_registrations(
     # فیلتر سایت درخواستی فقط داخل سایت‌های مجاز اعمال می‌شود
     if site_id is not None:
         sites = {site_id} if sites is None else (sites & {site_id})
+    sites = await policy_scope(db, contract_id, sites)
     page_size = min(max(page_size, 1), 200)  # اندازه صفحه بین ۱ تا ۲۰۰
-    return await InsuranceService(db).list_registrations(sites, search, max(page, 1), page_size, member_filter)
+    return await InsuranceService(db, contract_id).list_registrations(
+        sites, search, max(page, 1), page_size, member_filter
+    )
 
 
 @router.get("/registrations/{registration_id}", response_model=InsuranceRegistrationOut)
@@ -337,12 +356,13 @@ async def delete_registration(
     registration = await InsuranceService(db).get_registration_by_id(registration_id, sites)
     if registration is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="ثبت‌نام یافت نشد")
-    await InsuranceService(db).delete_registration(registration.employee_id)
+    await InsuranceService(db, registration.contract_id).delete_registration(registration.employee_id)
 
 
 @router.get("/export")
 async def export_registrations(
     site_id: int | None = None,
+    contract_id: int = 1,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -350,7 +370,8 @@ async def export_registrations(
     sites = await _accessible_sites(db, current_user)
     if site_id is not None:
         sites = {site_id} if sites is None else (sites & {site_id})
-    content = await InsuranceService(db).export_xlsx(sites)
+    sites = await policy_scope(db, contract_id, sites)
+    content = await InsuranceService(db, contract_id).export_xlsx(sites)
     filename = f"insurance_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return Response(
         content=content,
@@ -380,13 +401,17 @@ async def review_left(
 
 @router.get("/grants", response_model=list[InsuranceGrantOut])
 async def list_grants(
+    page: int | None = None,
     include_past: bool = False,
+    contract_id: int = 1,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("insurance.manage")),
 ):
     """بازه‌های ثبت‌نام اختصاصی جاری و آینده (include_past → قبلی‌ها هم) در سایت‌هایی که insurance.manage دارد."""
     sites = await get_sites_with_permission(db, current_user, "insurance.manage")
-    return await InsuranceService(db).list_grants(sites, include_past)
+    return await InsuranceService(db, contract_id).list_grants(
+        await policy_scope(db, contract_id, sites), include_past, page
+    )
 
 
 @router.post("/grants", response_model=InsuranceGrantOut, status_code=status.HTTP_201_CREATED)
@@ -403,13 +428,12 @@ async def add_grant(
     if employee is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="پرسنل یافت نشد")
     await require_site_permission(db, current_user, employee.site_id, "insurance.manage")
-    service = InsuranceService(db)
+    service = InsuranceService(db, payload.contract_id)
     try:
         grant = await service.add_grant(employee, payload.starts_at, payload.ends_at, payload.note, current_user)
     except InsuranceError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    items = await service.list_grants({employee.site_id}, include_past=True)
-    return next(i for i in items if i["id"] == grant.id)
+    return (await service.list_grants({employee.site_id}, include_past=True, grant_id=grant.id))[0]
 
 
 @router.delete("/grants/{grant_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -422,3 +446,166 @@ async def delete_grant(
     sites = await get_sites_with_permission(db, current_user, "insurance.manage")
     if not await InsuranceService(db).delete_grant(grant_id, sites):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="بازه یافت نشد")
+
+
+async def policy_scope(db, cid, sites):
+    c = await db.get(periods.Contract, cid)
+    if not c:
+        raise HTTPException(404, "دوره یافت نشد.")
+    if cid == 1:
+        return sites
+    ids = set(c.config["sites"])
+    return ids if sites is None else ids & sites
+
+
+@router.get("/contracts")
+async def list_contracts(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    allowed = await _accessible_sites(db, user)
+    rows = await periods.contracts(db)
+    result = []
+    ids = set(await db.scalars(select(Site.id).where(Site.is_active.is_(True)))) if allowed is None else allowed
+    pending_stmt = (
+        select(periods.Activity.contract_id, func.count())
+        .join(Employee, Employee.id == periods.Activity.employee_id)
+        .where(periods.Activity.state == "pending")
+        .group_by(periods.Activity.contract_id)
+    )
+    if allowed is not None:
+        pending_stmt = pending_stmt.where(Employee.site_id.in_(allowed))
+    pending = dict((await db.execute(pending_stmt)).all())
+    for c in rows:
+        cfg = dict(c.config)
+        cfg.pop("manager", None)
+        if allowed is not None and c.id != 1:
+            cfg["sites"] = sorted(set(cfg["sites"]) & allowed)
+            if not cfg["sites"]:
+                continue
+        archived = (periods.parse(cfg["end"]) < periods.today()) if c.id != 1 else False
+        if c.id == 1:
+            archived = bool(ids) and all(periods.closed(c, rows, sid, periods.today()) for sid in ids)
+        cfg["pending"] = pending.get(c.id, 0)
+        cfg["editable"] = c.id != 1 and periods.today() < min(
+            periods.parse(cfg["opens"]), periods.parse(cfg["start"])
+        )
+        cfg["current"] = not archived and (c.id == 1 or periods.parse(cfg["opens"]) <= periods.today())
+        result.append(dict(id=c.id, title=c.title, archived=archived, **cfg))
+    return result
+
+
+@router.post("/contracts")
+async def create_contract(
+    payload: ContractIn,
+    contract_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("insurance.manage")),
+):
+    allowed = await get_sites_with_permission(db, user, "insurance.manage")
+    return await periods.create_policy(InsuranceService(db), payload, allowed, user, contract_id)
+
+
+@router.post("/me/actions")
+async def my_action(
+    contract_id: int,
+    payload: InsuranceAction,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    emp = await _require_employee(db, user)
+    return await periods.employee_action(InsuranceService(db, contract_id), emp, payload)
+
+
+@router.get("/activity")
+async def activity(
+    contract_id: int,
+    kind: str = "",
+    page: int = 1,
+    search: str = "",
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    sites = await policy_scope(db, contract_id, await _accessible_sites(db, user))
+    A = periods.Activity
+    stmt = (
+        select(A, Employee.personnel_code, Employee.first_name, Employee.last_name, func.count().over())
+        .join(Employee, Employee.id == A.employee_id)
+        .where(A.contract_id == contract_id, A.kind.in_(periods.VISIBLE))
+    )
+    if sites is not None:
+        stmt = stmt.where(Employee.site_id.in_(sites))
+    if search.strip():
+        term = f"%{search.strip()[:100]}%"
+        stmt = stmt.where(
+            Employee.personnel_code.ilike(term) | Employee.first_name.ilike(term) | Employee.last_name.ilike(term)
+        )
+    if kind == "pending":
+        stmt = stmt.where(A.state == "pending")
+    elif kind == "new":
+        stmt = stmt.where(A.state == "new")
+    elif kind:
+        stmt = stmt.where(A.kind == kind)
+    rows = (
+        await db.execute(stmt.order_by(A.id.desc()).offset((max(1, min(page, 1000000)) - 1) * 20).limit(20))
+    ).all()
+    return {
+        "total": rows[0][-1] if rows else 0,
+        "items": [
+            dict(id=a.id, kind=a.kind, state=a.state, at=a.created_at, employee=f"{fn} {ln} ({code})", data=a.data)
+            for a, code, fn, ln, _ in rows
+        ],
+    }
+
+
+@router.post("/activity/{event_id}")
+async def decide(
+    event_id: int,
+    payload: InsuranceAction,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("insurance.manage")),
+):
+    sites = await get_sites_with_permission(db, user, "insurance.manage")
+    return await periods.decide(db, event_id, payload, sites, user)
+
+
+@router.post("/registrations/{registration_id}/coverage")
+async def coverage(
+    registration_id: int,
+    payload: InsuranceAction,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_permission("insurance.manage")),
+):
+    sites = await get_sites_with_permission(db, user, "insurance.manage")
+    R = periods.Registration
+    reg = await db.scalar(select(R).where(R.id == registration_id).with_for_update())
+    if not reg or not reg.insurance_no:
+        raise HTTPException(404, "ثبت‌نام یافت نشد.")
+    emp = await db.get(Employee, reg.employee_id)
+    if sites is not None and emp.site_id not in sites:
+        raise HTTPException(403, "سایت غیرمجاز است.")
+    c = await periods.get_policy(db, reg.contract_id, emp.site_id, writable=True)
+    if payload.action == "restore" and reg.withdrawn_at:
+        reg.withdrawn_at = None
+        await periods.record(
+            db, c.id, emp.id, "registered", "بازگردانی ثبت‌نام", by=user.id, registration_id=reg.id
+        )
+    elif payload.action == "coverage" and payload.date and not reg.withdrawn_at:
+        value = periods.parse(payload.date)
+        if c.id != 1 and not periods.parse(c.config["start"]) <= value <= periods.parse(c.config["end"]):
+            raise HTTPException(422, "تاریخ باید داخل دورهٔ قرارداد باشد.")
+        old = reg.coverage_start
+        reg.coverage_start = periods.jalali(value)
+        if old != reg.coverage_start:
+            await periods.record(
+                db,
+                c.id,
+                emp.id,
+                "coverage",
+                "تعیین شروع پوشش",
+                state="done",
+                by=user.id,
+                registration_id=reg.id,
+                changes=[["شروع پوشش", old, reg.coverage_start]],
+            )
+    else:
+        raise HTTPException(409, "تاریخ یا وضعیت ثبت‌نام معتبر نیست.")
+    await db.commit()
+    return {"ok": True}

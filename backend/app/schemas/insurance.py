@@ -1,4 +1,5 @@
 """مدل‌های ورودی/خروجی API بیمه تکمیلی."""
+
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,7 +17,9 @@ class InsuranceMemberIn(BaseModel):
     national_id: str = ""
     birth_certificate_no: str = ""
     kafala_status: str | None = None  # yes / no / None
-    client_key: str | None = Field(default=None, max_length=64)  # شناسه موقت سمت فرم (استفاده نمی‌شود، برای سازگاری)
+    client_key: str | None = Field(
+        default=None, max_length=64
+    )  # شناسه موقت سمت فرم (استفاده نمی‌شود، برای سازگاری)
     document_id: int | None = None  # شناسه مدرک آپلودشده؛ برای «تکفل: بله» الزامی
     id: int | None = None  # شناسه عضو قبلی هنگام ویرایش
 
@@ -74,6 +77,10 @@ class InsuranceMemberOut(BaseModel):
 
 
 class InsuranceRegistrationOut(BaseModel):
+    contract_id: int
+    coverage_start: str | None = None
+    submitted_at: datetime | None = None
+    edited_at: datetime | None = None
     """ثبت‌نام کامل یک پرسنل با اعضا."""
 
     id: int
@@ -120,10 +127,14 @@ class InsuranceEmployeeOut(BaseModel):
 
 
 class InsuranceMyStatusOut(BaseModel):
+    period: dict | None = None
+    previous: InsuranceRegistrationOut | None = None
     """همه چیزی که صفحه ثبت‌نام پرسنل لازم دارد: وضعیت ماژول، پرسنل، ثبت‌نام قبلی، نرخ‌ها، فهرست‌ها."""
 
     enabled: bool
-    grant_ends_at: datetime | None = None  # ثبت‌نام سایت بسته، ولی برای این پرسنل تا این زمان باز است (Migration 116)
+    grant_ends_at: datetime | None = (
+        None  # ثبت‌نام سایت بسته، ولی برای این پرسنل تا این زمان باز است (Migration 116)
+    )
     employee: InsuranceEmployeeOut | None
     registration: InsuranceRegistrationOut | None
     rate_table: dict
@@ -164,6 +175,7 @@ class InsuranceInvoiceGuideOut(BaseModel):
 
 
 class InsuranceListItemOut(BaseModel):
+    edited_at: datetime | None = None
     """یک ردیف فهرست مدیریتی ثبت‌نام‌ها."""
 
     id: int
@@ -202,6 +214,7 @@ class InsuranceRejectDocumentOut(BaseModel):
 
 
 class InsuranceListOut(BaseModel):
+    active_registered: int = 0
     """فهرست صفحه‌بندی‌شده + آمار: تعداد ثبت‌نام‌شده و تعداد پرسنل فعال."""
 
     items: list[InsuranceListItemOut]
@@ -226,6 +239,7 @@ class InsuranceSiteStatusIn(BaseModel):
 
 
 class InsuranceGrantIn(BaseModel):
+    contract_id: int = 1
     """بازه‌ی ثبت‌نام اختصاصی برای یک پرسنل (حتی وقتی ثبت‌نام سایتش بسته است)."""
 
     employee_id: int
@@ -245,3 +259,28 @@ class InsuranceGrantOut(BaseModel):
     ends_at: datetime
     note: str | None = None
     is_current: bool = False
+
+
+class ContractIn(BaseModel):
+    title: str = Field(min_length=1, max_length=150)
+    insurer: str = Field(min_length=1, max_length=100)
+    number: str = Field(default="", max_length=80)
+    sites: list[int] = Field(min_length=1, max_length=500)
+    start: str
+    end: str
+    opens: str
+    closes: str
+    unit: str = Field(pattern="^(days|months)$")
+    wait: int = Field(ge=0, le=3650)
+    days: int = Field(ge=1, le=365)
+    template: str = Field(pattern="^(iran|general)$")
+    notes: list[str] = Field(max_length=50)
+    rate_table: dict
+
+
+class InsuranceAction(BaseModel):
+    action: str = Field(max_length=40)
+    reason: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=1000)
+    days: int = Field(default=7, ge=1, le=365)
+    date: str | None = None

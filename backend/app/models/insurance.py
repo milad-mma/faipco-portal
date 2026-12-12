@@ -5,11 +5,24 @@
 - InsuranceDocument: مدرک کفالت/حضانت یک عضو (محتوای فایل داخل دیتابیس)
 مقادیر ثابت بیمه‌گر ذخیره نمی‌شوند و هنگام خروجی Excel اضافه می‌شوند.
 """
+
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, SmallInteger, String, func
+from sqlalchemy import (
+    JSON,
+    Index,
+    UniqueConstraint,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    SmallInteger,
+    String,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
@@ -18,11 +31,18 @@ from app.models.base import TimestampMixin
 
 class InsuranceRegistration(Base, TimestampMixin):
     __tablename__ = "insurance_registrations"
+    __table_args__ = (
+        UniqueConstraint("contract_id", "employee_id", name="uq_insurance_contract_employee"),
+        Index("ix_insurance_person_period", "employee_id", "contract_id"),
+    )
+    contract_id: Mapped[int] = mapped_column(ForeignKey("insurance_contracts.id"), server_default="1")
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    coverage_start: Mapped[str | None] = mapped_column(String(10))
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    employee_id: Mapped[int] = mapped_column(
-        ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, unique=True
-    )
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), nullable=False)
     # نسخه‌ای از اطلاعات پرسنل در لحظه ثبت (تا خروجی Excel با تغییرات بعدی Sync عوض نشود)
     personnel_code: Mapped[str] = mapped_column(String(64), nullable=False)
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -52,7 +72,10 @@ class InsuranceRegistration(Base, TimestampMixin):
 
     employee = relationship("Employee")
     members: Mapped[list["InsuranceMember"]] = relationship(
-        back_populates="registration", cascade="all, delete-orphan", order_by="InsuranceMember.sort_order"
+        primaryjoin="and_(InsuranceRegistration.id == InsuranceMember.registration_id, InsuranceMember.retired == False)",
+        back_populates="registration",
+        cascade="all, delete-orphan",
+        order_by="InsuranceMember.sort_order",
     )
 
 
@@ -60,6 +83,7 @@ class InsuranceMember(Base):
     """یک عضو خانواده؛ member_type='pending' یعنی نگهدارنده موقت مدرکی که هنوز به عضو واقعی وصل نشده."""
 
     __tablename__ = "insurance_members"
+    retired: Mapped[bool] = mapped_column(Boolean, server_default="false", default=False)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     registration_id: Mapped[int] = mapped_column(
@@ -102,7 +126,9 @@ class InsuranceDocument(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     # deferred: محتوای فایل با select/selectinload بارگذاری نمی‌شود؛ برای خواندن باید undefer(InsuranceDocument.data) شود
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, deferred=True)
-    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
     member: Mapped[InsuranceMember] = relationship(back_populates="document")
 
@@ -126,12 +152,42 @@ class InsuranceRegistrationGrant(Base, TimestampMixin):
     """
 
     __tablename__ = "insurance_registration_grants"
+    contract_id: Mapped[int] = mapped_column(ForeignKey("insurance_contracts.id"), server_default="1")
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id: Mapped[int] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     note: Mapped[str | None] = mapped_column(String(300), nullable=True)
-    created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
 
     employee = relationship("Employee")
+
+
+class InsuranceContract(Base):
+    __tablename__ = "insurance_contracts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(150))
+    config: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class InsuranceActivity(Base):
+    __tablename__ = "insurance_activity"
+    __table_args__ = (
+        Index("ix_insurance_activity_person", "contract_id", "employee_id", "id"),
+        Index("ix_insurance_activity_kind", "contract_id", "kind", "id"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    contract_id: Mapped[int] = mapped_column(ForeignKey("insurance_contracts.id"))
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"))
+    kind: Mapped[str] = mapped_column(String(30))
+    state: Mapped[str] = mapped_column(String(24))
+    data: Mapped[dict] = mapped_column(JSON)
+    marker: Mapped[str | None] = mapped_column(String(150), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

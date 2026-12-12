@@ -1,3 +1,10 @@
+import { apiClient } from "../api/client";
+import {
+  PolicyEditor,
+  PeriodSelect,
+  Changes,
+  Coverage,
+} from "../components/InsurancePeriods";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -170,7 +177,7 @@ function RegistrationDialog({ id, onClose, canManage, onDeleted, onChanged }) {
   async function handleDelete() {
     if (
       !window.confirm(
-        `ثبت‌نام «${reg.first_name} ${reg.last_name}» و همه اعضا و مدارکش حذف شود؟`,
+        `ثبت‌نام «${reg.first_name} ${reg.last_name}» از فهرست و اکسل خارج شود؟ مدارک و سابقه محفوظ می‌مانند.`,
       )
     )
       return;
@@ -202,6 +209,15 @@ function RegistrationDialog({ id, onClose, canManage, onDeleted, onChanged }) {
             {notice}
           </Alert>
         )}
+        {reg && canManage && (
+          <Coverage
+            reg={reg}
+            refresh={() => {
+              loadDetail();
+              onChanged?.();
+            }}
+          />
+        )}
         {!reg ? (
           <CircularProgress size={24} />
         ) : (
@@ -228,8 +244,15 @@ function RegistrationDialog({ id, onClose, canManage, onDeleted, onChanged }) {
                   "صاحب حساب",
                   `${reg.account_owner} (${reg.account_owner_national_id})`,
                 ],
-                ["تاریخ ثبت", faDate(reg.created_at)],
-                ["آخرین ویرایش", faDate(reg.updated_at)],
+                ["تاریخ ثبت", faDateTime(reg.submitted_at || reg.created_at)],
+                [
+                  "آخرین ویرایش",
+                  reg.edited_at
+                    ? faDateTime(reg.edited_at)
+                    : reg.contract_id === 1
+                      ? faDateTime(reg.updated_at)
+                      : "—",
+                ],
               ].map(([l, v]) => (
                 <Grid item xs={6} md={4} key={l}>
                   <Typography variant="caption" color="text.secondary">
@@ -341,7 +364,7 @@ function RegistrationDialog({ id, onClose, canManage, onDeleted, onChanged }) {
             onClick={handleDelete}
             disabled={busy}
           >
-            حذف ثبت‌نام
+            خروج از فهرست
           </Button>
         ) : (
           <span />
@@ -363,7 +386,7 @@ function RegistrationDialog({ id, onClose, canManage, onDeleted, onChanged }) {
             <b>
               {rejectTarget?.first_name} {rejectTarget?.last_name}
             </b>{" "}
-            حذف می‌شود و این اطلاعیه برای {reg?.first_name} {reg?.last_name}{" "}
+            بایگانی می‌شود و این اطلاعیه برای {reg?.first_name} {reg?.last_name}{" "}
             ارسال می‌شود. می‌توانید عنوان و متن را برای همین مورد ویرایش کنید:
           </Typography>
           <Stack spacing={2}>
@@ -425,7 +448,7 @@ const MEMBER_FILTERS = [
  * تب «ثبت‌نام‌ها»: نوار جستجو و فیلتر سایت، آمار (ثبت‌نام‌شده/فعال/نکرده)،
  * جدول صفحه‌بندی‌شده و دکمه‌ی خروجی Excel. کلیک روی هر سطر پنجره‌ی جزئیات را باز می‌کند.
  */
-function RegistrationsTab({ canManage }) {
+function RegistrationsTab({ canManage, period }) {
   const { refetchUser } = useAuth();
   const [searchParams] = useSearchParams();
   const [siteId, setSiteId] = useState(null);
@@ -447,6 +470,7 @@ function RegistrationsTab({ canManage }) {
   // دریافت فهرست با فیلترهای فعلی؛ شماره صفحه در UI صفرمبنا و در API یک‌مبنا است
   function load() {
     fetchInsuranceRegistrations({
+      contract_id: period.id,
       search: query || undefined,
       site_id: siteId || undefined,
       member_filter: memberFilter || undefined,
@@ -478,7 +502,7 @@ function RegistrationsTab({ canManage }) {
   async function handleExport() {
     setExporting(true);
     try {
-      const blob = await downloadInsuranceExport(siteId);
+      const blob = await downloadInsuranceExport(siteId, period.id);
       saveBlob(
         blob,
         `insurance_export_${new Date().toISOString().slice(0, 10)}.xlsx`,
@@ -562,13 +586,14 @@ function RegistrationsTab({ canManage }) {
             </Button>
           }
         >
-          ترک کار {data.left_alert_count.toLocaleString("fa-IR")} نفر از پرسنل دارای بیمه تکمیلی ثبت شده و هنوز بررسی
-          نشده است. ثبت‌نام آن‌ها حذف نشده و در خروجی Excel هم هست.
+          ترک کار {data.left_alert_count.toLocaleString("fa-IR")} نفر از پرسنل
+          دارای بیمه تکمیلی ثبت شده و هنوز بررسی نشده است. ثبت‌نام آن‌ها حذف
+          نشده و در خروجی Excel هم هست.
         </Alert>
       )}
       {/* آمار کلی (مستقل از جستجو) */}
       {data && (
-        <Stack direction="row" spacing={1} sx={{ mb: 1.5 }}>
+        <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mb: 1.5 }}>
           <Chip
             label={`ثبت‌نام‌شده: ${data.registered.toLocaleString("fa-IR")}`}
             color="success"
@@ -579,7 +604,7 @@ function RegistrationsTab({ canManage }) {
             size="small"
           />
           <Chip
-            label={`ثبت‌نام‌نکرده: ${Math.max(data.eligible - data.registered, 0).toLocaleString("fa-IR")}`}
+            label={`ثبت‌نام‌نکرده: ${Math.max(data.eligible - data.active_registered, 0).toLocaleString("fa-IR")}`}
             color="warning"
             size="small"
           />
@@ -610,7 +635,7 @@ function RegistrationsTab({ canManage }) {
                 <TableCell align="center">اعضا</TableCell>
                 <TableCell align="center">مدارک</TableCell>
                 <TableCell>وضعیت</TableCell>
-                <TableCell>تاریخ ثبت</TableCell>
+                <TableCell>ثبت و آخرین ویرایش</TableCell>
                 <TableCell align="center">عملیات</TableCell>
               </TableRow>
             </TableHead>
@@ -698,7 +723,14 @@ function RegistrationsTab({ canManage }) {
                       )}
                     </Stack>
                   </TableCell>
-                  <TableCell>{faDate(r.created_at)}</TableCell>
+                  <TableCell>
+                    {faDateTime(r.created_at)}
+                    {r.edited_at && (
+                      <Typography variant="caption" display="block">
+                        ویرایش {faDateTime(r.edited_at)}
+                      </Typography>
+                    )}
+                  </TableCell>
                   <TableCell align="center">
                     <IconButton
                       size="small"
@@ -762,12 +794,15 @@ const faDateTime = (iso) =>
  * تب «ثبت‌نام اختصاصی»: باز کردن ثبت‌نام/ویرایش برای افراد خاص در یک بازه‌ی زمانی، حتی وقتی ثبت‌نام سایتشان بسته
  * است (insurance.manage برای سایت آن پرسنل). فهرست بازه‌های جاری و آینده با حذف.
  */
-function GrantsTab() {
+function GrantsTab({ period }) {
+  const [page, setPage] = useState(1);
   const [items, setItems] = useState(null);
   const [showPast, setShowPast] = useState(false);
   const [employee, setEmployee] = useState(null);
   const [startsAt, setStartsAt] = useState(() => new Date());
-  const [endsAt, setEndsAt] = useState(() => new Date(Date.now() + 7 * 24 * 3600 * 1000));
+  const [endsAt, setEndsAt] = useState(
+    () => new Date(Date.now() + 7 * 24 * 3600 * 1000),
+  );
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -775,11 +810,13 @@ function GrantsTab() {
   const [formKey, setFormKey] = useState(0); // با هر ثبت موفق فرم از نو ساخته می‌شود
 
   function load() {
-    fetchInsuranceGrants(showPast)
+    fetchInsuranceGrants(showPast, period.id, page)
       .then(setItems)
-      .catch((e) => setError(e.response?.data?.detail || "دریافت فهرست با خطا مواجه شد."));
+      .catch((e) =>
+        setError(e.response?.data?.detail || "دریافت فهرست با خطا مواجه شد."),
+      );
   }
-  useEffect(load, [showPast]);
+  useEffect(load, [showPast, page]);
 
   async function handleAdd() {
     setError("");
@@ -787,6 +824,7 @@ function GrantsTab() {
     setBusy(true);
     try {
       await addInsuranceGrant({
+        contract_id: period.id,
         employee_id: employee.id,
         starts_at: startsAt.toISOString(),
         ends_at: endsAt.toISOString(),
@@ -798,7 +836,8 @@ function GrantsTab() {
       setStartsAt(new Date());
       setEndsAt(new Date(Date.now() + 7 * 24 * 3600 * 1000));
       setFormKey((k) => k + 1);
-      load();
+      if (page === 1) load();
+      else setPage(1);
     } catch (e) {
       setError(e.response?.data?.detail || "ثبت بازه با خطا مواجه شد.");
     } finally {
@@ -823,8 +862,9 @@ function GrantsTab() {
           باز کردن ثبت‌نام برای یک پرسنل
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          در این بازه، پرسنل انتخاب‌شده می‌تواند ثبت‌نام کند یا ثبت‌نام قبلی‌اش را ویرایش کند (عضو اضافه/حذف، مدرک)،
-          حتی اگر ثبت‌نام سایتش بسته باشد. بعد از پایان بازه دوباره فقط اطلاعاتش را می‌بیند.
+          در این بازه، پرسنل انتخاب‌شده می‌تواند ثبت‌نام کند یا ثبت‌نام قبلی‌اش
+          را ویرایش کند (عضو اضافه/حذف، مدرک)، حتی اگر ثبت‌نام سایتش بسته باشد.
+          بعد از پایان بازه دوباره فقط اطلاعاتش را می‌بیند.
         </Typography>
         <Stack spacing={2} key={formKey}>
           <EmployeeSearchField
@@ -834,8 +874,16 @@ function GrantsTab() {
             sx={{ maxWidth: 420 }}
           />
           <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
-            <JalaliDateTimePicker label="از" value={startsAt} onChange={setStartsAt} />
-            <JalaliDateTimePicker label="تا" value={endsAt} onChange={setEndsAt} />
+            <JalaliDateTimePicker
+              label="از"
+              value={startsAt}
+              onChange={setStartsAt}
+            />
+            <JalaliDateTimePicker
+              label="تا"
+              value={endsAt}
+              onChange={setEndsAt}
+            />
           </Stack>
           <TextField
             size="small"
@@ -862,10 +910,24 @@ function GrantsTab() {
       </Card>
 
       <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
+        <Stack
+          direction="row"
+          alignItems="center"
+          justifyContent="space-between"
+          sx={{ mb: 1.5 }}
+        >
           <Typography fontWeight={700}>بازه‌های ثبت‌نام اختصاصی</Typography>
           <FormControlLabel
-            control={<Switch size="small" checked={showPast} onChange={(e) => setShowPast(e.target.checked)} />}
+            control={
+              <Switch
+                size="small"
+                checked={showPast}
+                onChange={(e) => {
+                  setPage(1);
+                  setShowPast(e.target.checked);
+                }}
+              />
+            }
             label="نمایش بازه‌های گذشته"
           />
         </Stack>
@@ -890,7 +952,7 @@ function GrantsTab() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {items.map((g) => {
+                {items.slice(0, 25).map((g) => {
                   const past = new Date(g.ends_at) <= new Date();
                   return (
                     <TableRow key={g.id}>
@@ -903,13 +965,26 @@ function GrantsTab() {
                       <TableCell>
                         <Chip
                           size="small"
-                          color={g.is_current ? "success" : past ? "default" : "info"}
-                          label={g.is_current ? "باز" : past ? "پایان‌یافته" : "آینده"}
+                          color={
+                            g.is_current ? "success" : past ? "default" : "info"
+                          }
+                          label={
+                            g.is_current
+                              ? "باز"
+                              : past
+                                ? "پایان‌یافته"
+                                : "آینده"
+                          }
                         />
                       </TableCell>
                       <TableCell>{g.note || "—"}</TableCell>
                       <TableCell align="center">
-                        <IconButton size="small" color="error" onClick={() => handleDelete(g.id)} aria-label="حذف">
+                        <IconButton
+                          size="small"
+                          color="error"
+                          onClick={() => handleDelete(g.id)}
+                          aria-label="حذف"
+                        >
                           <DeleteOutlineOutlinedIcon fontSize="small" />
                         </IconButton>
                       </TableCell>
@@ -919,6 +994,20 @@ function GrantsTab() {
               </TableBody>
             </Table>
           </TableContainer>
+        )}
+        {(page > 1 || items?.length > 25) && (
+          <Stack direction="row" alignItems="center">
+            <Button disabled={page === 1} onClick={() => setPage(page - 1)}>
+              قبلی
+            </Button>
+            {page.toLocaleString("fa-IR")}
+            <Button
+              disabled={!items || items.length <= 25}
+              onClick={() => setPage(page + 1)}
+            >
+              بعدی
+            </Button>
+          </Stack>
         )}
       </Card>
     </Stack>
@@ -1030,12 +1119,11 @@ function SettingsTab() {
       {/* کلید فعال/غیرفعال به‌ازای هر سایت؛ هر تغییر بلافاصله ذخیره می‌شود */}
       <Card variant="outlined" sx={{ borderRadius: 2, p: 3 }}>
         <Typography fontWeight={700} sx={{ mb: 0.5 }}>
-          فعال بودن ثبت‌نام در هر سایت
+          ثبت‌نام عمومی دوره اولیه به تفکیک سایت
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-          با غیرفعال‌کردن یک سایت، کاشی «بیمه تکمیلی» در داشبورد پرسنل آن سایت
-          برچسب «غیرفعال» می‌گیرد و صفحه ثبت‌نام بسته می‌شود؛ ثبت‌نام‌های موجود
-          و این فهرست دست‌نخورده می‌مانند. سایت‌های دیگر مستقل‌اند.
+          این کلیدها فقط تا پیش از آغاز ثبت‌نام قرارداد جدید در هر سایت اثر
+          دارند. مهلت قراردادهای جدید از روی تقویم تعیین می‌شود.
         </Typography>
         {siteStatuses === null ? (
           <CircularProgress size={20} />
@@ -1100,9 +1188,11 @@ function SettingsTab() {
               عدد بدون جداکننده.
             </Typography>
             <Alert severity="info" sx={{ mb: 2 }}>
-              ستون «مبلغ حق بیمه» خروجی Excel از همین جدول و سن هر نفر (در روز گرفتن خروجی) محاسبه می‌شود: شخص اصلی و
-              اعضای تحت تکفل با نرخ «تحت تکفل»، اعضای غیر تحت تکفل با نرخ «غیر تحت تکفل». «سن از / تا» (سال کامل) را
-              اگر خالی بگذارید از متن بازه حدس زده می‌شود (مثلاً «۱ تا ۶۰ سال» یا «بالاتر از ۷۱ سال»).
+              ستون «مبلغ حق بیمه» خروجی Excel از همین جدول و سن هر نفر (در روز
+              گرفتن خروجی) محاسبه می‌شود: شخص اصلی و اعضای تحت تکفل با نرخ «تحت
+              تکفل»، اعضای غیر تحت تکفل با نرخ «غیر تحت تکفل». «سن از / تا» (سال
+              کامل) را اگر خالی بگذارید از متن بازه حدس زده می‌شود (مثلاً «۱ تا
+              ۶۰ سال» یا «بالاتر از ۷۱ سال»).
             </Alert>
             <Grid container spacing={1.5} sx={{ mb: 2 }}>
               <Grid item xs={6} md={3}>
@@ -1488,28 +1578,101 @@ function SettingsTab() {
 export default function InsuranceAdminPage() {
   const { user } = useAuth();
   const canManage = Boolean(user?.can_manage_insurance);
-  const [tab, setTab] = useState("list");
-  const tabs = [{ key: "list", label: "ثبت‌نام‌ها" }];
-  if (canManage) tabs.push({ key: "grants", label: "ثبت‌نام اختصاصی" });
-  if (canManage) tabs.push({ key: "settings", label: "تنظیمات" });
-
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(
+    params.get("tab") === "changes" ? "changes" : "list",
+  );
+  const [periods, setPeriods] = useState([]);
+  const [selected, select] = useState(Number(params.get("period")));
+  const [error, setError] = useState("");
+  function load(id) {
+    apiClient
+      .get("/insurance/contracts")
+      .then(({ data }) => {
+        setPeriods(data);
+        if (id) select(id);
+      })
+      .catch(() => setError("دریافت دوره‌های بیمه ناموفق بود."));
+  }
+  useEffect(() => {
+    load();
+  }, []);
+  const period =
+    periods.find((c) => c.id === selected) ||
+    periods.find((c) => c.current) ||
+    periods[0];
+  const tabs = [
+    { key: "list", label: "ثبت‌نام‌ها" },
+    {
+      key: "changes",
+      label:
+        "درخواست تغییرات" +
+        (period?.pending
+          ? " (" + period.pending.toLocaleString("fa-IR") + ")"
+          : ""),
+    },
+  ];
+  if (canManage)
+    tabs.push(
+      { key: "grants", label: "ثبت‌نام اختصاصی" },
+      { key: "settings", label: "قراردادها" },
+    );
   return (
     <Box sx={{ maxWidth: 1200, mx: "auto" }}>
       <BackLink to="/" label="بازگشت" />
-      <Typography variant="h5" fontWeight={700} sx={{ mb: 0.5 }}>
+      <Typography variant="h5" fontWeight={700}>
         بیمه تکمیلی
       </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        ثبت‌نام‌های بیمه تکمیلی پرسنل و اعضای خانواده، خروجی Excel برای بیمه‌گر
-        و تنظیمات فرم.
-      </Typography>
-      <PillTabs value={tab} onChange={setTab} tabs={tabs} sx={{ mb: 2 }} />
-      {tab === "list" ? (
-        <RegistrationsTab canManage={canManage} />
-      ) : tab === "grants" ? (
-        <GrantsTab />
+      {error ? (
+        <Alert severity="error">{error}</Alert>
+      ) : !period ? (
+        <CircularProgress />
       ) : (
-        <SettingsTab />
+        <>
+          <PeriodSelect choices={periods} value={period.id} onChange={select} />
+          <PillTabs
+            value={tab}
+            onChange={setTab}
+            tabs={tabs}
+            sx={{
+              mb: 2,
+              borderRadius: 3,
+              gridTemplateColumns: {
+                xs: "repeat(2,1fr)",
+                sm: "repeat(" + tabs.length + ",1fr)",
+              },
+            }}
+          />
+          <Box key={period.id}>
+            {tab === "list" ? (
+              <RegistrationsTab
+                canManage={canManage && !period.archived}
+                period={period}
+              />
+            ) : tab === "changes" ? (
+              <Changes
+                period={period}
+                canManage={canManage}
+                Detail={RegistrationDialog}
+                onDecision={() => load()}
+              />
+            ) : tab === "grants" ? (
+              period.archived ? (
+                <Alert severity="info">
+                  مهلت جدید برای دوره آرشیوی قابل ایجاد نیست.
+                </Alert>
+              ) : (
+                <GrantsTab period={period} />
+              )
+            ) : (
+              <PolicyEditor
+                period={period}
+                Settings={SettingsTab}
+                onSaved={load}
+              />
+            )}
+          </Box>
+        </>
       )}
     </Box>
   );

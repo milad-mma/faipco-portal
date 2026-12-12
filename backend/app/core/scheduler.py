@@ -181,6 +181,12 @@ async def _send_birthday_greetings() -> None:
             await _advisory_unlock(db, _BIRTHDAY_LOCK_KEY)
 
 
+async def _insurance_windows_job():
+    from app.services.insurance_periods import process_windows
+    async with AsyncSessionLocal() as db:
+        await process_windows(db)
+
+
 async def _cleanup_insurance_pending_documents_job() -> None:
     """Job دوره‌ای: مدارک بیمه تکمیلی آپلودشده‌ای را که فرمشان ثبت نشده (قدیمی‌تر از ۲۴ ساعت) پاک می‌کند."""
     from app.services.insurance_service import InsuranceService
@@ -536,6 +542,8 @@ async def start_scheduler() -> None:
         next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1),
     )
 
+    scheduler.add_job(_insurance_windows_job, "interval", minutes=15, id="insurance_windows",
+                      replace_existing=True, coalesce=True, max_instances=1)
     # Job پاک‌سازی مدارک موقت بیمه، هر ۶ ساعت
     scheduler.add_job(
         _cleanup_insurance_pending_documents_job,
