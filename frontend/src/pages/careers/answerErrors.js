@@ -1,6 +1,23 @@
 const fa = (n) => n.toLocaleString("fa-IR");
 const digits = (s) => s.replace(/[۰-۹٠-٩]/g, c => String(c.charCodeAt(0) % 16)).replace("٫", ".");
 
+const validNumber = /^-?\d{1,18}(\.\d{1,8})?$/;
+
+export function numberText(field, value) {
+  const text = digits(value.trim());
+  if (!validNumber.test(text)) return value;
+  return field.keep_leading_zeros === false ? text.replace(/^(-?)0+(?=\d)/, "$1") : text;
+}
+
+export function digitHint(field) {
+  const { min_digits: min, max_digits: max } = field;
+  if (min != null && max != null) {
+    return min === max ? `دقیقاً ${fa(min)} رقم` : `بین ${fa(min)} تا ${fa(max)} رقم`;
+  }
+  if (min != null) return `حداقل ${fa(min)} رقم`;
+  return max != null ? `حداکثر ${fa(max)} رقم` : "";
+}
+
 export function visible(field, answers) {
   const value = answers[field.when];
   return !field.when || (Array.isArray(value) ? value.includes(field.equals) : value === field.equals);
@@ -17,10 +34,15 @@ function message(f, value, answers) {
     if (!/\.pdf$/i.test(value.name)) return "فایل رزومه را با فرمت PDF انتخاب کنید.";
     if (value.size > 3 * 1024 * 1024) return "حجم فایل باید حداکثر ۳ مگابایت باشد.";
   } else if (f.type === "number") {
-    const number = digits(value);
-    if (!/^-?\d{1,18}(\.\d{1,8})?$/.test(number)) return "یک عدد معتبر وارد کنید.";
+    const number = numberText(f, value);
+    if (!validNumber.test(number)) return "یک عدد معتبر وارد کنید.";
     if ((number.split(".")[1] || "").length > (f.decimals ?? 0)) {
       return f.decimals ? `حداکثر ${fa(f.decimals)} رقم اعشار وارد کنید.` : "یک عدد صحیح وارد کنید.";
+    }
+    const length = number.replace(/[-.]/g, "").length;
+    if ((f.min_digits != null && length < f.min_digits) ||
+        (f.max_digits != null && length > f.max_digits)) {
+      return `${digitHint(f)} وارد کنید.`;
     }
     measure = Number(number);
   } else if (["text", "longtext", "digits"].includes(f.type)) {

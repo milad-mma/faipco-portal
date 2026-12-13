@@ -112,6 +112,8 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
                             "minimum": 2,
                         },
                         {"key": "identifier", "label": "کد ملی", "type": "digits", "role": "mobile"},
+                        {"key": "code", "label": "شماره پرونده", "type": "number",
+                         "min_digits": 5, "max_digits": 5, "keep_leading_zeros": True},
                         {"key": "resume", "label": "رزومه", "type": "pdf"}
                     ],
                 },
@@ -161,7 +163,7 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
             **general,
             "opening_id": oid,
             "versions": [f"{form_id}:1"],
-            "answers": {str(form_id): {"skill": "آزمون", "identifier": "۰۰۱۲۳۴۵۶۷۸"}},
+            "answers": {str(form_id): {"skill": "آزمون", "identifier": "۰۰۱۲۳۴۵۶۷۸", "code": "۰۰۱۲۳"}},
         }
         pdf = b"%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF"
         submitted = await client.post(
@@ -171,6 +173,7 @@ async def test_recruitment_flow(tmp_path, monkeypatch):
         )
         assert submitted.status_code == 201, submitted.text
         saved = await req("GET", "applications/2")
+        assert saved["details"]["answers"][str(form_id)]["code"] == "00123"
         assert saved["details"]["answers"][str(form_id)]["identifier"] == "0012345678"
         download = await client.get("applications/2/resume", params={"field": f"{form_id}.resume"})
         assert download.status_code == 200 and download.content == pdf

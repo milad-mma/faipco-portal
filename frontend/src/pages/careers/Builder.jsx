@@ -132,6 +132,9 @@ function FieldEditor({ rows, setRows, nested = false, issue }) {
                         children: [],
                         minimum: null,
                         maximum: null,
+                        min_digits: null,
+                        max_digits: null,
+                        keep_leading_zeros: false,
                         after: "",
                       })
                     }
@@ -182,7 +185,38 @@ function FieldEditor({ rows, setRows, nested = false, issue }) {
                       ))}
                     </Stack>
                   )}
-                  {f.type === "number" && text("واحد (مثلاً ریال)", "unit")}
+                  {f.type === "number" && (
+                    <>
+                      <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                        {["min_digits", "max_digits"].map((key, index) => (
+                          <TextField
+                            key={key}
+                            fullWidth
+                            size="small"
+                            type="number"
+                            label={index ? "حداکثر تعداد رقم" : "حداقل تعداد رقم"}
+                            inputProps={{ min: 1, max: 18 + (f.decimals ?? 0), step: 1 }}
+                            value={f[key] ?? ""}
+                            onChange={e => update({ [key]: e.target.value === "" ? null : Number(e.target.value) })}
+                          />
+                        ))}
+                      </Stack>
+                      <FormControlLabel
+                        control={<Checkbox
+                          checked={f.keep_leading_zeros ?? true}
+                          onChange={e => update({ keep_leading_zeros: e.target.checked })}
+                        />}
+                        label="حفظ صفرهای ابتدای عدد"
+                      />
+                      <Typography variant="caption" color="text.secondary">
+                        {f.keep_leading_zeros === false
+                          ? "۰۰۱۲۳ به شکل ۱۲۳ ذخیره می‌شود و ۳ رقم دارد."
+                          : "۰۰۱۲۳ با هر دو صفر ذخیره می‌شود و ۵ رقم دارد."}
+                        {" "}رقم‌های اعشار شمرده می‌شوند و ممیز و علامت منفی شمرده نمی‌شوند.
+                      </Typography>
+                      {text("واحد (مثلاً ریال)", "unit")}
+                    </>
+                  )}
                   {f.type === "number" && (
                     <TextField
                       label="تعداد رقم اعشار"
@@ -363,7 +397,12 @@ export default function Builder({ ws, refresh }) {
           });
           const prop = err.loc.at(-1);
           found = { path, message: labels.join(" / ") + " — " +
-            ({ label: "عنوان سؤال را وارد یا اصلاح کنید.", options: "گزینه‌های سؤال را بررسی کنید." }[prop] || err.msg) };
+            ({
+              label: "عنوان سؤال را وارد یا اصلاح کنید.",
+              options: "گزینه‌های سؤال را بررسی کنید.",
+              min_digits: "حداقل تعداد رقم را به صورت عدد صحیح مثبت تا ۲۶ وارد کنید.",
+              max_digits: "حداکثر تعداد رقم را به صورت عدد صحیح مثبت تا ۲۶ وارد کنید.",
+            }[prop] || err.msg) };
         }
       }
       if (found?.path.length) {

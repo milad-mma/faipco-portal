@@ -1,4 +1,4 @@
-import { visible } from "./answerErrors";
+import { digitHint, numberText, visible } from "./answerErrors";
 import { Fragment } from "react";
 import {
   Box,
@@ -52,7 +52,7 @@ export function Fields({
             label: f.label,
             required: f.required,
             helperText:
-              error || [f.hint, f.unit].filter(Boolean).join(" · ") || undefined,
+              error || [f.hint, f.unit, f.type === "number" && digitHint(f)].filter(Boolean).join(" · ") || undefined,
           };
           let input;
           if (f.type === "group") {
@@ -202,6 +202,13 @@ export function Fields({
                 minRows={f.type === "longtext" ? 3 : undefined}
                 value={v || ""}
                 onChange={(e) => set(e.target.value)}
+                onBlur={f.type === "number" && f.keep_leading_zeros === false
+                  ? (e) => {
+                      const raw = e.target.value;
+                      const clean = numberText(f, raw);
+                      if (clean !== raw) set(clean);
+                    }
+                  : undefined}
                 inputProps={{
                   inputMode: f.type === "national_id" ? "numeric" : numeric ? "decimal" : "text",
                   maxLength: f.type !== "number" ? (f.maximum ?? 4000) : 30,

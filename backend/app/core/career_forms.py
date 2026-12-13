@@ -91,6 +91,10 @@ class Question(BaseModel):
     minimum: float | None = Field(None, allow_inf_nan=False)
     maximum: float | None = Field(None, allow_inf_nan=False)
     decimals: int = Field(0, ge=0, le=8)
+    min_digits: int | None = Field(None, ge=1, le=26, strict=True)
+    max_digits: int | None = Field(None, ge=1, le=26, strict=True)
+    # Legacy published forms stored the complete digit string.
+    keep_leading_zeros: bool = True
     unit: str = Field("", max_length=30)
     earliest: str = ""
     latest: str = ""
@@ -145,6 +149,11 @@ def _check_question(f, seen, nested, path, labels):
         invalid("گزینه‌ها باید مشخص و یکتا باشند")
     if f.minimum is not None and f.maximum is not None and f.minimum > f.maximum:
         invalid("حداقل از حداکثر بیشتر است")
+    if f.type == "number":
+        if f.min_digits is not None and f.max_digits is not None and f.min_digits > f.max_digits:
+            invalid("حداقل تعداد رقم نباید از حداکثر تعداد رقم بیشتر باشد")
+        if any(n is not None and n > 18 + f.decimals for n in (f.min_digits, f.max_digits)):
+            invalid(f"با این تعداد اعشار، طول عدد نمی‌تواند بیشتر از {18 + f.decimals} رقم باشد")
     if f.type in ("text", "digits", "longtext", "multi", "group"):
         cap = {"group": 20, "multi": 100}.get(f.type, 4000)
         if any(
@@ -227,6 +236,13 @@ def validate_answers(fields, answers, roles, uploads, prefix):
                 or len(v.partition(".")[2]) > f.decimals
             ):
                 invalid(f.label + " عدد معتبر نیست")
+            if not f.keep_leading_zeros:
+                v = re.sub(r"^(-?)0+(?=[0-9])", r"\1", v)
+            length = len(v.lstrip("-").replace(".", ""))
+            if f.min_digits is not None and length < f.min_digits:
+                invalid(f"{f.label} باید حداقل {f.min_digits} رقم داشته باشد")
+            if f.max_digits is not None and length > f.max_digits:
+                invalid(f"{f.label} باید حداکثر {f.max_digits} رقم داشته باشد")
             measure = Decimal(v)
         elif f.type == "date":
             v = jalali(v)
