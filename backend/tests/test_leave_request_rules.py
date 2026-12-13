@@ -193,17 +193,17 @@ def test_reassign_stage_and_target():
 
 
 def test_substitute_can_act():
-    # داده‌ی واقعی کاراوب ۱۴۰۵/۰۸/۰۷: جانشین 222088 = 226206 و جانشین 226206 = 225735؛ درخواست ۳۰۶ را 226206 تأیید کرد
+    # نمونهٔ ساختگی کاراوب ۱۴۰۵/۰۸/۰۷: جانشین 900011 = 900015 و جانشین 900015 = 900010؛ درخواست ۳۰۶ را 900015 تأیید کرد
     from app.core.leave_request_rules import can_act_on, managers_of_substitute
 
-    subs = {222088: 226206, 226206: 225735}
-    assert can_act_on(222088, 222088, 225735, subs)  # خودِ مدیر
-    assert can_act_on(226206, 222088, 225735, subs)  # جانشین فعال (۳۰۶)
-    assert not can_act_on(215437, 222088, 225735, subs)  # جانشین قبلی (غیرفعال)
-    assert not can_act_on(225735, 226206, 225735, subs)  # جانشین، درخواست خودش را تأیید نمی‌کند
-    assert can_act_on(225735, 226206, 220001, subs)
-    assert not can_act_on(226206, None, 225735, subs)
-    assert managers_of_substitute(226206, subs) == {222088}
+    subs = {900011: 900015, 900015: 900010}
+    assert can_act_on(900011, 900011, 900010, subs)  # خودِ مدیر
+    assert can_act_on(900015, 900011, 900010, subs)  # جانشین فعال (۳۰۶)
+    assert not can_act_on(900014, 900011, 900010, subs)  # جانشین قبلی (غیرفعال)
+    assert not can_act_on(900010, 900015, 900010, subs)  # جانشین، درخواست خودش را تأیید نمی‌کند
+    assert can_act_on(900010, 900015, 220001, subs)
+    assert not can_act_on(900015, None, 900010, subs)
+    assert managers_of_substitute(900015, subs) == {900011}
     assert managers_of_substitute(999, subs) == set()
 
 
@@ -224,7 +224,7 @@ def test_submit_window():
 def test_stale_daily_work_accepts_new_group_shift():
     """
     کارکرد روزانه‌ی کاراوب از قبل ساخته شده (شیفت ۱۹ شب) ولی گروه شیفت پرسنل از همین روز عوض شده (شیفت ۱۴ صبح) —
-    مثل ۲۳۵۵۹۵ در ۱۴۰۵/۰۸/۰۹: هر دو بازه قبول می‌شوند.
+    مثل ۹۰۰۰۱۶ در ۱۴۰۵/۰۸/۰۹: هر دو بازه قبول می‌شوند.
     """
     from app.core.leave_request_rules import (
         pick_window,

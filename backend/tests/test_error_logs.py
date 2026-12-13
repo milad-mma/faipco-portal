@@ -30,8 +30,8 @@ def test_nul_bytes_are_removed():
 
 def test_same_error_with_different_numbers_is_one_group():
     svc = _svc()
-    a = svc._fingerprint("error", "kara", "x", "Emp_No=225735 failed after 10s")
-    b = svc._fingerprint("error", "kara", "x", "Emp_No=235508 failed after 12s")
+    a = svc._fingerprint("error", "kara", "x", "Emp_No=900010 failed after 10s")
+    b = svc._fingerprint("error", "kara", "x", "Emp_No=900012 failed after 12s")
     c = svc._fingerprint("error", "kara", "x", "Invalid column name 'BranchCode'")
     assert a == b and a != c
 

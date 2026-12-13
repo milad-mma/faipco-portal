@@ -1,3 +1,5 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 > ⚠️ **منسوخ:** این روش دستی (Bubblewrap) با اپ اندروید جدید جایگزین شده است. ببینید [`android-app.md`](android-app.md) و `android/README.md`.
 
 # بسته‌بندی به‌عنوان اپلیکیشن اندروید واقعی (TWA) — رفع محدودیت نصب مرورگری
@@ -35,7 +37,7 @@ npm install -g @bubblewrap/cli
 
 ```bash
 mkdir faipco-android && cd faipco-android
-bubblewrap init --manifest https://portal.faipco.ir/manifest.json
+bubblewrap init --manifest https://portal.example.org/manifest.json
 ```
 
 یک ویزارد تعاملی شروع می‌شود و بیشتر مقادیر را از `manifest.json` واقعی
@@ -44,7 +46,7 @@ bubblewrap init --manifest https://portal.faipco.ir/manifest.json
 - **Package name**: پیشنهاد پیش‌فرض معمولاً چیزی شبیه `ir.faipco.portal`
   است — همین را قبول کنید، چون دقیقاً همین مقدار از قبل در
   `frontend/dist/.well-known/assetlinks.json` (توسط بک‌اند از «تنظیمات اپ اندروید») نوشته می‌شود. اگر اسم دیگری
-  انتخاب کردید، باید mapping محیط در سورس پرتال و APK هماهنگ شود. برای APK تست، نام `ir.faipco.portal.test` و دامنه `portal-test.faipco.ir` استفاده می‌شوند؛ پرتال از `FRONTEND_URL` آن‌ها را تشخیص می‌دهد.
+  انتخاب کردید، باید mapping محیط در سورس پرتال و APK هماهنگ شود. برای APK تست، نام `ir.faipco.portal.test` و دامنه `portal-test.example.org` استفاده می‌شوند؛ پرتال از `FRONTEND_URL` آن‌ها را تشخیص می‌دهد.
 - مقادیری که از `frontend/public/manifest.json` خوانده می‌شوند: نام
   `FAIPCO Portal` / `FAIPCO`، `start_url: /`، `display: standalone`،
   `orientation: portrait-primary`، `theme_color: #16324F`،
@@ -89,7 +91,7 @@ Backend فایل `frontend/dist/.well-known/assetlinks.json` را از روی ه
 برای تأیید اینکه درست تنظیم شده:
 
 ```bash
-curl https://portal.faipco.ir/.well-known/assetlinks.json
+curl https://portal.example.org/.well-known/assetlinks.json
 ```
 
 باید همان JSON با Fingerprint واقعی برگردد (نه صفحه HTML). Nginx این مسیر

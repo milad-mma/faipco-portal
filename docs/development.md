@@ -1,3 +1,5 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 # راه‌اندازی و اجرای محلی (Development)
 
 پیش‌نیازها: Python 3 (همراه venv)، Node.js 24 LTS همراه npm،
@@ -54,7 +56,7 @@ alembic upgrade head
 
 cd ..
 python -m scripts.seed_permissions   # Permission ها و نقش‌های سیستمی (تکرارپذیر)
-python -m scripts.create_admin --username admin --password 'StrongPass123!'
+python -m scripts.create_admin --username admin --password '<TEST_PASSWORD>'
 ```
 
 ### تست‌ها
@@ -85,7 +87,7 @@ Service Worker در حالت Dev غیرفعال است؛ برای تست PWA ا�
 ```bash
 curl -X POST http://localhost:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username": "admin", "password": "StrongPass123!"}'
+  -d '{"username": "admin", "password": "<TEST_PASSWORD>"}'
 
 curl http://localhost:8000/api/v1/auth/me -H "Authorization: Bearer <access_token>"
 curl http://localhost:8000/api/v1/employees -H "Authorization: Bearer <access_token>"

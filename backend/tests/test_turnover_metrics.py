@@ -52,7 +52,7 @@ def rec(hire, term=None, reason="", dept="10", gender=1, birth=None, position="5
         ("كدپرسنلي اشتباه", "کدپرسنلی اشتباه"),
         (".", ""),
         (None, ""),
-        ("ترک کار-کدپرسنلی صحیح ۲۳۵۲۰۹", "ترک کار-کدپرسنلی صحیح 235209"),
+        ("ترک کار-کدپرسنلی صحیح ۹۰۰۰۲۰", "ترک کار-کدپرسنلی صحیح 900020"),
     ],
 )
 def test_normalize_reason(raw, expected):
@@ -202,14 +202,14 @@ def _merge(current, history):
 
 
 def test_merge_history_rehire_like_kara():
-    # نمونه‌ی واقعی 225932: تعدیل، برگشت و ترک در همان روز، برگشت دوباره
+    # نمونهٔ ساختگی 900019: تعدیل، برگشت و ترک در همان روز، برگشت دوباره
     history = [
-        {"Emp_No": 225932, "Emp_Date": 14010524, "End_Date": None, "IsCut": 0, "ChangeDate": "2024-07-02"},
-        {"Emp_No": 225932, "Emp_Date": 14010524, "End_Date": 14050101, "IsCut": 1, "ChangeDate": "2026-04-22"},
-        {"Emp_No": 225932, "Emp_Date": 14050216, "End_Date": 14050216, "IsCut": 1, "ChangeDate": "2026-05-05"},
-        {"Emp_No": 225932, "Emp_Date": 14050618, "End_Date": None, "IsCut": 0, "ChangeDate": "2026-09-20"},
+        {"Emp_No": 900019, "Emp_Date": 14010524, "End_Date": None, "IsCut": 0, "ChangeDate": "2024-07-02"},
+        {"Emp_No": 900019, "Emp_Date": 14010524, "End_Date": 14050101, "IsCut": 1, "ChangeDate": "2026-04-22"},
+        {"Emp_No": 900019, "Emp_Date": 14050216, "End_Date": 14050216, "IsCut": 1, "ChangeDate": "2026-05-05"},
+        {"Emp_No": 900019, "Emp_Date": 14050618, "End_Date": None, "IsCut": 0, "ChangeDate": "2026-09-20"},
     ]
-    current = [{"Emp_No": 225932, "Emp_Date": 14050618, "End_Date": None, "IsCut": 0}]
+    current = [{"Emp_No": 900019, "Emp_Date": 14050618, "End_Date": None, "IsCut": 0}]
     episodes = sorted(_merge(current, history), key=lambda e: e[0]["Emp_Date"])
     assert [(e[0]["Emp_Date"], e[1], e[2]) for e in episodes] == [
         (14010524, False, True),

@@ -26,7 +26,7 @@
 ## بالا
 | # | یافته | محل | رفع |
 |---|---|---|---|
-| H1 | `must_change_password` فقط در فرانت‌اند اعمال می‌شود؛ با API مستقیم (مثلاً admin/admin اولیه یا ورود پیش‌فرض) بدون تغییر رمز کار می‌شود | `core/deps.py`، `MandatoryPasswordChangeGuard.jsx` | در `get_current_user` به‌جز `/auth/me`، `/auth/me/password`، `/auth/refresh` خطای 403 |
+| H1 | `must_change_password` فقط در فرانت‌اند اعمال می‌شود؛ با API مستقیم (مثلاً حساب اولیهٔ مدیر یا ورود پیش‌فرض) بدون تغییر رمز کار می‌شود | `core/deps.py`، `MandatoryPasswordChangeGuard.jsx` | در `get_current_user` به‌جز `/auth/me`، `/auth/me/password`، `/auth/refresh` خطای 403 |
 | H2 | توکن‌ها باطل نمی‌شوند: تغییر رمز، ریست ادمین، غیرفعال شدن، خروج ⇒ Refresh ۳۰روزه و لغزنده همیشه معتبر | `security.py:94-110`، `auth_service.py:182-235` | `password_changed_at` روی User + `iat` در توکن؛ رد توکن قدیمی‌تر از آن در `get_current_user`/`refresh` (بدون کوئری اضافه) |
 | H3 | پرسنلِ غیرفعال‌شده با Sync کاراوب (ترک‌کار) اگر رمز شخصی داشته باشد هنوز وارد می‌شود؛ `Employee.is_active` در `get_current_user` چک نمی‌شود | `sync_service.py`، `deps.py:60`، `auth_service.py:91-109` | چک `Employee.is_active/is_enabled` در همان کوئری کاربر؛ Sync هم `User.is_active` را خاموش کند |
 | H4 | `users.manage` ⇒ ادمین کامل: ساخت نقش با مجوزهای `system.*`، انتصاب به خودِ خود؛ ست کردن رمز برای حساب‌های بالاتر (حتی superuser) | `endpoints/users.py:137-317`، `employees.py:759-814`، `user_management_service.py:417-470` | رد `system.*` و مجوزهایی که خود ندارد؛ ممنوعیت انتصاب به خود؛ ممنوعیت ست رمز برای هدفِ با مجوز بیشتر/superuser |

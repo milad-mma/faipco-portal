@@ -1,3 +1,5 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 # رفع دائمی نوار آدرس Android TWA و تفکیک محیط تست/اصلی
 
 ## مبنا و محدوده
@@ -6,13 +8,13 @@
 - صف اعلان‌ها، Service Worker، منطق نشست Push، Migration 154، Installer، Reverse Proxy، تنظیمات کلید VAPID و سورس APK تغییر نکرده‌اند. Migration جدید ندارد. این بسته برای Commit از طریق GitHub Desktop است؛ نه جایگزینی فایل‌های عملیاتی روی سرور.
 
 ## علت مشکل
-APK تست با `ir.faipco.portal.test` امضا/نصب می‌شود و `portal-test.faipco.ir` را باز می‌کند، ولی Backend در هر startup و ذخیره تنظیمات، شناسه ثابت `ir.faipco.portal` را در `assetlinks.json` می‌نوشت. همچنین محافظ خروجی Vite فقط package اصلی را معتبر می‌دانست. Frontend نیز برای referrer و intent از package/scheme اصلی استفاده می‌کرد؛ بررسی startsWith حتی می‌توانست package تست را به اشتباه در محیط اصلی بپذیرد.
+APK تست با `ir.faipco.portal.test` امضا/نصب می‌شود و `portal-test.example.org` را باز می‌کند، ولی Backend در هر startup و ذخیره تنظیمات، شناسه ثابت `ir.faipco.portal` را در `assetlinks.json` می‌نوشت. همچنین محافظ خروجی Vite فقط package اصلی را معتبر می‌دانست. Frontend نیز برای referrer و intent از package/scheme اصلی استفاده می‌کرد؛ بررسی startsWith حتی می‌توانست package تست را به اشتباه در محیط اصلی بپذیرد.
 
 ## قرارداد دو محیط
 | محیط | FRONTEND_URL | Android package | Native scheme |
 |---|---|---|---|
-| اصلی | https://portal.faipco.ir | ir.faipco.portal | faipco |
-| تست | https://portal-test.faipco.ir | ir.faipco.portal.test | faipco-test |
+| اصلی | https://portal.example.org | ir.faipco.portal | faipco |
+| تست | https://portal-test.example.org | ir.faipco.portal.test | faipco-test |
 
 Backend hostname را از `get_settings().FRONTEND_URL` می‌خواند، نه Host درخواست یا نام ماشین. فقط تطابق کامل hostname تست به package تست منتهی می‌شود؛ سایر hostnameها برای حفظ سازگاری با نصب‌های قبلی package اصلی را نگه می‌دارند. Frontend همین قرارداد را با `window.location.hostname` پیاده می‌کند. کلید SHA-256 از تنظیمات `mobile_app` در دیتابیس همان سرور گرفته می‌شود (همان مقدار موجود). هیچ fingerprint واقعی یا کلید خصوصی در سورس درج نشده است. درست بودن مقدار FRONTEND_URL و fingerprint دو پیش‌شرط هستند؛ در صورت نبود fingerprint، برنامه association ساختگی ایجاد نمی‌کند.
 
@@ -45,7 +47,7 @@ grep -E '^(FRONTEND_URL|UPDATE_CHANNEL)=' /var/www/html/backend/.env
 
 ```bash
 cd /root
-curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh | sudo bash
 ```
 
 ۴. Installer فعلی سورس مقصد را می‌گیرد، dependency/Migration را اجرا می‌کند، Frontend را در staging می‌سازد و Backend را Restart می‌کند. در startup، فایل association در dist فعال براساس FRONTEND_URL و fingerprint DB تولید/اصلاح می‌شود. اسکریپت `activate_frontend_release.py` فایل‌های .well-known نسخه جاری را به نسخه staged منتقل می‌کند و dist را عوض می‌کند. hook موجود `sync_index_html_branding` مجدداً association را در dist جدید همگام می‌کند، مستقل از خطای احتمالی branding. سپس رویداد انتشار منتشر می‌شود. هیچ منطق تشخیص جدیدی در install.sh لازم نیست.
@@ -62,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/instal
 ## معیار پذیرش روی سرور تست (پس از Push)
 
 ```bash
-curl -fsS https://portal-test.faipco.ir/.well-known/assetlinks.json
+curl -fsS https://portal-test.example.org/.well-known/assetlinks.json
 ```
 
-باید فقط `ir.faipco.portal.test` و fingerprint صحیح APK تست در JSON وجود داشته باشد. یک Restart Backend و یک بروزرسانی استاندارد دیگر انجام شود؛ JSON نباید به package اصلی برگردد. در APK تست، باز کردن بدون آدرس‌بار، بخش بررسی دسترسی‌ها (باز کردن اپ تست نه اصلی) و دریافت اعلان جدید را تست کنید. سپس در نسخه اصلی همین معیار با `https://portal.faipco.ir/.well-known/assetlinks.json` و `ir.faipco.portal` برقرار باشد. قبل از انتشار اصلی، آزمایش نسخه و Migration از دیتابیس پیش از 154 در محیط ایزوله همچنان لازم است. اگر آدرس‌بار ماند، پاسخ HTTPS، تطابق SHA-256 APK نصب‌شده، دامنه، Cache و وضعیت DAL مرورگر بررسی شوند؛ از ویرایش دستی یا قرار دادن هر دو package در assetlinks خودداری شود.
+باید فقط `ir.faipco.portal.test` و fingerprint صحیح APK تست در JSON وجود داشته باشد. یک Restart Backend و یک بروزرسانی استاندارد دیگر انجام شود؛ JSON نباید به package اصلی برگردد. در APK تست، باز کردن بدون آدرس‌بار، بخش بررسی دسترسی‌ها (باز کردن اپ تست نه اصلی) و دریافت اعلان جدید را تست کنید. سپس در نسخه اصلی همین معیار با `https://portal.example.org/.well-known/assetlinks.json` و `ir.faipco.portal` برقرار باشد. قبل از انتشار اصلی، آزمایش نسخه و Migration از دیتابیس پیش از 154 در محیط ایزوله همچنان لازم است. اگر آدرس‌بار ماند، پاسخ HTTPS، تطابق SHA-256 APK نصب‌شده، دامنه، Cache و وضعیت DAL مرورگر بررسی شوند؛ از ویرایش دستی یا قرار دادن هر دو package در assetlinks خودداری شود.

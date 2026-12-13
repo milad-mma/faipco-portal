@@ -39,7 +39,7 @@
 - Changed JS/JSX syntax validated with TypeScript parser; changed Python syntax compiled without importing app runtime.
 - Git diff checked; full v9.1 baseline archive preserved plus intended scope changes.
 
-## Acceptance checks on `faipco-portal-srv`
+## Acceptance checks on `portal-host`
 
 1. Edit subject/body immediately before pressing send; disconnect network; ensure no older revision is dispatched.
 2. Submit through an approval path; return for correction; check prior submitted body, its hash and attachment files remain intact after modifying/removing new draft attachments.

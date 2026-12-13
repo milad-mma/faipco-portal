@@ -1,3 +1,5 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 # مدیریت مستقیم دیتابیس با pgAdmin 4
 
 معادل PostgreSQL برای phpMyAdmin — مدیریت مستقیم جداول، اجرای Query، مشاهده
@@ -7,7 +9,7 @@
 ## نصب
 
 ```bash
-sudo bash install-pgadmin.sh --allowed-network 192.168.99.0/24
+sudo bash install-pgadmin.sh --allowed-network 192.0.2.0/24
 ```
 
 اسکریپت خودش تعاملی ایمیل و رمز عبور ورود به pgAdmin را می‌پرسد (اگر با
@@ -18,7 +20,7 @@ sudo bash install-pgadmin.sh --allowed-network 192.168.99.0/24
 
 | گزینه | متغیر محیطی معادل | پیش‌فرض |
 |---|---|---|
-| `--allowed-network` | `FAIPCO_PGADMIN_ALLOWED_NETWORK` | `192.168.99.0/24` |
+| `--allowed-network` | `FAIPCO_PGADMIN_ALLOWED_NETWORK` | مقدار نصب را بررسی و شبکهٔ مجاز خود را صریح تعیین کنید |
 | `--port` | `FAIPCO_PGADMIN_PORT` | `5050` |
 | `--admin-email` | `FAIPCO_PGADMIN_ADMIN_EMAIL` | (پرسیده می‌شود) |
 | `--admin-password` | `FAIPCO_PGADMIN_ADMIN_PASSWORD` | (پرسیده/تصادفی) |
@@ -94,7 +96,7 @@ Proxy خارجی پرتال routing نمی‌شود و هیچ Domain عمومی 
 ## بعد از نصب — چطور به دیتابیس پرتال وصل شویم (مرحله‌به‌مرحله)
 
 1. از داخل شبکه محلی، به آدرسی که اسکریپت در پایان نصب چاپ کرد بروید —
-   چیزی شبیه `http://192.168.99.6:5050`.
+   چیزی شبیه `http://192.0.2.6:5050`.
 2. با ایمیل/رمزی که موقع نصب دادید (یا اسکریپت خودش تولید کرد) وارد شوید.
 3. توی پنل چپ، روی **Servers** راست‌کلیک کنید → **Register** → **Server…**
 4. تب **General**:
@@ -138,5 +140,5 @@ docker restart pgadmin4             # ری‌استارت
 ```bash
 docker rm -f pgadmin4
 sudo rm -rf /opt/pgadmin4-data
-sudo ufw delete allow from 192.168.99.0/24 to any port 5050 proto tcp
+sudo ufw delete allow from 192.0.2.0/24 to any port 5050 proto tcp
 ```

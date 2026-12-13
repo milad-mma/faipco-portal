@@ -121,9 +121,8 @@ Migration ها: 050 (ساختار)، 051 (محتوا)، 052 (فرایند)، 053
 | `performance.structure.manage` (050) | `can_manage_performance_structure` | صفحه و API ساختار (بررسی site-scoped روی سایت واقعی رکورد) |
 | `performance.periods.manage` (051) | `can_manage_performance_periods` | صفحه دوره‌ها و ایجاد/ویرایش/وضعیت/عنوان/حذف دوره |
 | `performance.forms.manage` (051) | `can_manage_performance_forms` | صفحه فرم‌ها/فرم‌ساز و همه عملیات نوشتن فرم |
-| `performance.assignments.manage` (052) | `can_manage_performance_assignments` | فقط API تولید انتساب (در UI هیچ منو/مسیری با این فلگ کنترل نمی‌شود؛ دکمه در صفحه دوره‌هاست که خود `periods.manage` می‌خواهد) |
+| `performance.assignments.manage` (052) | `can_manage_performance_assignments` | تخصیص فرم به سمت‌ها و مدیریت انتساب‌ها، منوی «تخصیص فرم‌های ارزیابی» و مسیر `/performance/form-rules` |
 | `performance.reports.view` (053) | `can_view_performance_reports` | صفحه و API گزارش‌ها |
-| `performance.evaluate` (052) | — | در کد استفاده نمی‌شود |
 
 - رکوردهای سراسری (`site_id=NULL`) فقط با مجوز سراسری قابل‌مدیریت‌اند؛
   Superuser همه‌جا مجاز است.
@@ -572,11 +571,7 @@ Object را هم Expire می‌کند؛ حتی assignment ای که دستی ر�
 ویرایش می‌کند، این خودکار انجام می‌شود - نگاه کنید به بخش قبلی همین
 سند، «رفع مشکل منو».)
 
-توجه: `performance.evaluate` عمداً هیچ منو/دکمه‌ای را در Frontend کنترل
-نمی‌کند - طبق معماری این ماژول (بخش اول همین سند)، مجاز بودن به
-ارزیابی از روی جدول‌های ساختار سازمانی تعیین می‌شود، نه از روی RBAC؛
-این Permission صرفاً برای هماهنگی با پرامپت اولیه نگه‌داری شده و در
-عمل نیازی به تخصیصش برای دیدن/انجام ارزیابی نیست.
+مجوز `performance.evaluate` در مهاجرت ۱۷۱ حذف شد. انجام ارزیابی بر اساس ساختار و انتساب به فرد است.
 
 ### محرمانگی امتیاز روی کارت داشبورد
 

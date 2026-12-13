@@ -109,8 +109,7 @@ Admin واقعی (`is_superuser`) در همه این ابزارها بدون ه�
   هم‌زمان سرپرست چند واحد باشد و/یا نقش دیگری هم داشته باشد.
 - **ارزیاب عملکرد / تأییدکننده مرخصی**: این‌ها هم نقش RBAC نیستند — از
   ساختار ارزیابی (سرپرست/مدیر/سرشیفت) و تنظیمات مرخصی (تأییدکننده واحد،
-  مسئول منابع انسانی سایت) می‌آیند. مجوز `performance.evaluate` در
-  دیتابیس هست ولی در هیچ کدی چک نمی‌شود.
+  مسئول منابع انسانی سایت) می‌آیند. مجوز قدیمی `performance.evaluate` در مهاجرت ۱۷۱ حذف شد.
 
 ## انتصاب دسته‌جمعی نقش
 
@@ -162,11 +161,13 @@ Admin واقعی (`is_superuser`) در همه این ابزارها بدون ه�
 - **Migration ها** (`database/migrations/versions`): هر مجوزی که بعداً
   اضافه شده (ستون «منبع» پایین).
 
-⚠️ Seed به‌روز نیست: مجوزهای Migration ها را ندارد، و هنوز
-`notices.target.role` را دارد که Migration `036` حذفش کرده — اجرای دوباره
-Seed آن را (بی‌اثر) برمی‌گرداند. توضیحات «فقط superadmin» در Seed هم
-منسوخ‌اند (Migration `036` در دیتابیس اصلاحشان کرد) — همه مجوزها به هر
-نقشی قابل‌تخصیص‌اند.
+در مهاجرت ۱۷۲، `notices.create` و `notices.target.role` از فهرست مجوزها و
+اعطاهای مستقیم و نقش‌ها حذف شدند. اسکریپت نصب هم آن‌ها را ایجاد نمی‌کند.
+دسترسی ارسال تابع مقصد و سرپرستی واحد است. مخاطبان تاریخی نقش و عضویت
+کاربران در نقش‌ها حفظ می‌شوند. اگر یکی از این دو مجوز تنها منبع محدودهٔ
+عمومی سایت برای کاربری بوده، آن محدوده ممکن است محدودتر شود.
+برگشت به ۱۷۱ این داده‌ها را بازسازی نمی‌کند. برای بازیابی کامل از پشتیبان
+پیش از ارتقا استفاده کنید. اسکریپت قدیمی نصب را دوباره اجرا نکنید.
 
 فلگ‌ها در `GET /auth/me` (`AuthService.get_me`) از
 `get_all_permission_codes` (بدون فیلتر سایت) محاسبه می‌شوند و فقط
@@ -184,7 +185,6 @@ Seed آن را (بی‌اثر) برمی‌گرداند. توضیحات «فقط 
 | `sync.run` | Seed | `can_run_sync` | اجرای دستی Sync یک سایت |
 | `sync.manage` | Seed | `can_manage_sync` | فاصله Sync خودکار، فعال/غیرفعال‌کردن اتصال سایت |
 | `notices.view` | Seed | — | `GET /notices`، `/notices/admin-report`، `/notices/stats-summary`، دیدن خوانندگان هر اطلاعیه |
-| `notices.create` | Seed | — | ⚠️ هیچ‌جا چک نمی‌شود (اجازه ارسال از `notices.target.*` می‌آید) |
 | `notices.target.all` | Seed | — | اطلاعیه به کل سازمان |
 | `notices.target.site` / `.department` / `.employee` | Seed | — | هدف‌گیری سایت/واحد/پرسنل — سایت‌محور |
 | `notices.payroll` | Seed | — | `POST /notices/payroll` (فیش حقوقی) |
@@ -208,9 +208,8 @@ Seed آن را (بی‌اثر) برمی‌گرداند. توضیحات «فقط 
 | `performance.structure.manage` | 050 | `can_manage_performance_structure` | «ساختار ارزیابی» — سایت‌محور |
 | `performance.periods.manage` | 051 | `can_manage_performance_periods` | «دوره‌های ارزیابی» — سایت‌محور |
 | `performance.forms.manage` | 051 | `can_manage_performance_forms` | «فرم‌های ارزیابی» — سایت‌محور |
-| `performance.assignments.manage` | 052 | `can_manage_performance_assignments` | تولید انتساب‌های یک دوره |
+| `performance.assignments.manage` | 052 | `can_manage_performance_assignments` | تخصیص فرم به سمت‌ها و مدیریت انتساب‌ها |
 | `performance.reports.view` | 053 | `can_view_performance_reports` | «گزارش‌های مدیریتی» ارزیابی — سایت‌محور |
-| `performance.evaluate` | 052 | — | ⚠️ در دیتابیس هست، هیچ‌جا چک نمی‌شود |
 | `leave_requests.view` | 056 | `can_view_leave_requests` | فهرست/خروجی Excel همه درخواست‌های مرخصی/ماموریت یک سایت |
 | `leave_requests.manage` | 056 | `can_manage_leave_requests` | همان + ویرایش/حذف مدیریتی درخواست |
 | `leave_requests.view.type.<عنوان>` | 065/066 + خودکار | `can_view_leave_requests`، `leave_requests_type_restricted` | فقط درخواست‌های تصمیم‌گیری‌شده همان نوع؛ بدون فیلتر تاریخ و بدون Excel |

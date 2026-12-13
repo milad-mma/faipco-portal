@@ -42,7 +42,7 @@
 - Full backend test suite collection is blocked by missing environment config/dependencies (`DATABASE_URL`, `SECRET_KEY`, `DB_CREDENTIALS_ENCRYPTION_KEY`, `asyncpg`). This is an environment limit, not a pass.
 - No PostgreSQL service, browser-based visual QA, actual Android app test, Push provider test, full Vite build or deployment available in this environment.
 
-## Required acceptance on `faipco-portal-srv`
+## Required acceptance on `portal-host`
 
 1. **Before install**: full DB backup; confirm Alembic HEAD=151; note number of OA letters, OA versions and draft counts; install revision 152.
 2. **History**: create a draft with 2 recipients and 1 attachment, submit for approval, return for changes, alter recipients/body/attachments, submit again. Verify `oa_letter_versions` contains immutable snapshots for both rounds and older body/attachments are still retrievable. Test that another authorized recipient cannot open the author's historical versions.

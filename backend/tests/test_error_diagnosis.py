@@ -21,8 +21,8 @@ def test_many_users_network_drop_is_server():
 def test_value_too_long_is_kara_data():
     msg = ("خطای پیش‌بینی‌نشده در PUT /api/v1/insurance/me — DBAPIError: StringDataRightTruncationError: "
            "value too long for type character varying(11)")
-    d = _d(kind="error", category="insurance", source="faipco.http", message=msg, last_user_label="225735")
-    assert d["key"] == "kara_data" and d["subject"] == "225735" and needs_action(d)
+    d = _d(kind="error", category="insurance", source="faipco.http", message=msg, last_user_label="900010")
+    assert d["key"] == "kara_data" and d["subject"] == "900010" and needs_action(d)
 
 
 def test_invalid_column_is_kara_config():
@@ -32,7 +32,7 @@ def test_invalid_column_is_kara_config():
 
 
 def test_white_screen_is_portal_bug():
-    d = _d(kind="client", category="frontend_crash", message="Minified React error #31", last_user_label="222624")
+    d = _d(kind="client", category="frontend_crash", message="Minified React error #31", last_user_label="900021")
     assert d["key"] == "portal_bug" and d["level"] == "critical"
 
 

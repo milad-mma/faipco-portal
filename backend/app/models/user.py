@@ -81,7 +81,7 @@ class Permission(Base):
     __tablename__ = "permissions"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # مثال: employees.view / employees.create / notices.create / sites.manage
+    # مثال: employees.view / employees.create / notices.target.site / sites.manage
     code: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
 

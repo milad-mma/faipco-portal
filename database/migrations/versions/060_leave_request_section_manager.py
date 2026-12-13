@@ -10,8 +10,7 @@ Create Date: 2026-09-10
     WF_Requests.Emp_No -> Employee.Sec_No -> Sections.Sec_No
                         -> Sections.ManagerEmp_No -> WF_Requests.CurEmp_NO
 
-این دقیقاً همان چیزی است که در داده واقعی مشاهده شد (پرسنل ۳۰۷۴۱۳ در
-بخش ۴، مدیر بخش=۲۹۲۹۹۴ -> CurEmp_NO=۲۹۲۹۹۴ در نمونه واقعی). این روش از
+این روش از
 این پس اولویت اول است؛ جدول LeaveRequestApprover (تخصیص دستی) فقط به‌
 عنوان Fallback برای مواردی که این زنجیره جواب ندهد نگه داشته می‌شود.
 """

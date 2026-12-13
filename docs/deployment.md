@@ -1,17 +1,19 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 # نصب روی سرور Production
 
 
 روی یک Ubuntu Server (22.04 یا 24.04)، با دسترسی root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh | sudo bash
 ```
 
 یا با آرگومان‌های دلخواه:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh -o install.sh
-sudo bash install.sh --domain portal.mycompany.com --admin-username admin
+curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh -o install.sh
+sudo bash install.sh --domain portal.example.org --admin-username admin
 ```
 
 اسکریپت به‌صورت خودکار **نصب یا آپدیت** را تشخیص می‌دهد (بر اساس اینکه
@@ -44,16 +46,16 @@ sudo bash install.sh --domain portal.mycompany.com --admin-username admin
 | `--domain` | دامنه عمومی پرتال؛ در حالت HTTPS مستقیم، نام گواهی | ندارد (فقط IP سرور) |
 | `--ssl` | دریافت و تمدید خودکار گواهی روی همین VPS؛ در اولین اجرا همراه `--domain` | غیرفعال |
 | `--admin-username` | نام کاربری Admin اولیه (فقط نصب تازه) | `admin` |
-| `--admin-password` | رمز عبور Admin اولیه (فقط نصب تازه) | `admin` |
+| `--admin-password` | رمز عبور Admin اولیه (فقط نصب تازه) | در نصب مقدار اختصاصی تعیین کنید |
 | `--install-dir` | مسیر نصب روی سرور | `/var/www/html` |
-| `--repo` | آدرس Git Repository | `github.com/milad-mma/faipco-portal` |
+| `--repo` | آدرس Git Repository | `github.com/YOUR_GITHUB_OWNER/faipco-portal` |
 | `--branch` | Branch مورد استفاده | `main` |
 | `--reverse-proxy-ip` | ⚠️ در ادامه توضیح داده شده — به‌شدت توصیه‌شده اگر یک Reverse Proxy خارجی دارید | ندارد |
 
 به‌جای آرگومان، می‌توان از متغیرهای محیطی `FAIPCO_REPO_URL`، `FAIPCO_BRANCH`،
 `FAIPCO_INSTALL_DIR`، `FAIPCO_ADMIN_USERNAME` و `FAIPCO_ADMIN_PASSWORD` هم استفاده کرد.
 
-⚠️ اگر `--admin-password` ندهید، پسورد پیش‌فرض `admin` است — چون این رمز
+⚠️ اگر `--admin-password` ندهید، رمز پیش‌فرض نصب استفاده می‌شود — چون این رمز
 قانون قدرت رمز (حداقل ۱۰ کاراکتر + حرف کوچک + حرف بزرگ + عدد؛ نگاه کنید
 [`docs/rbac.md`](rbac.md#قانون-قدرت-رمز-عبور-و-اجبار-به-تغییر)) را رعایت
 نمی‌کند، سیستم خودش همان اولین ورود شما را مجبور به تعیین یک رمز جدید
@@ -162,19 +164,19 @@ systemctl restart faipco-backend    # بعد از ویرایش backend/.env
 برای غیرفعال کردن، مقدار را false کنید و همان سرویس را دوباره راه‌اندازی کنید.
 
 در ChatGPT وب، مدیر فضای کاری از بخش Apps یک برنامه سفارشی با آدرس
-`https://portal-test.faipco.ir/api/v1/mcp` و گزینه No authentication ایجاد کند.
+`https://portal-test.example.org/api/v1/mcp` و گزینه No authentication ایجاد کند.
 سپس برنامه را در چت انتخاب کنید و بپرسید «نسخه نصب‌شده پرتال فایپکو چیست؟».
 این ابزار عمومی است و فقط شماره نسخه فعال را می‌خواند. برای اطلاعات پرسنلی احراز هویت و کنترل مجوز جداگانه لازم است.
 
 ## دستیار مدیریتی و پایش در محیط تست
 
-پس از انتشار سورس، نصب معمول پرتال شامل migration شماره 159، بازسازی فرانت و اعمال پیکربندی Nginx را اجرا کنید. مسیر اتصال مدیر در ChatGPT برابر `https://portal-test.faipco.ir/api/v1/mcp/diagnostics`، روش احراز هویت OAuth، شناسه کلاینت `faipco-diagnostics` و scope برابر `portal.reports.read` است. در backend/.env تنظیمات زیر را با مقدار واقعی تکمیل کنید و سرویس faipco-backend را دوباره راه‌اندازی کنید.
+پس از انتشار سورس، نصب معمول پرتال شامل migration شماره 159، بازسازی فرانت و اعمال پیکربندی Nginx را اجرا کنید. مسیر اتصال مدیر در ChatGPT برابر `https://portal-test.example.org/api/v1/mcp/diagnostics`، روش احراز هویت OAuth، شناسه کلاینت `faipco-diagnostics` و scope برابر `portal.reports.read` است. در backend/.env تنظیمات زیر را با مقدار واقعی تکمیل کنید و سرویس faipco-backend را دوباره راه‌اندازی کنید.
 
 ```dotenv
 MCP_DIAGNOSTICS_ENABLED=true
 MCP_DIAGNOSTICS_CLIENT_SECRET=<رمز تصادفی اختصاصی حداقل ۳۲ نویسه>
 MCP_DIAGNOSTICS_REDIRECT_URI=<آدرس بازگشت دقیق ارائه‌شده از طرف کلاینت>
-FRONTEND_URL=https://portal-test.faipco.ir
+FRONTEND_URL=https://portal-test.example.org
 ```
 
 همان رمز را در تنظیمات OAuth کلاینت وارد کنید. در مرورگر با حساب پرتال وارد شوید و اتصال را تأیید کنید. اعتبار مجوز یک ساعت است و خروج از نشست پرتال دسترسی را قطع می‌کند. برای اتصال مجدد، تأیید تازه لازم است.

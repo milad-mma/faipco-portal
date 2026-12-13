@@ -15,7 +15,7 @@ DAY = date(2026, 11, 21)
 
 def request(day=DAY, end=None, start_hour=None, end_hour=None, **extra):
     return {
-        "RequestId": 1350, "EmpNo": 972199, "CardNo": 57,
+        "RequestId": 8001, "EmpNo": 900017, "CardNo": 57,
         "StartDate": day, "EndDate": end,
         "StartHour": start_hour, "EndHour": end_hour,
         "Duration": 1 if start_hour is None else 100,
@@ -74,7 +74,7 @@ def punch(hour, status=0, day=DAY):
 
 @pytest.mark.parametrize("state", [None, True, 1])
 def test_pending_or_approved_request_conflicts(state):
-    old = request(RequestId=1273, IsFinalApproved=state)
+    old = request(RequestId=8002, IsFinalApproved=state)
     with pytest.raises(RequestConflictError, match="درخواستی"):
         assert_no_request_overlap([old], request())
 
@@ -89,9 +89,9 @@ def test_rejected_cancelled_forgotten_or_exit_is_not_a_leave_conflict(old):
 
 
 def test_exclude_only_same_request_at_approval():
-    assert_no_request_overlap([request()], request(), exclude_id=1350)
+    assert_no_request_overlap([request()], request(), exclude_id=8001)
     with pytest.raises(RequestConflictError):
-        assert_no_request_overlap([request(RequestId=1273), request()], request(), exclude_id=1350)
+        assert_no_request_overlap([request(RequestId=8002), request()], request(), exclude_id=8001)
 
 
 def test_partial_multiday_and_daily_hourly_overlap():
@@ -116,7 +116,7 @@ def test_overnight_request_overlap_next_calendar_day():
 
 
 def test_manual_daily_record_is_detected_before_any_write(names):
-    # The supplied case: HR record 612500 in Mor_Mam on 1405/08/30.
+    # Synthetic case: HR record 900022 in Mor_Mam on 1405/08/30.
     cur = Cursor(daily={"SDate": 14050830, "EDate": 14050830})
     with pytest.raises(RequestConflictError, match="۱۴۰۵/۰۸/۳۰"):
         check(cur, names)
@@ -126,7 +126,7 @@ def test_manual_daily_record_is_detected_before_any_write(names):
     assert "[Inc_Type] = 0" in sql and "[Inc_Type] IS NULL" in sql
     assert "[IsDay] = 1" in sql
     assert "[S_Date] <= %(t)s" in sql and "[E_Date]" in sql and ">= %(f)s" in sql
-    assert params == {"e": 972199, "f": 14050830, "t": 14050830, "card": 57}
+    assert params == {"e": 900017, "f": 14050830, "t": 14050830, "card": 57}
 
 
 def test_day_range_checks_all_days_including_end_date(names):
@@ -213,7 +213,7 @@ def test_daily_conflict_uses_actual_card_title(names, title):
     day = date(2026, 11, 25)
     cur = Cursor(daily={"SDate": 14050904, "EDate": 14050904, "CardTitle": title})
     with pytest.raises(RequestConflictError) as exc:
-        check(cur, names, request(day, EmpNo=225735))
+        check(cur, names, request(day, EmpNo=900010))
     normalized = " ".join(title.split())
     assert str(exc.value) == (
         f"در تاریخ ۱۴۰۵/۰۹/۰۴ برای شما «{normalized}» ثبت شده است. "

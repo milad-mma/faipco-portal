@@ -153,7 +153,7 @@ def _resolve_kara_user(cur, n: KaraNames, emp_nos: list[int | None]) -> tuple[st
 def _log_user(cur, n: KaraNames, requester_emp_no: int, others: list[int | None]) -> tuple[str, str]:
     """
     کاربر ردیف‌های لاگ (LogDataFile / LogMorMam) تغییراتی که پرتال برای یک درخواست می‌نویسد، مثل کاراوب: حساب کاراوبِ
-    خودِ درخواست‌دهنده (۱۷۱ → Eskandarlou = ۲۳۵۵۰۸، ۱۸۳ → it = ۲۲۵۷۳۵). اگر درخواست‌دهنده حساب کاراوب ندارد، Username
+    خودِ درخواست‌دهنده. اگر درخواست‌دهنده حساب کاراوب ندارد، Username
     کد پرسنلی اوست و UserId (اجباری، بدون کلید خارجی) از حساب تأییدکننده/عامل، وگرنه قدیمی‌ترین کاربر فعال (دستور کاربر).
     """
     cur.execute(

@@ -1,3 +1,5 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 # اپ اندروید (Migration 093)
 
 کد اپ در پوشه‌ی `android/` است و در یک مخزن خصوصی GitHub جدا ساخته می‌شود (`android/README.md`). این سند طراحی و بخش پرتال را توضیح می‌دهد. سند قدیمی `android-app-twa.md` (Bubblewrap دستی) با این جایگزین شده است.
@@ -252,7 +254,7 @@
 تأیید روی **همان دامنه‌ای که APK باز می‌کند** (اصلی یا تست):
 
 ```bash
-curl -fsSL https://portal-test.faipco.ir/.well-known/assetlinks.json
+curl -fsSL https://portal-test.example.org/.well-known/assetlinks.json
 ```
 
 روی دامنه تست باید `package_name` برابر `ir.faipco.portal.test` و روی دامنه اصلی برابر `ir.faipco.portal` باشد؛ هر کدام با اثر انگشت SHA-256 ثبت‌شده همان محیط. تشخیص Backend از `FRONTEND_URL` در `.env` و تشخیص لینک‌های بومی Frontend از hostname صفحه است. توضیحات انتشار و آزمون‌ها در [سند رفع آدرس‌بار](android-environment-handoff-fa.md) آمده‌اند.

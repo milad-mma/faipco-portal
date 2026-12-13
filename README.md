@@ -1,3 +1,5 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 # FAIPCO Portal
 
 پرتال سازمانی برای مدیریت پرسنل، اطلاعیه‌ها (متنی، فیش حقوقی، فیش کارکرد)،
@@ -13,7 +15,7 @@
 روی یک Ubuntu Server (22.04 یا 24.04)، با دسترسی root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh | sudo bash
 ```
 
 برای HTTPS مستقیم روی VPS با صدور و تمدید خودکار گواهی:
@@ -27,8 +29,8 @@ sudo bash install.sh --ssl --domain portal.example.com
 احتیاط نظری — جزئیات در [`docs/deployment.md`](docs/deployment.md)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh -o install.sh
-sudo bash install.sh --domain portal.mycompany.com --admin-username admin --reverse-proxy-ip <IP-پروکسی>
+curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh -o install.sh
+sudo bash install.sh --domain portal.example.org --admin-username admin --reverse-proxy-ip <IP-پروکسی>
 ```
 
 همین دستور برای **آپدیت** نصب موجود هم استفاده می‌شود (خودکار تشخیص داده

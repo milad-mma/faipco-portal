@@ -1,3 +1,5 @@
+> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+
 # راه‌اندازی Sync Engine
 
 
@@ -13,8 +15,8 @@ curl -X POST http://localhost:8000/api/v1/sites \
 curl -X PUT http://localhost:8000/api/v1/sites/1/connection \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{
-    "db_type": "mssql", "host": "192.168.1.10", "port": 1433,
-    "database_name": "HRDB", "username": "sa", "password": "SourceDbPass123"
+    "db_type": "mssql", "host": "192.0.2.10", "port": 1433,
+    "database_name": "HRDB", "username": "<SOURCE_DB_USER>", "password": "<SOURCE_DB_PASSWORD>"
   }'
 
 # ۳. تعریف Mapping ستون‌ها (طبق ساختار واقعی جدول در آن Site)

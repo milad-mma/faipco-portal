@@ -62,9 +62,9 @@ def mapping():
 
 @pytest.fixture
 def values():
-    return dict(emp_no=972199, submitting_date=datetime(2026, 11, 21, 8), card_no=57,
+    return dict(emp_no=900017, submitting_date=datetime(2026, 11, 21, 8), card_no=57,
                 start_date=datetime(2026, 11, 21), end_date=datetime(2026, 11, 21), duration=1,
-                operations_id=5, description="", cur_emp_no=215331, persian_start_date=14050830)
+                operations_id=5, description="", cur_emp_no=900018, persian_start_date=14050830)
 
 
 @pytest.mark.parametrize("conflict", [False, True])
@@ -90,13 +90,13 @@ def test_insert_checks_and_commits_on_same_connection(svc, monkeypatch, mapping,
 def decision_setup(svc, monkeypatch, mapping, approved, *, conflict=False, stale=False, fail_apply=False):
     connection = Connection()
     conn = SimpleNamespace(db_type=svc.DbType.mssql)
-    expected = dict(RequestId=1350, EmpNo=972199, CurEmpNo=215331, IsFinalApproved=None,
+    expected = dict(RequestId=8001, EmpNo=900017, CurEmpNo=900018, IsFinalApproved=None,
                     AcceptCode=None, StartDate=datetime(2026, 11, 21), EndDate=datetime(2026, 11, 21),
                     StartHour=None, EndHour=None, Duration="1", CardNo=57, OperationsID=5)
     current = dict(expected)
     if stale:
         current["IsFinalApproved"] = True
-    updates = {mapping.is_final_approved_column: approved, mapping.approval_by_manager_column: 215331}
+    updates = {mapping.is_final_approved_column: approved, mapping.approval_by_manager_column: 900018}
     monkeypatch.setattr(svc, "_connect", lambda conn: connection)
     def locked(cur, *args):
         assert cur is connection
@@ -110,7 +110,7 @@ def decision_setup(svc, monkeypatch, mapping, approved, *, conflict=False, stale
     def select(*args, cursor, **kwargs):
         assert cursor is connection
         connection.events.append("verify")
-        return [dict(current, IsFinalApproved=approved, ApprovalByManagerEmpNo=215331)]
+        return [dict(current, IsFinalApproved=approved, ApprovalByManagerEmpNo=900018)]
     def apply(cur, *args):
         assert cur is connection
         connection.events.append("apply")
@@ -121,7 +121,7 @@ def decision_setup(svc, monkeypatch, mapping, approved, *, conflict=False, stale
     monkeypatch.setattr(svc, "_check_attendance_conflicts", guard)
     monkeypatch.setattr(svc, "_select_requests_sync", select)
     monkeypatch.setattr(svc.kara_wb, "apply_on_approval", apply)
-    run = lambda: svc._decide_kara_ordinary_sync(conn, mapping, object(), expected, updates, 215331, approved, set())
+    run = lambda: svc._decide_kara_ordinary_sync(conn, mapping, object(), expected, updates, 900018, approved, set())
     return connection, run
 
 
