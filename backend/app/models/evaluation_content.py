@@ -53,6 +53,7 @@ class EvaluationPeriod(Base, TimestampMixin):
     is_disabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # «بستن ارزیابی‌های انجام‌نشده» (Migration 149): انتساب‌های pending (حتی پیش‌نویس) از دسترس ارزیاب خارج و قفل؛
     # نتایج ثبت‌شده برای پرسنل می‌ماند و ارزیابی‌نشده‌ها پیام «ارزیابی انجام نشد» می‌بینند. با is_disabled جمع نمی‌شود.
+    start_notice_pending: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     fixed_roster: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     incomplete_closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

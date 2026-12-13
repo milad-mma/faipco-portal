@@ -86,6 +86,15 @@ def _released_period():
                EvaluationAssignment.status == EvaluationAssignmentStatus.completed)
 
 
+def _edit_until(period: EvaluationPeriod | None, now: datetime) -> datetime | None:
+    if (period is None or period.status != EvaluationPeriodStatus.active
+            or period.is_disabled or period.incomplete_closed):
+        return None
+    start = period.start_date.replace(tzinfo=period.start_date.tzinfo or timezone.utc)
+    end = period.end_date.replace(tzinfo=period.end_date.tzinfo or timezone.utc)
+    return end if start <= now < end else None
+
+
 class EvaluationProcessService:
     """سرویس انجام ارزیابی و نمایش نتایج برای پرسنل."""
 
@@ -490,7 +499,7 @@ class EvaluationProcessService:
 
         # بازگشایی فقط تا وقتی دوره بسته/بایگانی نشده
         period = await self.db.get(EvaluationPeriod, evaluation.assignment.period_id)
-        if period is None or period.status in (EvaluationPeriodStatus.closed, EvaluationPeriodStatus.archived):
+        if _edit_until(period, datetime.now(timezone.utc)) is None:
             raise EvaluationProcessError("مهلت این دوره ارزیابی به پایان رسیده - دیگر امکان ویرایش وجود ندارد")
 
         evaluation.status = EvaluationStatus.draft
@@ -553,8 +562,7 @@ class EvaluationProcessService:
 
         # ارزیابی‌های submitted این سرشیفت‌ها در دوره‌های غیرفعال‌نشده
         evaluations_result = await self.db.execute(
-            select(Evaluation)
-            .options(selectinload(Evaluation.assignment))
+            select(Evaluation, EvaluationPeriod)
             .join(EvaluationAssignment, EvaluationAssignment.id == Evaluation.assignment_id)
             .join(EvaluationPeriod, EvaluationPeriod.id == EvaluationAssignment.period_id)
             .where(
@@ -564,7 +572,8 @@ class EvaluationProcessService:
             )
             .order_by(Evaluation.submitted_at.desc())
         )
-        evaluations = evaluations_result.scalars().all()
+        evaluations = evaluations_result.all()
+        now = datetime.now(timezone.utc)
 
         return [
             {
@@ -576,9 +585,10 @@ class EvaluationProcessService:
                 "form_title": evaluation.form_title_snapshot,
                 "total_score": evaluation.total_score,
                 "was_edited": evaluation.was_edited,
+                "edit_until": None if evaluation.was_edited else _edit_until(period, now),
                 "submitted_at": evaluation.submitted_at,
             }
-            for evaluation in evaluations
+            for evaluation, period in evaluations
         ]
 
     async def get_evaluation_tabs(self, employee_id: int) -> dict:
@@ -647,6 +657,7 @@ class EvaluationProcessService:
             for row in evaluations_result.all()
         }
 
+        now = datetime.now(timezone.utc)
         # بدون Evaluation یعنی not_started
         items = []
         for assignment in assignments:
@@ -661,6 +672,11 @@ class EvaluationProcessService:
                     "form_title": assignment.form.title,
                     "evaluation_id": evaluation_info["evaluation_id"] if evaluation_info else None,
                     "status": evaluation_info["status"] if evaluation_info else "not_started",
+                    "edit_until": (
+                        _edit_until(assignment.period, now)
+                        if evaluation_info and evaluation_info["status"] == EvaluationStatus.submitted.value
+                        and not evaluation_info["was_edited"] else None
+                    ),
                     "was_edited": evaluation_info["was_edited"] if evaluation_info else False,
                     "total_score": evaluation_info["total_score"] if evaluation_info else None,
                 }

@@ -172,7 +172,8 @@ def retry_delay(attempts: int) -> timedelta:
     return timedelta(seconds=min(6 * 3600, 30 * (2 ** min(max(attempts - 1, 0), 10))))
 
 
-async def enqueue_notice_push(db, notice: Notice, *, user_ids: set[int] | None = None, resend=False):
+async def enqueue_notice_push(db, notice: Notice, *, user_ids: set[int] | None = None, resend=False,
+                              destination: str | None = None, deadline: datetime | None = None):
     """Idempotent initial publication; each explicit resend is a new event.
 
     No commit here: the caller commits the business record AND this job together.
@@ -187,9 +188,9 @@ async def enqueue_notice_push(db, notice: Notice, *, user_ids: set[int] | None =
     stmt = insert(PushDispatchJob).values(
         key=key, origin=dispatch_origin(), notice_id=notice.id,
         user_ids=sorted(user_ids) if user_ids is not None else None,
-        url=url, priority=priority, notice_type=kind, body=None,
+        url=destination or url, priority=priority, notice_type=kind, body=None,
         status="pending", initialized=False, target_count=0, no_device_count=0,
-        next_attempt_at=due, deadline_at=due + RETRY_WINDOW,
+        next_attempt_at=due, deadline_at=min(deadline, due + RETRY_WINDOW) if deadline else due + RETRY_WINDOW,
     ).on_conflict_do_nothing(index_elements=[PushDispatchJob.key])
     await db.execute(stmt)
 

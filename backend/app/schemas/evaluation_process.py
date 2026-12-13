@@ -50,6 +50,7 @@ class MyEvaluationItemOut(BaseModel):
     evaluation_id: int | None  # None یعنی ارزیابی هنوز شروع نشده
     status: str  # not_started | draft | submitted
     was_edited: bool = False
+    edit_until: datetime | None = None
     total_score: float | None = None
 
 
@@ -191,6 +192,7 @@ class ShiftLeadEvaluationOut(BaseModel):
     form_title: str
     total_score: float | None
     was_edited: bool
+    edit_until: datetime | None = None
     submitted_at: datetime | None
 
 

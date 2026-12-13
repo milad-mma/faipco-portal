@@ -1004,7 +1004,7 @@ export default function EvaluationPeriodsPage() {
           {toast}
         </Alert>
       </Snackbar>
-      <ModuleNotificationTemplates module="evaluation" title="متن اعلان‌های ارزیابی عملکرد" />
+      <ModuleNotificationTemplates module="evaluation" title="اطلاعیه شروع دوره و متن اعلان‌های ارزیابی عملکرد" />
     </Box>
   );
 }

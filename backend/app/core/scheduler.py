@@ -428,6 +428,13 @@ async def _backup_retry_job() -> None:
     await run_retry_queue(force=False)
 
 
+async def _evaluation_start_job() -> None:
+    # Competing workers skip the period rows already claimed by another transaction.
+    from app.services.evaluation_start_notice import publish_due
+    async with AsyncSessionLocal() as db:
+        await publish_due(db)
+
+
 async def _send_evaluation_reminders_job() -> None:
     """
     Job روزانه (cron): یادآوری به ارزیاب‌هایی که ارزیابی محول‌شده را انجام نداده‌اند و مهلت دوره نزدیک است.
@@ -614,6 +621,11 @@ async def start_scheduler() -> None:
     logger.info(
         "Scheduler هر %s دقیقه چک می‌کند که آیا طبق زمان‌بندی بکاپ (که از دیتابیس خوانده می‌شود) وقتش رسیده یا نه",
         BACKUP_CHECK_INTERVAL_MINUTES,
+    )
+
+    scheduler.add_job(
+        _evaluation_start_job, "interval", seconds=15, id="evaluation_start_notices",
+        next_run_time=datetime.now(timezone.utc), replace_existing=True, coalesce=True, max_instances=1,
     )
 
     # Job یادآوری ارزیابی، هر روز ساعت ۹

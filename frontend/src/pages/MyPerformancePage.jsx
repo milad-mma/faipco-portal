@@ -273,6 +273,34 @@ function ResultCard({ result, onClick }) {
   );
 }
 
+// یک زمان‌سنج برای نزدیک‌ترین مهلت جدول، بدون درخواست دوره‌ای به سرور
+function useEditClock(items) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    let timer;
+    function update() {
+      clearTimeout(timer);
+      const time = Date.now();
+      setNow(time);
+      let next = Infinity;
+      for (const item of items) {
+        const deadline = Date.parse(item.edit_until);
+        if (deadline > time && deadline < next) next = deadline;
+      }
+      if (Number.isFinite(next)) {
+        timer = setTimeout(update, Math.min(next - time, 2147483647));
+      }
+    }
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [items]);
+  return now;
+}
+
 /**
  * جدول صفحه‌بندی‌شده‌ی پرسنلی که کاربر باید ارزیابی کند، با فیلتر بر اساس عنوان دوره.
  * ورودی: items، periodFilter/setPeriodFilter و کال‌بک‌های onStart (شروع/ادامه) و onEdit (ویرایش یک‌باره‌ی ارزیابی ثبت‌شده).
@@ -284,6 +312,7 @@ function MyPersonnelTable({
   onStart,
   onEdit,
 }) {
+  const now = useEditClock(items);
   const periodTitles = useMemo(
     () => [...new Set(items.map((i) => i.period_title))],
     [items],
@@ -391,7 +420,7 @@ function MyPersonnelTable({
                         : "شروع ارزیابی"}
                     </Button>
                   )}
-                  {item.status === "submitted" && !item.was_edited && (
+                  {item.status === "submitted" && !item.was_edited && Date.parse(item.edit_until) > now && (
                     <Button
                       size="small"
                       variant="outlined"
@@ -434,6 +463,7 @@ function MyPersonnelTable({
  * ورودی: items و onEdit.
  */
 function ShiftLeadEvaluationsTable({ items, onEdit }) {
+  const now = useEditClock(items);
   return (
     <TableContainer component={Card} variant="outlined">
       <Table size="small">
@@ -464,7 +494,7 @@ function ShiftLeadEvaluationsTable({ items, onEdit }) {
                 )}
               </TableCell>
               <TableCell>
-                {!item.was_edited && (
+                {!item.was_edited && Date.parse(item.edit_until) > now && (
                   <Button
                     size="small"
                     variant="outlined"
@@ -725,8 +755,7 @@ export default function MyPerformancePage() {
       {tab === "shift-leads" && shiftLeadEvaluations?.length > 0 && (
         <Box>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            ارزیابی‌هایی که سرشیفت‌های واحد شما انجام داده‌اند - در صورت نیاز
-            می‌توانید آن‌ها را ویرایش کنید (هرکدام فقط یک‌بار قابل‌ویرایش است).
+            هر ارزیابی ثبت‌شده توسط سرشیفت‌های واحد شما فقط یک‌بار و تا پایان مهلت دورهٔ فعال قابل ویرایش است.
           </Typography>
           <ShiftLeadEvaluationsTable
             items={shiftLeadEvaluations}
