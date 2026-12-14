@@ -11,7 +11,7 @@ from app.db.session import get_db
 from app.services import retention as service
 
 router = APIRouter(dependencies=[Depends(require_superuser)])
-Module = Literal["presence", "android", "errors", "sync"]
+Module = Literal["tracking", "presence", "android", "errors", "sync"]
 
 
 async def report(db, module, draft=None):
@@ -22,6 +22,8 @@ async def report(db, module, draft=None):
         cfg = draft[key] if draft else service.schedule(values, key)
         result[key] = dict(config=cfg, last=json.loads(values.get(f"retention.last.{key}", "null")),
                            **await service.stats(db, key, cfg.days, now))
+        if key == "dispatch":
+            result[key]["enabled"] = "retention.config.dispatch" in values
     return result
 
 

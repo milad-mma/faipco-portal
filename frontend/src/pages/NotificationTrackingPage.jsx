@@ -1,3 +1,4 @@
+import RetentionSettings from "../components/RetentionSettings";
 import { useEffect, useMemo, useState } from "react";
 import {
   useMediaQuery, Alert, Card, Grid, Button, Dialog, DialogActions, DialogContent, DialogTitle,
@@ -132,6 +133,7 @@ export default function NotificationTrackingPage() {
   const field = name => ({ value: filters[name], onChange: e => { move(0); setFilters({ ...filters, [name]: e.target.value }); } });
   return <Stack spacing={2}>
     <Typography variant="h5" component="h1">ردیابی اعلان ها</Typography>
+    <RetentionSettings module="tracking" />
     <Typography color="text.secondary">رسید دستگاه پس از نمایش اعلان ثبت می‌شود. کلیک یعنی کاربر روی همان اعلان زده است. زمان‌ها، زمان ثبت رسید در پرتال هستند.</Typography>
     <Card variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
       <Grid container spacing={1.5} alignItems="center">

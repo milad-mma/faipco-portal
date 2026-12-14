@@ -5,6 +5,7 @@ import { apiClient } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 const labels = {
+  dispatch: ["تاریخچه ارسال و جزئیات تحویل", "از پایان ارسال یا آخرین پذیرش، رسید یا کلیک، هر کدام دیرتر باشد"],
   portal: ["آنلاین در پرتال", "از پایان اتصال"],
   work: ["آنلاین در محیط کار", "از پایان اتصال یا شیفت، هر کدام دیرتر باشد"],
   android: ["صندوق اعلان اندروید", "از انقضای پیام"],
@@ -13,6 +14,7 @@ const labels = {
   issues: ["همگام‌سازی ناموفق یا دارای هشدار", "از پایان اجرای دارای خطا، هشدار یا نتیجهٔ ناقص"],
 };
 const notes = {
+  tracking: "متن، گیرندگان و جزئیات تحویل صف عمومی با هم پاک می‌شوند. کلید فنی برای جلوگیری از ارسال تکراری باقی می‌ماند. ارسال فعال، تلاش مجدد، صف مستقل اتوماسیون و سابقه خواندن اطلاعیه‌ها محفوظ‌اند. تنظیم صندوق اندروید با صفحه اپ اندروید مشترک است.",
   presence: "سوابق GPS و تردد رسمی حذف نمی‌شوند. اتصال باز و شیفت ناتمام حفظ می‌شوند.",
   sync: "آخرین اجرای موفق هر سایت و اجراهای ناتمام حفظ می‌شوند.",
   android: "مدت اعتبار و روش تحویل اعلان تغییر نمی‌کند.",
@@ -77,8 +79,10 @@ export default function RetentionSettings({ module, onSaved }) {
             <Stack spacing={1.25}>
               <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
                 <Typography fontWeight={700}>{labels[k][0]}</Typography>
-                <Chip size="small" label={fa(r.total) + " رکورد"} />
+                <Chip size="small" label={fa(r.total) + (k === "dispatch" ? " رویداد" : " رکورد")} />
+                {k === "dispatch" && <Chip size="small" label={fa(r.devices) + " ردیف تحویل"} />}
               </Stack>
+              {k === "dispatch" && !r.enabled && <Alert severity="info">حذف تاریخچه ارسال هنوز فعال نشده است. با تأیید و ذخیره، سوابق قبلی هم در نوبت بعدی بررسی می‌شوند.</Alert>}
               <Stack direction={{ xs: "column", sm: "row" }} gap={1.5}>
                 <TextField size="small" label="مدت نگهداری (روز)" value={cfg.days} disabled={busy}
                   inputProps={{ inputMode: "numeric", maxLength: 4 }} error={!validDays(cfg.days)}
@@ -92,9 +96,9 @@ export default function RetentionSettings({ module, onSaved }) {
               <Typography variant="body2">قدیمی‌ترین {r.legacy ? "زمان ثبت معلوم" : "رکورد"} · {r.legacy && !r.oldest ? "نامشخص" : date(r.oldest)}</Typography>
               {!!r.legacy && <Typography variant="body2" color="text.secondary">زمان ثبت {fa(r.legacy)} پیام قدیمی در دسترس نیست. اولین انقضای موجود · {date(r.first_expiry)}</Typography>}
               <Typography variant="body2" color="text.secondary">{r.last
-                ? `آخرین اجرای موفق · ${date(r.last.at)} · ${fa(r.last.removed)} رکورد حذف شد${r.last.groups ? " و " + fa(r.last.groups) + " گروه خطا پاک شد" : ""}`
+                ? `آخرین اجرای موفق · ${date(r.last.at)} · ${fa(r.last.removed)}${k === "dispatch" ? " رویداد و " + fa(r.last.devices) + " ردیف تحویل" : " رکورد"} حذف شد${r.last.groups ? " و " + fa(r.last.groups) + " گروه خطا پاک شد" : ""}`
                 : "هنوز اجرای موفقی در این بخش ثبت نشده است."}</Typography>
-              {review && <Alert severity={r.eligible ? "warning" : "info"}>اکنون {fa(r.eligible)} رکورد مشمول حذف است.</Alert>}
+              {review && <Alert severity={r.eligible ? "warning" : "info"}>اکنون {fa(r.eligible)} {k === "dispatch" ? "رویداد و " + fa(r.eligible_devices) + " ردیف تحویل" : "رکورد"} مشمول حذف است.</Alert>}
             </Stack>
           </Box>;
         })}

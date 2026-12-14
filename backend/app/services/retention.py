@@ -35,6 +35,19 @@ SYNC_SAFE = """r.finished_at < :cutoff AND (r.status <> 'success' OR EXISTS (
  SELECT 1 FROM sync_logs newer WHERE newer.site_id=r.site_id AND newer.status='success'
  AND (newer.finished_at,newer.id) > (r.finished_at,r.id)))"""
 CLEAN = "r.status='success' AND coalesce(trim(r.warning_message),'')='' AND coalesce(trim(r.error_message),'')=''"
+# One deadline per job and all its devices: deleting a parent cascades to deliveries.
+# Preserve any device still waiting, recent receipts, and live Android/web leases.
+DISPATCH_SAFE = """
+ r.status IN ('accepted','partial','not_accepted','no_devices','no_targets','expired','cancelled')
+ AND r.finished_at < :cutoff AND r.deadline_at < :now
+ AND NOT EXISTS (
+    SELECT 1 FROM push_dispatch_deliveries d WHERE d.job_id=r.id AND (
+      d.status NOT IN ('accepted','failed','stale','expired','ineligible')
+      OR greatest(d.accepted_at,d.received_at,d.opened_at) >= :cutoff))
+ AND NOT EXISTS (
+    SELECT 1 FROM android_notification_inbox i WHERE i.event_key=r.key
+    AND (i.expires_at >= :now OR i.lease_until >= :now))
+"""
 RULES = {
     "portal": Rule(Schedule(days=15, clock="02:10"), "presence_sessions", "connected_at",
                    "r.kind='app'", "r.disconnected_at < :cutoff"),
@@ -47,8 +60,10 @@ RULES = {
     "sync": Rule(Schedule(days=30, clock="03:30"), "sync_logs", "started_at", CLEAN, SYNC_SAFE),
     "issues": Rule(Schedule(days=90, clock="03:40"), "sync_logs", "started_at",
                    f"r.status IN ('failed','partial','success') AND NOT ({CLEAN})", SYNC_SAFE),
+    "dispatch": Rule(Schedule(days=30, clock="02:30"), "push_dispatch_jobs", "created_at",
+                     "r.origin = :origin AND r.status <> 'purged'", DISPATCH_SAFE),
 }
-MODULES = {"presence": ("portal", "work"), "android": ("android",),
+MODULES = {"tracking": ("dispatch", "android"), "presence": ("portal", "work"), "android": ("android",),
            "errors": ("errors",), "sync": ("sync", "issues")}
 
 
@@ -72,13 +87,31 @@ async def lock(db, key):
     await db.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": 875313100 + list(RULES).index(key)})
 
 
+def params(key, days, now):
+    binds = {"now": now, "cutoff": now - timedelta(days=days)}
+    if key == "dispatch":
+        from app.services.push_dispatch import dispatch_origin
+        binds["origin"] = dispatch_origin()
+    return binds
+
+
 async def stats(db, key, days, now):
     rule = RULES[key]
+    if key == "dispatch":
+        sql = f"""WITH events AS (
+            SELECT r.id, r.created_at, ({rule.eligible}) AS ready
+            FROM push_dispatch_jobs r WHERE {rule.scope}
+        )
+        SELECT min(e.created_at) AS oldest, count(DISTINCT e.id) AS total,
+            count(DISTINCT e.id) FILTER (WHERE e.ready) AS eligible,
+            count(d.id) AS devices, count(d.id) FILTER (WHERE e.ready) AS eligible_devices
+        FROM events e LEFT JOIN push_dispatch_deliveries d ON d.job_id=e.id"""
+        return dict((await db.execute(text(sql), params(key, days, now))).mappings().one())
     extra = ", min(expires_at) AS first_expiry, count(*) FILTER (WHERE created_at IS NULL) AS legacy" if key == "android" else ""
     sql = f"""SELECT min(r.{rule.oldest}) AS oldest, count(*) AS total,
         count(*) FILTER (WHERE {rule.eligible}) AS eligible {extra}
         FROM {rule.table} r WHERE {rule.scope}"""
-    return dict((await db.execute(text(sql), {"cutoff": now - timedelta(days=days), "now": now})).mappings().one())
+    return dict((await db.execute(text(sql), params(key, days, now))).mappings().one())
 
 
 async def remove(db, table, where, binds):
@@ -93,10 +126,44 @@ async def remove(db, table, where, binds):
             return removed
 
 
+async def remove_dispatch(db, rule, binds):
+    # Lock parent and receipts before rechecking eligibility. A concurrent receipt
+    # that arrived while we waited must protect the entire event.
+    jobs = devices = 0
+    where = f"({rule.scope}) AND ({rule.eligible})"
+    while True:
+        ids = (await db.execute(text(f"""SELECT r.id FROM push_dispatch_jobs r
+            WHERE {where} ORDER BY r.id LIMIT 500 FOR UPDATE"""), binds)).scalars().all()
+        if not ids:
+            break
+        batch = {**binds, "ids": ids}
+        await db.execute(text("""SELECT id FROM push_dispatch_deliveries
+            WHERE job_id=ANY(CAST(:ids AS integer[])) ORDER BY id FOR UPDATE"""), {"ids": ids})
+        # INSERT ... ON CONFLICT(key) is the existing duplicate-send guard.
+        # Preserve its unique key and strip identifying/report fields atomically.
+        purged = (await db.execute(text(f"""UPDATE push_dispatch_jobs r SET
+            status='purged', user_ids=NULL, body=NULL, notice_id=NULL, url='',
+            target_count=0, no_device_count=0, last_error=NULL, priority='', notice_type='',
+            initialized=true, finished_at=NULL, created_at=:now, next_attempt_at=:now, deadline_at=:now
+            WHERE r.id=ANY(CAST(:ids AS integer[])) AND {where} RETURNING r.id"""), batch)).scalars().all()
+        if not purged:
+            break
+        deleted = await db.execute(text("""DELETE FROM push_dispatch_deliveries
+            WHERE job_id=ANY(CAST(:ids AS integer[]))"""), {"ids": purged})
+        jobs += len(purged)
+        devices += deleted.rowcount
+        if len(ids) < 500:
+            break
+    return jobs, devices
+
+
 async def run_due(db, key, now):
     import json
     await lock(db, key)
     values = await settings(db)
+    # Existing installations keep their reporting history until first save.
+    if key == "dispatch" and "retention.config.dispatch" not in values:
+        return
     cfg = schedule(values, key)
     local = now.astimezone(TEHRAN)
     slot = local.strftime("%Y-%m-%d ") + cfg.clock
@@ -104,14 +171,18 @@ async def run_due(db, key, now):
     if local.strftime("%H:%M") != cfg.clock or last.get("slot") == slot:
         return
     rule = RULES[key]
-    binds = {"now": now, "cutoff": now - timedelta(days=cfg.days)}
+    binds = params(key, cfg.days, now)
     await db.execute(text("SET LOCAL lock_timeout = '3s'"))
-    count = await remove(db, rule.table, f"({rule.scope}) AND ({rule.eligible})", binds)
+    devices = 0
+    if key == "dispatch":
+        count, devices = await remove_dispatch(db, rule, binds)
+    else:
+        count = await remove(db, rule.table, f"({rule.scope}) AND ({rule.eligible})", binds)
     groups = 0
     if key == "errors":
         groups = await remove(db, "error_logs", """r.last_seen < :cutoff AND NOT EXISTS (
           SELECT 1 FROM error_log_occurrences o WHERE o.error_id=r.id)""", binds)
-    receipt = dict(slot=slot, at=now.isoformat(), removed=count, groups=groups, days=cfg.days)
+    receipt = dict(slot=slot, at=now.isoformat(), removed=count, devices=devices, groups=groups, days=cfg.days)
     await store(db, "last." + key, json.dumps(receipt))
     return receipt
 

@@ -66,6 +66,25 @@ async def test_scheduled_retention():
                 (4,901,'running',NULL,NULL),(5,901,'partial',91,NULL),(6,901,'failed',90,NULL),
                 (7,901,'success',99,'warning'),(8,901,'success',70,'warning'),
                 (9,901,'failed',100,NULL)) x(n,s,k,d,w)""")
+            from app.services.push_dispatch import dispatch_origin, enqueue_event_push
+            await conn.execute(text("""INSERT INTO push_dispatch_jobs
+                (id,key,origin,user_ids,url,body,priority,notice_type,status,created_at,next_attempt_at,deadline_at,finished_at)
+                SELECT -n,'dispatch:test:'||n,CASE WHEN n=8 THEN 'different' ELSE :origin END,
+                    '[900]'::json,'/test','body','normal','normal',status,'2001-01-01','2001-01-01',
+                    CASE WHEN n=7 THEN now()+interval '1 day' ELSE '2001-01-01' END,
+                    CASE WHEN n=9 THEN NULL ELSE '2001-01-01'::timestamptz END
+                FROM (VALUES (1,'accepted'),(2,'pending'),(3,'partial'),(4,'accepted'),
+                   (5,'accepted'),(6,'expired'),(7,'no_targets'),(8,'accepted'),(9,'accepted'),
+                   (10,'no_devices'),(11,'future_status'),(12,'accepted')) x(n,status)"""),
+                   {"origin":dispatch_origin()})
+            await sql("""INSERT INTO push_dispatch_deliveries
+              (id,job_id,subscription_id,session_id,user_id,status,next_attempt_at,opened_at)
+              SELECT n,-j,n,1,900,status,'2001-01-01',CASE WHEN j=4 THEN now() ELSE NULL END
+              FROM (VALUES (1,1,'accepted'),(2,1,'failed'),(3,3,'pending'),(4,4,'accepted'),
+                   (5,5,'accepted'),(6,6,'expired'),(7,3,'accepted'),(8,12,'unknown'),(9,2,'pending')) x(n,j,status)""")
+            await sql("UPDATE push_dispatch_jobs SET initialized=true, deadline_at=now()+interval '2 hours', finished_at=NULL WHERE id=-2")
+            await sql("UPDATE android_notification_inbox SET event_key='dispatch:test:5' WHERE id=3")
+            await sql("UPDATE android_notification_inbox SET event_key='dispatch:test:6' WHERE id=4")
             async def get_session():
                 async with factory() as session:
                     yield session
@@ -86,11 +105,24 @@ async def test_scheduled_retention():
                 assert (await c.get("/presence")).json()["work"]["config"] == cfg["work"]
                 assert (await c.get("/android")).json()["android"]["legacy"] == 1
                 assert (await c.get("/sync")).status_code == 200
+                info = (await c.get("/tracking")).json()
+                assert info["dispatch"]["enabled"] is False
+                assert info["dispatch"]["eligible"] == 2
+                assert info["dispatch"]["eligible_devices"] == 2
+                assert info["android"]["config"] == (await c.get("/android")).json()["android"]["config"]
+                plan = {k: v["config"] for k,v in info.items()}
+                plan["android"]["clock"] = "11:44"
+                assert (await c.post("/tracking/preview",json=plan)).status_code == 200
+                assert not (await c.get("/tracking")).json()["dispatch"]["enabled"]
+                async with factory() as db:
+                    assert await rt.run_due(db,"dispatch",now.replace(hour=23,minute=0)) is None
+                assert (await c.put("/tracking",json=plan)).json()["dispatch"]["enabled"]
+                assert (await c.get("/android")).json()["android"]["config"]["clock"] == "11:44"
                 assert (await c.get("/errors")).status_code == 200
             async with factory() as db:
                 assert await rt.run_due(db,"portal",now.replace(hour=0,minute=0)) is None
                 assert len(await ids("presence_sessions")) == 10
-            expected = {"portal":1,"work":1,"android":1,"errors":2,"sync":1,"issues":3}
+            expected = {"portal":1,"work":1,"android":1,"errors":2,"sync":1,"issues":3,"dispatch":2}
             clock = now.astimezone(rt.TEHRAN).strftime("%H:%M")
             async with factory() as db, db.begin():
                 for k, rule in rt.RULES.items():
@@ -103,6 +135,31 @@ async def test_scheduled_retention():
             assert await ids("error_log_occurrences") == [3,4]
             assert await ids("error_logs") == [2,3]
             assert await ids("sync_logs") == [2,3,4,6,8]
+            assert await ids("push_dispatch_deliveries") == [3,4,5,6,7,8,9]
+            assert (await sql("SELECT id FROM push_dispatch_jobs WHERE status='purged' ORDER BY id")).scalars().all() == [-10,-1]
+            assert (await sql("SELECT count(*) FROM push_dispatch_jobs WHERE status='purged' AND (body IS NOT NULL OR user_ids IS NOT NULL OR url<>'')")).scalar_one() == 0
+            async with factory() as db, db.begin():
+                info = (await api.read("tracking",db))["dispatch"]
+                assert info["last"]["devices"] == 2 and info["last"]["removed"] == 2
+                assert info["total"] == 9 and info["eligible"] == 0
+                from unittest.mock import AsyncMock, patch
+                from app.services import push_dispatch as push
+                job = await db.get(push.PushDispatchJob, -2)
+                provider = AsyncMock(side_effect=[
+                    {"results":[{"id":9,"status":"failed"}]},
+                    {"results":[{"id":9,"status":"sent"}]},
+                ])
+                with patch.object(push,"current_audience",AsyncMock(return_value={900})), \
+                     patch.object(push.PushService,"notify_users",provider):
+                    await push.process_job(db,job,now)
+                    assert job.status == "pending" and job.next_attempt_at > now
+                    await push.process_job(db,job,job.next_attempt_at+timedelta(seconds=1))
+                    assert job.status == "accepted" and provider.await_count == 2
+                    assert provider.await_args.kwargs["session_bindings"] == {9:1}
+                await enqueue_event_push(db,[900],"/test",event_key="dispatch:test:1")
+                assert (await sql("SELECT status FROM push_dispatch_jobs WHERE key='dispatch:test:1'")).scalar_one() == "purged"
+                await enqueue_event_push(db,[900],"/test",event_key="dispatch:fresh")
+                assert (await sql("SELECT status FROM push_dispatch_jobs WHERE key='dispatch:fresh'")).scalar_one() == "pending"
             assert await ids("notice_reads") == [900]
             async with factory() as db:
                 for k in expected:

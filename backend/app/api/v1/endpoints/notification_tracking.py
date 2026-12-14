@@ -151,7 +151,7 @@ async def events(source: Source | None = None, state: str = Query("", max_length
                        employee.label("employee_id"), literal(name).label("source"), model.id, model.key, model.status,
                        model.created_at, model.next_attempt_at)
         if model is Job:
-            query = query.where(Job.origin == dispatch_origin())
+            query = query.where(Job.origin == dispatch_origin(), Job.status != "purged")
         if code:
             if model is Job:
                 matches = [cast(Job.user_ids, JSONB).contains([uid]) for uid in users]
@@ -238,7 +238,7 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
                        db: AsyncSession = Depends(get_db), personnel_code: Annotated[str, Query(max_length=64)] = "",
                  viewer: User = Depends(get_current_user)):
     if source == "dispatch":
-        job = await db.scalar(select(Job).where(Job.id == event_id, Job.origin == dispatch_origin()))
+        job = await db.scalar(select(Job).where(Job.id == event_id, Job.origin == dispatch_origin(), Job.status != "purged"))
         if job is None:
             raise HTTPException(404)
         single_user = job.user_ids[0] if job.user_ids and len(job.user_ids) == 1 else None
