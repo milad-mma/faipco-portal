@@ -25,6 +25,7 @@ from app.core.deps import require_permission
 from app.core.ip_allowlist import get_client_ip
 from app.core.security import decode_token
 from app.db.session import get_db
+from app.services import retention
 from app.models.error_log import ErrorLog, ErrorLogOccurrence
 from app.models.user import User
 from app.services import error_log_service as svc
@@ -108,7 +109,7 @@ async def list_errors(
     conds = _filters(kind, category, state, q, since_hours)
     if attention:
         # تشخیص به آمار رخدادها وابسته است (SQL ساده نیست): همه‌ی گروه‌های فیلتر (حداکثر ۲۰۰۰) تشخیص داده و در پایتون
-        # فیلتر/صفحه‌بندی می‌شوند؛ تعداد گروه‌ها کم است (یکسان‌ها یک ردیف‌اند و بعد از ۳۰ روز پاک می‌شوند)
+        # فیلتر/صفحه‌بندی می‌شوند؛ تعداد گروه‌ها کم است (یکسان‌ها یک ردیف‌اند و پس از مهلت تنظیم‌شده پاک می‌شوند)
         all_rows = list(
             (await db.execute(select(ErrorLog).where(*conds).order_by(ErrorLog.last_seen.desc()).limit(2000))).scalars().all()
         )
@@ -147,7 +148,7 @@ async def list_errors(
         "attention": {"action": action_count, "ok": len(open_rows) - action_count},
         "categories": categories,
         "kinds": [{"key": k, "label": v} for k, v in svc.KIND_LABELS.items()],
-        "retention_days": svc.RETENTION_DAYS,
+        "retention_days": retention.schedule(await retention.settings(db), "errors").days,
     }
 
 

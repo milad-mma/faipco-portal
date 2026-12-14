@@ -259,3 +259,5 @@ curl -fsSL https://portal-test.example.org/.well-known/assetlinks.json
 
 روی دامنه تست باید `package_name` برابر `ir.faipco.portal.test` و روی دامنه اصلی برابر `ir.faipco.portal` باشد؛ هر کدام با اثر انگشت SHA-256 ثبت‌شده همان محیط. تشخیص Backend از `FRONTEND_URL` در `.env` و تشخیص لینک‌های بومی Frontend از hostname صفحه است. توضیحات انتشار و آزمون‌ها در [سند رفع آدرس‌بار](android-environment-handoff-fa.md) آمده‌اند.
 برای تست جلوگیری از بازگشت خطا، قبل و بعد از `npm run build` محتوای این URL را مقایسه کنید.
+
+> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ و طرح آتی ذخیره فایل](storage-retention-fa.md)

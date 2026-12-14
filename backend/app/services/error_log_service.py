@@ -11,7 +11,7 @@
 ثبت هیچ‌وقت درخواست کاربر را کند نمی‌کند: رکورد در یک صف حافظه گذاشته می‌شود و هر چند ثانیه یک Task جدا آن را در
 دیتابیس می‌نویسد. خطاهای یکسان (همان بخش و متن، بدون اعداد) یک «گروه» با تعداد و اولین/آخرین زمان‌اند؛ هر رخداد هم با
 کد پیگیری جدا ثبت می‌شود. خطای «جدید» (یا خطای حل‌شده‌ای که دوباره رخ داده) اگر SMTP و گیرنده تنظیم شده باشد ایمیل
-می‌شود. همه‌چیز بعد از RETENTION_DAYS روز پاک می‌شود. رمز، توکن و کلید از متن‌ها حذف می‌شوند.
+می‌شود. همه‌چیز بعد از مهلت تنظیم‌شده پاک می‌شود. رمز، توکن و کلید از متن‌ها حذف می‌شوند.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import traceback
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, delete, func, literal_column, select
+from sqlalchemy import case, func, literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,7 +40,7 @@ from app.core.request_context import (
 from app.models.error_log import ErrorLog, ErrorLogOccurrence
 from app.models.system_setting import SystemSetting
 
-RETENTION_DAYS = 30
+
 SLOW_REQUEST_SECONDS = 3.0
 FLUSH_INTERVAL_SECONDS = 3.0
 MAX_QUEUE = 2000
@@ -597,15 +597,6 @@ async def auto_resolve_quiet(db: AsyncSession) -> int:
             count += 1
     await db.commit()
     return count
-
-
-async def purge_old(db: AsyncSession) -> int:
-    """رخدادها و گروه‌های قدیمی‌تر از RETENTION_DAYS روز پاک می‌شوند."""
-    cutoff = _now() - timedelta(days=RETENTION_DAYS)
-    await db.execute(delete(ErrorLogOccurrence).where(ErrorLogOccurrence.occurred_at < cutoff))
-    result = await db.execute(delete(ErrorLog).where(ErrorLog.last_seen < cutoff))
-    await db.commit()
-    return result.rowcount or 0
 
 
 # ---------------------------------------------------------------- تنظیمات و ایمیل هشدار

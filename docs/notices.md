@@ -339,3 +339,5 @@ API: `POST /notices/{id}/attachments` (multipart `file`)، `GET /notices/attachm
 - کلیک روی اعلان Push فیش‌ها مستقیم به صفحه‌ی کارت خودش می‌رود (`notice_push_url`).
 - فایل نمونه‌ی اکسل فیش کارکرد: `GET /notices/attendance-card/sample` (فقط مجوز `notices.attendance_card`؛ فایل در
   `backend/app/assets/samples/`، نه پوشه‌ی عمومی فرانت). فقط شیت قالب، بدون اطلاعات پرسنل.
+
+> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ و طرح آتی ذخیره فایل](storage-retention-fa.md)

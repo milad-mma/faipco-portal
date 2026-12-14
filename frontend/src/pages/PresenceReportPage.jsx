@@ -1,3 +1,4 @@
+import RetentionSettings from "../components/RetentionSettings";
 import { useEffect, useState } from "react";
 import JalaliCalendarField from "../components/JalaliCalendarField";
 import { jalaliToGregorian } from "../utils/jalaliDate";
@@ -89,6 +90,7 @@ export default function PresenceReportPage() {
       <Typography variant="h5" fontWeight={700} sx={{ mb: 0.5 }}>
         پرسنل آنلاین
       </Typography>
+      <RetentionSettings module="presence" />
       <PillTabs
         tabs={[
           { key: "app", label: "آنلاین در پرتال (همه‌ی پرسنل)" },

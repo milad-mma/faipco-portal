@@ -111,3 +111,5 @@ cd frontend && npm ci && npm run dev
 (نگاه کنید بخش‌های امنیتی اسناد بالا برای وضعیت فعلی):
 [`docs/pentest-report-2026-08-16.md`](docs/pentest-report-2026-08-16.md),
 [`docs/pentest-manual-checklist.md`](docs/pentest-manual-checklist.md).
+
+> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ و طرح آتی ذخیره فایل](docs/storage-retention-fa.md)

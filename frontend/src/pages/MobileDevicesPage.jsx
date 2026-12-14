@@ -1,3 +1,4 @@
+import RetentionSettings from "../components/RetentionSettings";
 /**
  * پنل «اپ اندروید» (docs/android-app.md):
  * - گوشی‌ها: خلاصه، فهرست گوشی‌های متصل با مشکلات، ابطال (mobile.devices، سایت‌محور)
@@ -121,6 +122,7 @@ export default function MobileDevicesPage() {
       {current === "devices" && <DevicesTab />}
       {current === "events" && <EventsTab labels={labels} />}
       {current === "exemptions" && <ExemptionsTab />}
+      {current === "settings" && <RetentionSettings module="android" />}
       {current === "settings" && <SettingsTab />}
     </Box>
   );

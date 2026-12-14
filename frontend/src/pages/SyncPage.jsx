@@ -1,3 +1,4 @@
+import RetentionSettings from "../components/RetentionSettings";
 // صفحه‌ی همگام‌سازی دیتابیس سایت‌ها.
 // تنظیم فاصله‌ی Sync خودکار، تست اتصال و اجرای دستی Sync برای سایت انتخاب‌شده،
 // روشن/خاموش‌کردن Sync خودکار هر سایت و نمایش تاریخچه‌ی اجراها؛ هر بخش بر اساس مجوز مربوطش نمایش داده می‌شود.
@@ -173,6 +174,7 @@ export default function SyncPage() {
         تست اتصال، اجرای دستی همگام‌سازی و مشاهده تاریخچه هر سایت
       </Typography>
 
+      <RetentionSettings module="sync" />
       {/* کارت تنظیم فاصله‌ی Sync خودکار (فقط با sync.manage) */}
       {canManageSync && (
       <Card variant="outlined" sx={{ p: 3, borderRadius: 3, mb: 3 }}>

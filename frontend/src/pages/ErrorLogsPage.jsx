@@ -1,3 +1,4 @@
+import RetentionSettings from "../components/RetentionSettings";
 /**
  * «گزارش خطاها» (مجوز system.logs؛ docs/error-logs.md): خطاهای سرور، درخواست‌های کند، خطاهای مرورگر کاربران و خطاهای
  * اپ اندروید در یک فهرست. خطاهای یکسان یک ردیف با تعداد و آخرین زمان‌اند؛ هر ردیف توضیح ساده‌ی فارسی (اگر شناخته‌شده
@@ -606,6 +607,7 @@ export default function ErrorLogsPage() {
         کاربر کد پیگیری را که در پیام خطا دیده بفرستد، همین‌جا جست‌وجو کنید.
       </Typography>
 
+      <RetentionSettings module="errors" onSaved={load} />
       {/* خلاصه‌ی اصلی: چند مورد واقعاً نیاز به اقدام دارد */}
       {data?.attention && (
         <Alert

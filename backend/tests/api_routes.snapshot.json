@@ -1,5 +1,5 @@
 {
-  "count": 588,
+  "count": 591,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -286,6 +286,7 @@
     "GET /api/v1/reports/turnover",
     "GET /api/v1/reports/turnover/categories",
     "GET /api/v1/reports/turnover/export",
+    "GET /api/v1/retention/{module}",
     "GET /api/v1/sites",
     "GET /api/v1/sites/my-accessible",
     "GET /api/v1/sites/{site_id}/attendance-mapping",
@@ -484,6 +485,7 @@
     "POST /api/v1/push/subscribe",
     "POST /api/v1/push/unsubscribe",
     "POST /api/v1/reports/turnover/categories",
+    "POST /api/v1/retention/{module}/preview",
     "POST /api/v1/sites",
     "POST /api/v1/sites/{site_id}/mapping/org-preview",
     "POST /api/v1/sites/{site_id}/suggest-mapping",
@@ -573,6 +575,7 @@
     "PUT /api/v1/performance/shift-assignments",
     "PUT /api/v1/reports/turnover/aliases/{alias_id}",
     "PUT /api/v1/reports/turnover/categories/{category_id}",
+    "PUT /api/v1/retention/{module}",
     "PUT /api/v1/sites/{site_id}/attendance-mapping",
     "PUT /api/v1/sites/{site_id}/connection",
     "PUT /api/v1/sites/{site_id}/gps",

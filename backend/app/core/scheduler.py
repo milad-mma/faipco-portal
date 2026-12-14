@@ -300,12 +300,6 @@ async def _oa_cleanup_temp_job() -> None:
     اجرا نشود (docs/office-automation-spec.md بخش ۱۰.۲) — اگر بکاپ در جریان است، این نوبت رد می‌شود.
     """
     from app.db.session import AsyncSessionLocal
-    from app.models.push_dispatch import AndroidNotification
-    from sqlalchemy import delete, func, text
-    async with AsyncSessionLocal() as db:
-        await db.execute(delete(AndroidNotification).where(
-            AndroidNotification.expires_at < func.now() - text("interval '60 days'")))
-        await db.commit()
     from app.services.oa_file_service import OaFileService
 
     async with AsyncSessionLocal() as db:
@@ -337,19 +331,6 @@ async def _login_security_cleanup_job() -> None:
             logger.exception("پاک‌سازی امنیت ورود ناموفق بود")
         finally:
             await _advisory_unlock(db, _LOGIN_SECURITY_CLEANUP_LOCK_KEY)
-
-
-async def _error_logs_cleanup_job() -> None:
-    """حذف گزارش خطاهای قدیمی‌تر از ۳۰ روز (روزانه)."""
-    from app.services.error_log_service import purge_old
-
-    async with AsyncSessionLocal() as db:
-        try:
-            removed = await purge_old(db)
-            if removed:
-                logger.info("پاک‌سازی گزارش خطاها: %s گروه قدیمی حذف شد", removed)
-        except Exception:  # noqa: BLE001
-            logger.exception("پاک‌سازی گزارش خطاها ناموفق بود")
 
 
 async def _error_logs_auto_resolve_job() -> None:
@@ -674,15 +655,10 @@ async def start_scheduler() -> None:
         misfire_grace_time=12 * 60 * 60,
     )
 
-    # پاک‌سازی روزانه‌ی گزارش خطاها (۳۰ روز؛ ساعت ۳:۲۰ بامداد). DELETE تکراری در دو Worker بی‌ضرر است
+    from app.services.retention import tick
     scheduler.add_job(
-        _error_logs_cleanup_job,
-        trigger="cron",
-        hour=3,
-        minute=20,
-        id="error_logs_cleanup",
-        replace_existing=True,
-        misfire_grace_time=12 * 60 * 60,
+        tick, trigger="cron", second=0, id="module_retention",
+        max_instances=1, replace_existing=True, coalesce=True, misfire_grace_time=55,
     )
     # حل خودکار موارد «کاری لازم نیست» بعد از ۲۴ ساعت بی‌رخداد (هر ساعت؛ تکرار در دو Worker بی‌ضرر است)
     scheduler.add_job(
