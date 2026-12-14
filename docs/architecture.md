@@ -112,4 +112,6 @@ PostgreSQL Advisory Lock محافظت می‌شوند تا بین Worker ها ف
 | ایمیل | smtplib استاندارد (تنظیمات SMTP از پنل) |
 | Web Server تولید | Nginx (Reverse Proxy + Serve فایل‌های Frontend) + systemd (`faipco-backend`، Uvicorn با ۲ Worker) |
 
-> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ و طرح آتی ذخیره فایل](storage-retention-fa.md)
+> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ ](storage-retention-fa.md)
+
+> [انتقال فایل‌ها و بازیابی دو ZIP در نسخه ۱۷۴](storage-174-fa.md)

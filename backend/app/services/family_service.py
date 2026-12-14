@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, undefer
 
+from app.services import file_store as fs
 from app.services import notification_templates
 from app.core import family_rules as rules
 from app.core.document_sanitizer import DocumentRejected, sanitize_document, sanitize_file_name, sniff_content_type
@@ -359,7 +360,7 @@ class FamilyService:
             file_name=sanitize_file_name(file_name, detected),
             content_type=detected,
             size_bytes=len(content),
-            data=content,
+            file_ref=await fs.save("family", doc_type, content, detected, fs.owner(employee.personnel_code, employee.site_id)), 
             uploaded_jalali=rules.format_jalali(today_jalali()),
         )
         self.db.add(doc)

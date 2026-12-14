@@ -22,6 +22,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, undefer
 
+from app.services import file_store as fs
 from app.core.text_normalize import normalize_search_text
 from app.core import insurance_rules as rules
 from app.services import insurance_periods as periods
@@ -278,6 +279,12 @@ class InsuranceService:
             if c is not None and not periods.undated(c):
                 settings = c.config
         settings = settings or await self.get_settings()
+        if previous is not None:
+            from app.schemas.insurance import InsuranceRegistrationOut
+            previous = InsuranceRegistrationOut.model_validate(previous, from_attributes=True)
+            for member in previous.members:
+                member.document = None
+                member.document_rejected_at = None
         return {
             "period": info,
             "previous": previous,
@@ -359,7 +366,8 @@ class InsuranceService:
         # نام فایل بدون کاراکتر کنترلی/خطرناک و با پسوند مطابق نوع واقعی (بعد از پاک‌سازی ممکن است عوض شده باشد)
         safe_name = sanitize_file_name(file_name, detected)
         doc = InsuranceDocument(
-            member_id=holder.id, file_name=safe_name, content_type=detected, size_bytes=len(content), data=content
+            member_id=holder.id, file_name=safe_name, content_type=detected, size_bytes=len(content),
+            file_ref=await fs.save("insurance", f"contract-{registration.contract_id}", content, detected, fs.owner(employee.personnel_code, employee.site_id)),
         )
         self.db.add(doc)
         await self.db.commit()
@@ -463,29 +471,13 @@ class InsuranceService:
 
         # هر مدرک ارجاع‌شده باید متعلق به همین ثبت‌نام باشد (عضو موقت یا عضو قبلی)
         own_docs = {m.document.id: m.document for m in existing_members.values() if m.document}
-        # Reuse only this employee's verified links by copying, never moving a prior policy document.
-        if not before and referenced_doc_ids - own_docs.keys():
-            prev = await periods.previous(self.db, await self.db.get(periods.Contract, self.cid), employee.id)
-            if prev:
-                allowed = {
-                    m.document.id: m.national_id for m in prev.members if m.document and m.member_type != "pending"
-                }
-                missing = referenced_doc_ids - own_docs.keys()
-                for m in payload.members:
-                    if m.document_id in missing and allowed.get(m.document_id) == rules.normalize_national_id(
-                        m.national_id
-                    ):
-                        source = await self.get_document_for_download(m.document_id, employee.id)
-                        if source:
-                            own_docs[m.document_id] = InsuranceDocument(
-                                file_name=source.file_name,
-                                data=source.data,
-                                size_bytes=source.size_bytes,
-                                content_type=source.content_type,
-                            )
         for doc_id in referenced_doc_ids:
             if doc_id not in own_docs:
-                raise InsuranceError("مدرک ارجاع‌شده یافت نشد یا متعلق به شما نیست.")
+                raise InsuranceError("برای این قرارداد مدرک جدید بارگذاری کنید. مدرک دوره قبلی قابل استفاده نیست.")
+
+            ref = own_docs[doc_id].file_ref
+            if ref and not await fs.load(ref,None,"insurance"):
+                raise InsuranceError("فایل مدرک در دسترس نیست. ابتدا آن را بازیابی یا دوباره بارگذاری کنید.")
 
         # عضوی که کفالتش «بله» است باید مدرک معتبر خودش را داشته باشد؛ یک مدرک برای دو عضو پذیرفته نمی‌شود
         used_doc_ids: set[int] = set()

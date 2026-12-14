@@ -112,4 +112,6 @@ cd frontend && npm ci && npm run dev
 [`docs/pentest-report-2026-08-16.md`](docs/pentest-report-2026-08-16.md),
 [`docs/pentest-manual-checklist.md`](docs/pentest-manual-checklist.md).
 
-> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ و طرح آتی ذخیره فایل](docs/storage-retention-fa.md)
+> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ ](docs/storage-retention-fa.md)
+
+> [انتقال فایل‌ها و بازیابی دو ZIP در نسخه ۱۷۴](docs/storage-174-fa.md)

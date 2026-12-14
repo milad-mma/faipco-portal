@@ -340,4 +340,6 @@ API: `POST /notices/{id}/attachments` (multipart `file`)، `GET /notices/attachm
 - فایل نمونه‌ی اکسل فیش کارکرد: `GET /notices/attendance-card/sample` (فقط مجوز `notices.attendance_card`؛ فایل در
   `backend/app/assets/samples/`، نه پوشه‌ی عمومی فرانت). فقط شیت قالب، بدون اطلاعات پرسنل.
 
-> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ و طرح آتی ذخیره فایل](storage-retention-fa.md)
+> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ ](storage-retention-fa.md)
+
+> [انتقال فایل‌ها و بازیابی دو ZIP در نسخه ۱۷۴](storage-174-fa.md)

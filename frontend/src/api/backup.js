@@ -12,13 +12,19 @@ export async function downloadBackupArchive(onWarning) {
     timeout: 30 * 60 * 1000, // دیتابیس و فایل‌های آپلودی؛ ممکن است چند دقیقه طول بکشد
   });
   if (headers["x-backup-warning"]) onWarning?.(decodeURIComponent(headers["x-backup-warning"]));
-  return data; // Blob از نوع application/zip
+  return { blob:data, name:headers["x-database-name"], storage:headers["x-storage-name"] };
+}
+
+export async function downloadStorageArchive(name) {
+  const {data}=await apiClient.get("/backup/companion/"+encodeURIComponent(name),{responseType:"blob",timeout:3600000});
+  return data;
 }
 
 // POST /backup/restore؛ آپلود فایل پشتیبان همراه عبارت تأیید و شروع بازیابی؛ خروجی: پاسخ سرور
-export async function restoreBackupArchive(file, confirmPhrase, password, onProgress) {
+export async function restoreBackupArchive(file, confirmPhrase, password, onProgress, companion) {
   const formData = new FormData();
   formData.append("file", file);
+  if (companion) formData.append("companion", companion);
   formData.append("confirm", confirmPhrase);
   if (password) formData.append("password", password);
   const { data } = await apiClient.post("/backup/restore", formData, {

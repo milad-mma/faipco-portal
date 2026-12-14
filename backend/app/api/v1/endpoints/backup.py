@@ -25,7 +25,7 @@ import logging
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import require_permission
+from app.core.deps import require_permission, require_superuser
 from app.models.user import User
 from app.core.security import decrypt_secret
 from app.db.session import get_db
@@ -54,7 +54,7 @@ async def export_backup(
     current_user: User = Depends(require_permission("system.backup")),
 ):
     """
-    یک ZIP بکاپ کامل (دیتابیس + فایل‌های آپلودی، با رمز فایل بکاپ اگر تعیین شده) می‌سازد و دانلود می‌شود؛ فایل موقت
+    یک جفت بکاپ می‌سازد و ZIP دیتابیس را با نام فایل دوم در هدر برمی‌گرداند. فایل موقت
     روی سرور بعد از تحویل پاک می‌شود. مجوز system.backup.
     """
     from urllib.parse import quote
@@ -80,15 +80,53 @@ async def export_backup(
     path = backup_dir() / run["filename"]
     return FileResponse(
         path, filename=run["filename"], media_type="application/zip",
-        headers={"X-Backup-Warning": quote(run["credential_warning"])} if run.get("credential_warning") else {},
+        headers={"X-Database-Name": run["filename"], "X-Storage-Name": run["storage_filename"],
+                 "Cache-Control":"private, no-store",
+                 **({"X-Backup-Warning": quote(run["credential_warning"])} if run.get("credential_warning") else {})},
         background=BackgroundTask(lambda: path.unlink(missing_ok=True)),
     )
+
+
+@router.get("/companion/{name}")
+async def download_storage(name: str, _user=Depends(require_permission("system.backup"))):
+    import re
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+    from app.services.backup_archive import backup_dir
+
+    if not re.fullmatch(r"faipco-backup-\d{8}-\d{6}-[0-9a-f]{32}-storage\.zip",name):
+        raise HTTPException(404)
+    path = backup_dir()/name
+    if not path.is_file() or path.is_symlink():
+        raise HTTPException(404,"بکاپ فایل‌ها پیدا نشد. دوباره هر دو فایل را بسازید.")
+    return FileResponse(path,filename=name,media_type="application/zip",
+                        headers={"Cache-Control":"private, no-store"},
+                        background=BackgroundTask(lambda: path.unlink(missing_ok=True)))
+
+
+@router.get("/storage-check")
+async def storage_check(db: AsyncSession=Depends(get_db), _user=Depends(require_superuser)):
+    from app.services.storage_migration import audit
+    return await audit(db)
+
+
+@router.post("/storage-copy")
+async def storage_copy(db: AsyncSession=Depends(get_db), _user=Depends(require_superuser)):
+    from app.services.storage_migration import migrate
+    try:
+        state = await migrate(db)
+        await db.commit()
+        return state
+    except (OSError,ValueError) as exc:
+        await db.rollback()
+        raise HTTPException(409, str(exc) if isinstance(exc,ValueError) else "انتقال انجام نشد. فضای دیسک و مجوز پوشه را بررسی کنید.") from None
 
 
 @router.post("/restore", status_code=status.HTTP_202_ACCEPTED)
 async def restore_backup(
     confirm: str = Form(..., description=f'برای تأیید باید دقیقاً "{RESTORE_CONFIRMATION_PHRASE}" ارسال شود'),
     password: str | None = Form(None, description="رمز فایل بکاپ (اگر فایل رمز دارد)"),
+    companion: UploadFile | None = File(None),
     file: UploadFile = File(..., description="فایل ZIP بکاپ که از همین صفحه دانلود شده"),
     _user=Depends(require_permission("system.backup")),
 ):
@@ -97,18 +135,25 @@ async def restore_backup(
     پس‌زمینه باز و بررسی می‌شود (رمز، هش همه‌ی فایل‌ها)؛ فقط اگر سالم بود سرویس متوقف و جایگزینی انجام می‌شود و در شکست،
     داده و فایل‌های قبلی برمی‌گردند. وضعیت: GET /backup/restore-status. مجوز system.backup.
     """
-    from app.services.backup_jobs import read_stage_state, save_upload, start_restore_upload
+    from app.services.backup_jobs import save_upload, start_restore_upload
 
     if confirm != RESTORE_CONFIRMATION_PHRASE:
         raise HTTPException(status_code=400, detail=f'برای تأیید، باید دقیقاً عبارت «{RESTORE_CONFIRMATION_PHRASE}» ارسال شود.')
-    stage = read_stage_state() or {}
-    if stage.get("phase") == "staging" or (await asyncio.to_thread(get_restore_status))["is_running"]:
+    if (await asyncio.to_thread(get_restore_status))["is_running"]:
         raise HTTPException(status_code=409, detail="یک بازیابی دیگر در حال اجراست.")
     try:
         path = await save_upload(file)
+        try:
+            second = await save_upload(companion) if companion else None
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     except BackupError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
-    start_restore_upload(path, password or None)
+    try:
+        start_restore_upload(path, password or None, second)
+    except BackupError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
     return {
         "success": True,
         "message": "فایل دریافت شد و در حال بررسی است؛ اگر سالم باشد بازیابی خودکار ادامه پیدا می‌کند و سرویس چند لحظه "

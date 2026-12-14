@@ -26,6 +26,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import file_store as fs
 from app.core import family_rules as rules
 from app.core.deps import get_current_user, require_permission
 from app.core.site_access import get_sites_with_permission
@@ -145,7 +146,7 @@ async def download_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="مدرک یافت نشد")
     safe_name = doc.file_name.encode("ascii", "ignore").decode() or f"document-{doc.id}"
     return Response(
-        content=doc.data,
+        content=await fs.required(doc, "family"),
         media_type=doc.content_type,
         headers={
             "Content-Disposition": f"{'inline' if inline else 'attachment'}; filename=\"{safe_name}\"; filename*=UTF-8''{quote(doc.file_name)}",

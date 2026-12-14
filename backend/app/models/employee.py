@@ -73,6 +73,7 @@ class Employee(Base, TimestampMixin):
     # برای نمایش آواتار کوچک؛ تصویر اصلی با کیفیت بالا همگام‌سازی نمی‌شود.
     # deferred: با select(Employee) بارگذاری نمی‌شود؛ هر جا خوانده می‌شود باید صریحاً
     # undefer(Employee.photo_thumbnail) یا select(Employee.photo_thumbnail) شود (در async، lazy-load خطا می‌دهد).
+    file_ref: Mapped[str | None] = mapped_column(nullable=True)
     photo_thumbnail: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
 
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), nullable=False)

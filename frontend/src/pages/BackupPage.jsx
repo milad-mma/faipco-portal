@@ -17,7 +17,8 @@ import {
 import CloudDownloadOutlinedIcon from "@mui/icons-material/CloudDownloadOutlined";
 import CloudUploadOutlinedIcon from "@mui/icons-material/CloudUploadOutlined";
 import WarningAmberOutlinedIcon from "@mui/icons-material/WarningAmberOutlined";
-import { downloadBackupArchive, fetchRestoreStatus, restoreBackupArchive } from "../api/backup";
+import StorageAudit from "../components/StorageAudit";
+import { downloadStorageArchive, downloadBackupArchive, fetchRestoreStatus, restoreBackupArchive } from "../api/backup";
 import { monoFontSx } from "../theme";
 import BackupScheduleSettings from "../components/BackupScheduleSettings";
 import { useAuth } from "../context/AuthContext";
@@ -46,6 +47,8 @@ export default function BackupPage() {
   const [downloadWarning, setDownloadWarning] = useState("");
   const [downloadError, setDownloadError] = useState("");
 
+  const [second,setSecond]=useState(null);
+  const [storage,setStorage]=useState("");
   const [restoreFile, setRestoreFile] = useState(null);
   const [password, setPassword] = useState("");
   const [confirmText, setConfirmText] = useState("");
@@ -63,7 +66,8 @@ export default function BackupPage() {
     if (!canRestore) return undefined;
     fetchRestoreStatus()
       .then((s) => {
-        if (s.stage?.phase === "failed") setLastRestore({ ok: false, text: `آخرین بازیابی انجام نشد: ${s.stage.message}` });
+        if (s.stage?.phase === "files_done") setLastRestore({ok:true,text:s.stage.message});
+        else if (s.stage?.phase === "failed") setLastRestore({ ok: false, text: `آخرین بازیابی انجام نشد: ${s.stage.message}` });
         else if (s.is_finished) setLastRestore({ ok: true, text: "آخرین بازیابی با موفقیت انجام شد." });
         else if (s.is_failed) setLastRestore({ ok: false, text: "آخرین بازیابی ناموفق بود؛ داده‌ی قبلی سر جایش برگردانده شد." });
       })
@@ -71,17 +75,19 @@ export default function BackupPage() {
     return () => window.clearTimeout(pollTimer.current);
   }, [canRestore]);
 
-  async function handleDownload() {
+  async function handleDownload(filesOnly=false) {
     setDownloadError("");
     setDownloadWarning("");
     setIsDownloading(true);
     try {
-      const blob = await downloadBackupArchive(setDownloadWarning);
+      const {blob,name,storage:partner}=filesOnly ? {blob:await downloadStorageArchive(storage),name:storage} : await downloadBackupArchive(setDownloadWarning);
+      setStorage(partner || "");
+      if (!filesOnly && !partner) setDownloadWarning("نام فایل دوم دریافت نشد. نسخه بک‌اند و تنظیم هدرهای پروکسی را بررسی کنید.");
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
       a.href = url;
-      a.download = `faipco-backup-${stamp}.zip`;
+      a.download = name || `faipco-backup-${stamp}.zip`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -104,6 +110,12 @@ export default function BackupPage() {
     };
     fetchRestoreStatus()
       .then((status) => {
+        if (status.stage?.phase === "staging") { setStageMsg(status.stage.message); next(); return; }
+        if (status.stage?.phase === "files_done") {
+          setRestoreResult({success:true,message:status.stage.message});
+          setIsRestoring(false);
+          return;
+        }
         if (status.stage?.phase === "failed") {
           setRestoreResult({ success: false, message: status.stage.message });
           setIsRestoring(false);
@@ -138,7 +150,7 @@ export default function BackupPage() {
     setIsRestoring(true);
     setUploadPct(0);
     try {
-      await restoreBackupArchive(restoreFile, confirmText, password, setUploadPct);
+      await restoreBackupArchive(restoreFile, confirmText, password, setUploadPct, second);
       setUploadPct(null);
       pollRestoreStatus(MAX_POLL_ATTEMPTS);
     } catch (err) {
@@ -161,6 +173,7 @@ export default function BackupPage() {
         <Alert severity={lastRestore.ok ? "success" : "error"} sx={{ mb: 3 }}>{lastRestore.text}</Alert>
       )}
 
+      {user?.is_superuser && <StorageAudit />}
       {canDownload && (
         <Card variant="outlined" sx={{ p: 3, borderRadius: 3, mb: 3 }}>
           <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
@@ -171,7 +184,7 @@ export default function BackupPage() {
             <li>همه اطلاعیه‌ها (متنی، فیش حقوقی، فیش کارکرد) و آمار بازدید آن‌ها</li>
             <li>همه کاربران، نقش‌ها و مجوزهای دسترسی</li>
             <li>تنظیمات و تاریخچه‌ی همگام‌سازی هر سایت</li>
-            <li>فایل‌های آپلودی اتوماسیون اداری</li>
+            <li>تصاویر، مدارک، پیوست‌ها، رزومه‌ها و نسخه‌های اپ در ZIP جداگانه</li>
             <li>ساختار کامل دیتابیس، نه فقط داده</li>
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
@@ -184,11 +197,15 @@ export default function BackupPage() {
             variant="contained"
             size="large"
             startIcon={isDownloading ? <CircularProgress size={18} color="inherit" /> : <CloudDownloadOutlinedIcon />}
-            onClick={handleDownload}
+            onClick={()=>handleDownload(false)}
             disabled={isDownloading}
           >
-            {isDownloading ? "در حال آماده‌سازی بکاپ..." : "دانلود بکاپ کامل"}
+            {isDownloading ? "در حال آماده‌سازی بکاپ..." : "ساخت دو بکاپ و دانلود دیتابیس"}
           </Button>
+          {storage && <Alert severity="warning" sx={{mt:2}}>
+            برای تکمیل بکاپ، فایل دوم همین نوبت را نیز دانلود کنید.
+            <Button disabled={isDownloading} onClick={()=>handleDownload(true)}>دانلود تصاویر و پیوست‌ها</Button>
+          </Alert>}
         </Card>
       )}
 
@@ -226,14 +243,20 @@ export default function BackupPage() {
           {!restoreResult?.success && (
             <>
               <Alert severity="warning" sx={{ mb: 2 }}>
-                همه‌ی داده‌ها و فایل‌های آپلودی فعلی با محتوای فایل بکاپ جایگزین می‌شود. اول فایل کامل بررسی می‌شود و اگر سالم
-                نباشد هیچ تغییری داده نمی‌شود.
+                برای بازیابی مستقل فقط یک ZIP انتخاب کنید. برای بازیابی هم‌زمان، هر دو ZIP همان نوبت را وارد کنید.
+                بازیابی دیتابیس داده‌های فعلی را جایگزین می‌کند. بازیابی فایل‌ها فقط موارد مفقود را اضافه می‌کند.
+                بکاپ ترکیبی قدیمی ممکن است پوشه اتوماسیون را هم جایگزین کند.
               </Alert>
               <Stack spacing={2}>
                 <Button component="label" variant="outlined" startIcon={<CloudUploadOutlinedIcon />} disabled={isRestoring}>
                   {restoreFile ? restoreFile.name : "انتخاب فایل بکاپ (zip)"}
                   <input type="file" accept=".zip,application/zip" hidden onChange={(e) => setRestoreFile(e.target.files?.[0] || null)} />
                 </Button>
+                <Button component="label" variant="outlined" disabled={isRestoring}>
+                  {second?.name || "انتخاب ZIP دوم برای بازیابی هم‌زمان (اختیاری)"}
+                  <input hidden type="file" accept=".zip,application/zip" onChange={e=>{setSecond(e.target.files?.[0] || null);e.target.value="";}} />
+                </Button>
+                {second && <Button disabled={isRestoring} onClick={()=>setSecond(null)}>حذف فایل دوم از انتخاب</Button>}
                 <TextField
                   label="رمز فایل بکاپ (اگر فایل رمز دارد)"
                   type="password"

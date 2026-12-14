@@ -36,6 +36,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, undefer
 
+from app.services import file_store as fs
 from app.core.document_sanitizer import DocumentRejected, sanitize_document, sanitize_file_name, sniff_content_type
 from app.core.site_access import get_sites_with_permission
 from app.db.session import AsyncSessionLocal
@@ -860,7 +861,7 @@ class NoticeService:
             file_name=sanitize_file_name(file_name, detected)[:160],
             content_type=detected,
             size_bytes=len(content),
-            data=content,
+            file_ref=await fs.save("notices", f"notice-{notice_id}", content, detected),
             uploaded_by_user_id=user.id,
         )
         self.db.add(attachment)

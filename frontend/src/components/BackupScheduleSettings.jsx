@@ -538,7 +538,7 @@ export default function BackupScheduleSettings() {
         <Typography variant="body2" color="text.secondary">
           {settings?.has_archive_password
             ? "فایل‌های بکاپ رمز دارند. برای تغییر، رمز تازه وارد کنید؛ خالی بگذارید تا رمز فعلی بماند."
-            : "فایل‌های بکاپ رمز ندارند. با تعیین رمز، فایل ZIP با AES-256 رمزدار می‌شود (با 7-Zip یا WinRAR باز می‌شود) و هنگام بازیابی همان رمز لازم است."}{" "}
+            : "فایل‌های بکاپ رمز ندارند. با تعیین رمز، هر دو فایل ZIP با AES-256 رمزدار می‌شوند (با 7-Zip یا WinRAR باز می‌شود) و هنگام بازیابی همان رمز لازم است."}{" "}
           رمز را جای امن نگه دارید؛ بدون آن فایل بکاپ قابل بازیابی نیست.
         </Typography>
         {settings?.has_archive_password && (form.archive_password || form.archive_password_clear) && (

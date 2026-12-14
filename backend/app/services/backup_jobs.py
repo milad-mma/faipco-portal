@@ -108,7 +108,8 @@ async def save_upload(file) -> Path:
     """فایل بکاپ آپلودی را تکه‌تکه (بدون خواندن کامل در RAM) در پوشه‌ی خصوصی بازیابی ذخیره می‌کند."""
     from app.services.backup_service import BackupError, _private_dir
 
-    dst = _private_dir() / "upload.zip"
+    from uuid import uuid4
+    dst = _private_dir() / f"upload-{uuid4().hex}.zip"
     try:
         dst.unlink(missing_ok=True)
         with open(dst, "xb") as out:
@@ -124,14 +125,25 @@ async def save_upload(file) -> Path:
     return dst
 
 
-async def _restore_upload(path: Path, password: str | None) -> None:
+async def _restore_upload(path: Path, password: str | None, other: Path | None = None, lock=None) -> None:
     from app.services.backup_archive import ArchiveError, stage_zip
     from app.services.backup_service import BackupError, _restore_staging_dir, schedule_restore
 
     try:
         write_stage_state("staging", "باز کردن فایل و بررسی همه‌ی فایل‌ها…")
+        from app.services.storage_archive import storage_zip, restore_storage
+        if await asyncio.to_thread(storage_zip,path):
+            if other is None:
+                verified = await asyncio.to_thread(restore_storage,path,password)
+                write_stage_state("files_done", f"{len(verified)} فایل بررسی شد و موارد مفقود بازگردانده شد. دیتابیس تغییری نکرد.")
+                return
+            path, other = other, path
+        if other is not None and not await asyncio.to_thread(storage_zip,other):
+            raise ArchiveError("برای بازیابی کامل یک ZIP دیتابیس و یک ZIP فایل‌ها لازم است.")
         result = await asyncio.to_thread(stage_zip, path, _restore_staging_dir(), password)
-        path.unlink(missing_ok=True)
+        if other is not None:
+            verified = await asyncio.to_thread(restore_storage,other,password,result)
+            result["file_count"] = len(verified)
         write_stage_state(
             "scheduled",
             "بکاپ قدیمی (فقط دیتابیس) — بازیابی شروع شد." if result["legacy"]
@@ -139,14 +151,35 @@ async def _restore_upload(path: Path, password: str | None) -> None:
         )
         await asyncio.to_thread(schedule_restore, result["dump"], result["files_dir"])
     except (ArchiveError, BackupError) as e:
-        path.unlink(missing_ok=True)
         write_stage_state("failed", str(e))
     except Exception as e:  # noqa: BLE001
-        path.unlink(missing_ok=True)
         logger.exception("آماده‌سازی بازیابی ناموفق بود")
         write_stage_state("failed", f"آماده‌سازی بازیابی ناموفق بود: {e}")
 
 
-def start_restore_upload(path: Path, password: str | None) -> None:
+    finally:
+        path.unlink(missing_ok=True)
+        if other:
+            other.unlink(missing_ok=True)
+        if lock is not None:
+            lock.close()
+
+
+def start_restore_upload(path: Path, password: str | None, other: Path | None = None) -> None:
+    # Two workers can finish multipart uploads concurrently. Reserve the common
+    # restore staging directory before either can remove its previous contents.
+    import fcntl
+    from app.services.backup_service import BackupError, _private_dir, get_restore_status
+    lock = (_private_dir() / "restore-upload.lock").open("a")
+    try:
+        fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if get_restore_status()["is_running"]:
+            raise BlockingIOError
+    except BlockingIOError:
+        lock.close()
+        path.unlink(missing_ok=True)
+        if other:
+            other.unlink(missing_ok=True)
+        raise BackupError("بازیابی دیگری در حال اجراست.") from None
     write_stage_state("staging", "در صف…")
-    _spawn(_restore_upload(path, password))
+    _spawn(_restore_upload(path, password, other, lock))

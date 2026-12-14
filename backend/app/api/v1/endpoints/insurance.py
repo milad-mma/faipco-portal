@@ -26,6 +26,7 @@ Endpoint های ماژول «بیمه تکمیلی» (پیشوند /insurance).
 
 from datetime import datetime
 from sqlalchemy import select, func
+from app.services import file_store as fs
 from app.services import insurance_periods as periods
 from app.schemas.insurance import ContractIn, InsuranceAction, LegacyContractIn
 
@@ -171,7 +172,7 @@ async def download_document(
     # نام ASCII برای مرورگرهای قدیمی؛ نام کامل UTF-8 در filename*
     safe_name = doc.file_name.encode("ascii", "ignore").decode() or f"document-{doc.id}"
     return Response(
-        content=doc.data,
+        content=await fs.required(doc, "insurance"),
         media_type=doc.content_type,
         headers={
             "Content-Disposition": f"{disposition}; filename=\"{safe_name}\"; filename*=UTF-8''{_url_quote(doc.file_name)}",

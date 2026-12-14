@@ -131,6 +131,7 @@ class MobileAppRelease(Base):
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     # deferred: فایل APK با select(MobileAppRelease) بارگذاری نمی‌شود؛ برای دانلود باید undefer(MobileAppRelease.data) شود
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, deferred=True)
+    file_ref: Mapped[str | None] = mapped_column(nullable=True)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     uploaded_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

@@ -16,6 +16,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, undefer
 
+from app.services import file_store as fs
 from app.core.deps import get_current_user, require_permission
 from app.core.profile_photo_rules import image_media_type
 from app.core.text_normalize import normalize_search_text
@@ -391,7 +392,7 @@ async def list_birthdays_today(
     # photo_thumbnail ستون deferred است؛ فقط «وجود عکس» به‌صورت عبارت SQL خوانده می‌شود
     # (نه بایت‌های حجیم) تا لیست سبک بماند و lazy-load در async پیش نیاید
     stmt = (
-        select(Employee, Site.name, Department.name, Employee.photo_thumbnail.isnot(None))
+        select(Employee, Site.name, Department.name, (Employee.file_ref.isnot(None) | Employee.photo_thumbnail.isnot(None)))
         .join(Site, Site.id == Employee.site_id)
         .outerjoin(Department, Department.id == Employee.department_id)
         .where(
@@ -503,7 +504,8 @@ async def get_birthday_related_photo_thumbnail(
 
     # photo_thumbnail ستون deferred است؛ اینجا خودِ بایت‌ها لازم‌اند، پس صریحاً undefer می‌شود
     employee = await db.get(Employee, employee_id, options=[undefer(Employee.photo_thumbnail)])
-    if employee is None or not employee.photo_thumbnail:
+    photo = await fs.load(employee.file_ref, employee.photo_thumbnail, "employees") if employee else None
+    if not photo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="عکسی برای این پرسنل ثبت نشده است")
     accessible_site_ids = await get_birthday_site_ids(db, current_user, include_hr=True)  # None = همه‌ی سایت‌ها
 
@@ -544,7 +546,7 @@ async def get_birthday_related_photo_thumbnail(
     )
     # پردازش تصویر (Pillow) CPU-bound و همگام است؛ در thread جدا تا حلقه‌ی async بقیه‌ی درخواست‌ها را معطل نکند
     content, media_type = await asyncio.to_thread(
-        add_viewer_watermark, employee.photo_thumbnail, viewer_label_for(current_user, viewer_employee)
+        add_viewer_watermark, photo, viewer_label_for(current_user, viewer_employee)
     )
     return Response(
         content=content,
@@ -572,14 +574,15 @@ async def get_employee_photo_thumbnail(
 
     # photo_thumbnail ستون deferred است؛ اینجا خودِ بایت‌ها لازم‌اند، پس صریحاً undefer می‌شود
     employee = await db.get(Employee, employee_id, options=[undefer(Employee.photo_thumbnail)])
-    if employee is None or not employee.photo_thumbnail:
+    photo = await fs.load(employee.file_ref, employee.photo_thumbnail, "employees") if employee else None
+    if not photo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="عکسی برای این پرسنل ثبت نشده است")
 
     # ستون نگاشت‌شده ممکن است Img (JPEG/PNG) یا ThumbnailImg (GIF) باشد؛ نوع از امضای اول فایل تشخیص داده می‌شود
     # Cache خصوصی مرورگر (۱۰ دقیقه): عکس با Sync دوره‌ای عوض می‌شود و هر بار باز شدن داشبورد نباید دوباره دانلود شود
     return Response(
-        content=employee.photo_thumbnail,
-        media_type=image_media_type(employee.photo_thumbnail),
+        content=photo,
+        media_type=image_media_type(photo),
         headers={"Cache-Control": "private, max-age=600"},
     )
 

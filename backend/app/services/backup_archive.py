@@ -1,15 +1,4 @@
-"""
-فایل بکاپ پرتال: یک ZIP (مثل قبل) که حالا فایل‌های آپلودی اتوماسیون را هم دارد و در صورت تعیین «رمز فایل بکاپ» با
-AES-256 (استاندارد WinZip-AES، قابل باز شدن با 7-Zip/WinRAR) رمزگذاری می‌شود — docs/backup.md.
-
-محتوای ZIP:
-- database.dump  (pg_dump --format=custom با snapshot همان تراکنشی که فهرست فایل‌ها از آن خوانده شد)
-- files/objects/...  فایل‌های اتوماسیون که در دیتابیس به آن‌ها ارجاع شده (به‌جز قرنطینه)
-- manifest.json  (آخرین عضو) حجم و SHA-256 dump و هر فایل
-بکاپ‌های قدیمی (فقط database.dump و manifest قدیمی) هم بازیابی می‌شوند.
-
-ساخت روی دیسک انجام می‌شود (نه در RAM) و فایل‌ها تکه‌تکه کپی و هش می‌شوند.
-"""
+"""Database ZIP and its snapshot-matched storage companion. Legacy combined ZIP support."""
 from __future__ import annotations
 
 import asyncio
@@ -131,7 +120,7 @@ def write_zip(out: Path, password: str | None, dump_path: Path, rows, path_of, m
 
 async def build_archive(*, password: str | None = None) -> dict:
     """
-    یک ZIP بکاپ کامل در پوشه‌ی بکاپ‌ها می‌سازد (فراخواننده Advisory Lock بکاپ را گرفته است).
+    دو ZIP هماهنگ در پوشه‌ی بکاپ‌ها می‌سازد (فراخواننده Advisory Lock بکاپ را گرفته است).
     خروجی: {"path", "filename", "size", "manifest"}. خطا: ArchiveError.
     """
     from sqlalchemy import text
@@ -139,7 +128,6 @@ async def build_archive(*, password: str | None = None) -> dict:
     from app.core.config import get_settings
     from app.db.session import engine
     from app.services.backup_service import _find_pg_binary, _split_db_url, _to_libpq_url
-    from app.services.oa_storage import LocalStorage
 
     _zip_module(password)  # اگر رمز هست و pyzipper نیست، همین اول خطا
     settings = get_settings()
@@ -148,10 +136,13 @@ async def build_archive(*, password: str | None = None) -> dict:
     out_dir = backup_dir()
     work = out_dir / f".work-{set_id}"
     work.mkdir(mode=0o700)
-    filename = f"faipco-backup-{started:%Y%m%d-%H%M%S}.zip"
+    from app.services.storage_migration import inventory
+    from app.services.storage_archive import write_storage
+    stem = f"faipco-backup-{started:%Y%m%d-%H%M%S}-{set_id}"
+    filename = stem + "-database.zip"
+    companion = out_dir / (stem + "-storage.zip")
     final = out_dir / filename
     part = work / "archive.part"
-    storage = LocalStorage()
     try:
         libpq_url, _user, db_password = _split_db_url(_to_libpq_url(settings.DATABASE_URL))
         pg_dump = _find_pg_binary("pg_dump")
@@ -172,12 +163,6 @@ async def build_archive(*, password: str | None = None) -> dict:
                 await trans.rollback()
                 trans = await conn.begin()
             try:
-                rows = (await conn.execute(text(
-                    "SELECT id, storage_key, sha256, size, status, state FROM oa_files WHERE storage_key IS NOT NULL"
-                ))).all()
-            except Exception:  # noqa: BLE001 - پیش از Migration 131 جدول نیست
-                rows = []
-            try:
                 alembic_head = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar()
             except Exception:  # noqa: BLE001
                 alembic_head = None
@@ -187,10 +172,11 @@ async def build_archive(*, password: str | None = None) -> dict:
                 db_size = 0
             if not snapshot:
                 raise ArchiveError("تهیه نسخهٔ همزمان از اطلاعات اتصال ممکن نشد؛ بکاپ را دوباره اجرا کنید.")
+            items = await inventory(conn)
             unavailable = {}
             bundle = await conn.run_sync(export_bundle, settings.DB_CREDENTIALS_ENCRYPTION_KEY, password, unavailable)
             free = shutil.disk_usage(out_dir).free
-            needed = int((db_size * 0.6 + sum(int(r.size or 0) for r in rows)) * 1.3) + 100 * 1024 * 1024
+            needed = int((db_size * 0.6 + sum(int(r.get("size") or 0) for r in items.values())) * 1.3) + 100 * 1024 * 1024
             if free < needed:
                 raise ArchiveError(
                     f"فضای دیسک برای بکاپ کافی نیست (لازم حدود {needed // 2**20} مگابایت، آزاد {free // 2**20} مگابایت)"
@@ -216,11 +202,16 @@ async def build_archive(*, password: str | None = None) -> dict:
             "alembic_head": alembic_head, "pg_dump_version": _pg_dump_version(pg_dump),
             "encrypted": bool(password), "consistency_method": consistency,
         }
-        manifest = await asyncio.to_thread(write_zip, part, password, dump_path, rows, storage.path_of, meta, bundle, unavailable)
+        manifest = await asyncio.to_thread(write_zip, part, password, dump_path, [], None, meta, bundle, unavailable)
+        file_count = await asyncio.to_thread(write_storage,work/"storage.part",password,items,set_id,manifest["database"]["sha256"])
+        os.replace(work/"storage.part",companion)
+        os.chmod(companion,0o600)
         os.replace(part, final)
         os.chmod(final, 0o600)
-        return {"path": final, "filename": filename, "size": final.stat().st_size, "manifest": manifest}
+        return {"path": final, "filename": filename, "size": final.stat().st_size, "manifest": manifest,
+                "storage_path": companion, "storage_count": file_count}
     except BaseException:
+        companion.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
         raise
     finally:
@@ -231,7 +222,7 @@ def remove_old_local(keep_names: set[str]) -> None:
     """فایل‌های بکاپ قدیمی در پوشه‌ی بکاپ‌ها (به‌جز keep_names) پاک می‌شوند؛ نسخه‌ی محلی فقط موقت است."""
     try:
         for name in os.listdir(backup_dir()):
-            if name not in keep_names and rules.parse_filename(name):
+            if name not in keep_names and rules.parse_filename(name) and (datetime.now(timezone.utc).timestamp() - (BACKUP_DIR/name).stat().st_mtime > 86400):
                 (BACKUP_DIR / name).unlink(missing_ok=True)
     except OSError:
         logger.warning("پاک‌سازی فایل‌های موقت بکاپ ناموفق بود", exc_info=True)
@@ -343,6 +334,8 @@ def stage_zip(path: Path, staging: Path, password: str | None) -> dict:
             "dump": staging / rules.DUMP_MEMBER,
             "files_dir": files_dir if manifest is not None and files_dir.is_dir() else None,
             "file_count": manifest["files"]["count"] if manifest else 0,
+            "set_id": manifest.get("set_id") if manifest else None,
+            "database_sha256": manifest["database"]["sha256"] if manifest else None,
             "legacy": manifest is None,
         }
     except RuntimeError as e:

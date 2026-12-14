@@ -27,6 +27,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
+from app.services import file_store as fs
 from app.core.deps import get_current_user, require_permission
 from app.core.ip_allowlist import get_client_ip
 from app.core.site_access import get_sites_with_permission
@@ -319,7 +320,7 @@ async def app_download(db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=404, detail="هنوز نسخه‌ای از اپ بارگذاری نشده است.")
     filename = f"faipco-{release.version_name}.apk"
     return Response(
-        content=release.data,
+        content=await fs.required(release, "android"),
         media_type="application/vnd.android.package-archive",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
@@ -646,7 +647,7 @@ async def upload_release(
             notes=(notes or "").strip() or None,
             file_size=len(data),
             sha256=hashlib.sha256(data).hexdigest(),
-            data=data,
+            file_ref=await fs.save("android", f"portal-{version_name.strip()}-{version_code}", data),
             uploaded_at=datetime.now(timezone.utc),
             uploaded_by_user_id=user.id,
         )

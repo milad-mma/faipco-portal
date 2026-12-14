@@ -1194,8 +1194,12 @@ class SyncService:
         updated = 0
         for employee in result.scalars().all():
             incoming = photo_by_code.get(employee.personnel_code)
-            if incoming is not None and employee.photo_thumbnail != incoming:
-                employee.photo_thumbnail = incoming
+            if incoming is None:
+                continue
+            from app.services import file_store as fs
+            if not await fs.matches(employee.file_ref, employee.photo_thumbnail, incoming):
+                employee.file_ref = await fs.save("employees", "photo", incoming, folder=fs.owner(employee.personnel_code, site_id))
+                employee.photo_thumbnail = None
                 updated += 1
 
         await self.db.flush()

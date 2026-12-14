@@ -201,7 +201,10 @@ async def test_periods_and_scopes(env):
 
 
 @pytest.mark.asyncio
-async def test_renewal_preserves_documents_and_iran_codes(env):
+async def test_renewal_preserves_documents_and_iran_codes(env, tmp_path, monkeypatch):
+    from app.services import file_store
+    from app.services.insurance_service import InsuranceError
+    monkeypatch.setattr(file_store,"root",lambda: tmp_path)
     db, emp, user = env
     await seed_legacy(db, emp)
     old = InsuranceService(db, 1)
@@ -246,14 +249,23 @@ async def test_renewal_preserves_documents_and_iran_codes(env):
     assert len(list(load_workbook(BytesIO(await svc.export_xlsx({1}))).active.values)) == 1
     await p.employee_action(svc, emp, InsuranceAction(action="decline"))
     assert (await svc.my_status(emp))["period"]["declined"]
+    assert (await svc.my_status(emp))["previous"].members[0].document is None
+    with pytest.raises(InsuranceError, match="مدرک جدید"):
+        await svc.save(emp, form(members=[member]))
+    content = b"%PDF-1.4 new policy document %%EOF"
+    evidence = await svc.upload_document(emp,"new.pdf","application/pdf",content)
+    member.update(document_id=evidence.id)
     new = await svc.save(emp, form(members=[member]))
     copied = new.members[0].document.id
+    assert copied == evidence.id
     assert copied != original
     assert not await svc.delete_own_document(original, emp.id)
     general = list(load_workbook(BytesIO(await svc.export_xlsx({1}))).active.values)
     assert general[2][10:12] == ("پدر", "تحت تکفل")
     await svc.save(emp, form(account_number="2"))
-    assert (await svc.get_document_for_download(copied, emp.id)).data == b"test"
+    doc = await svc.get_document_for_download(copied, emp.id)
+    assert doc.data is None and await file_store.required(doc, "insurance") == content
+    assert (await old.get_document_for_download(original, emp.id)).data == b"test"
     assert len((await svc.get_registration(emp.id)).members) == 0
     assert list(load_workbook(BytesIO(await old.export_xlsx({1}))).active.values) == prior
     ev = await db.scalar(select(Activity).where(Activity.contract_id == cid, Activity.kind == "edited"))

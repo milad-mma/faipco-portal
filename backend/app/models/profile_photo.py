@@ -22,6 +22,8 @@ class ProfilePhotoRequest(Base):
     # pending / approved / rejected / cancelled
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
     # فقط برای upload: عکس آماده‌ی نوشتن در کاراوب (JPEG زیر ۱۰۰ کیلوبایت) و عکس کوچک GIF ۸۸×۸۸
+    file_ref: Mapped[str | None] = mapped_column(nullable=True)
+    thumb_ref: Mapped[str | None] = mapped_column(nullable=True)
     image: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     thumbnail: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     image_size: Mapped[int | None] = mapped_column(Integer, nullable=True)

@@ -31,7 +31,7 @@ MAX_ATTEMPTS = len(RETRY_DELAYS_MIN)  # بعد از این تعداد تلاش �
 MAX_QUEUED_ARCHIVES = 3  # حداکثر فایل بکاپ منتظر روی دیسک سرور (قدیمی‌ترین کنار می‌رود)
 
 
-_ARCHIVE_NAME_RE = re.compile(r"faipco-backup-\d{8}-\d{6}\.zip")
+_ARCHIVE_NAME_RE = re.compile(r"faipco-backup-\d{8}-\d{6}(?:-[a-f0-9]{32}-(?:database|storage))?\.zip")
 
 
 def parse_filename_ok(name: str) -> bool:
@@ -52,7 +52,10 @@ def next_retry_at(attempts: int, now: datetime | None = None) -> datetime | None
 def entries_to_drop(entries: list[dict], keep: int = MAX_QUEUED_ARCHIVES) -> list[str]:
     """از فهرست ورودی‌های صف ({"filename", "created_at" ISO})، نام فایل‌هایی که باید کنار بروند (قدیمی‌ترها فراتر از keep)."""
     ordered = sorted(entries, key=lambda e: e.get("created_at") or "", reverse=True)
-    return [e["filename"] for e in ordered[keep:]]
+    def group(name):
+        return re.sub(r"-(database|storage)\.zip$", "", name)
+    keep_groups = set(list(dict.fromkeys(group(e["filename"]) for e in ordered))[:keep])
+    return [e["filename"] for e in ordered if group(e["filename"]) not in keep_groups]
 
 
 def superseded_kinds(entry_created: str, newer_success: dict[str, str]) -> set[str]:

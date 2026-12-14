@@ -76,10 +76,18 @@ class PhotoSyncSafetyTests(unittest.TestCase):
         self.assertEqual(person.photo_thumbnail, b'existing')
         self.assertEqual(db.queries, 0)
     def test_partial_source_updates_only_present_photo(self):
-        present = SimpleNamespace(personnel_code='101', photo_thumbnail=b'old')
+        present = SimpleNamespace(personnel_code='101', file_ref=None, photo_thumbnail=b'old')
         missing = SimpleNamespace(personnel_code='102', photo_thumbnail=b'keep')
-        db = self.run_sync([{'Emp_No': '101', 'ThumbnailImg': b'new'}], [present, missing])
-        self.assertEqual(present.photo_thumbnail, b'new')
+        import tempfile
+        from unittest.mock import patch
+        from app.services import file_store
+        with tempfile.TemporaryDirectory() as tmp, patch.object(file_store,"root",return_value=Path(tmp)):
+            db = self.run_sync([{'Emp_No': '101', 'ThumbnailImg': b'new'}], [present, missing])
+            self.assertIsNone(present.photo_thumbnail)
+            self.assertEqual(file_store.read(present.file_ref),b'new')
+            first=present.file_ref
+            self.run_sync([{'Emp_No':'101','ThumbnailImg':b'new'}],[present,missing])
+            self.assertEqual(first,present.file_ref)
         self.assertEqual(missing.photo_thumbnail, b'keep')
         self.assertEqual(db.flushes, 1)
 

@@ -157,7 +157,9 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
                 continue
             entry["kinds"].pop(kind)
             report.append(f"{R.LABELS[kind]}: با تلاش دوباره رسید ({entry['filename']}) — {msg}")
-            note_success(kind, datetime.fromisoformat(entry["created_at"]))
+            # One successful member cannot supersede a previous complete pair.
+            if not entry["filename"].endswith(("-storage.zip","-database.zip")):
+                note_success(kind, datetime.fromisoformat(entry["created_at"]))
         _save_or_remove(entry)
     for line in report:
         logger.info("صف تلاش دوباره‌ی بکاپ: %s", line)

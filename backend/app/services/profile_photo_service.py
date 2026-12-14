@@ -19,6 +19,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, undefer
 
+from app.services import file_store as fs
 from app.core.profile_photo_rules import PhotoRulesError, prepare_upload
 from app.models.employee import Employee, EmployeeMapping
 from app.models.profile_photo import ProfilePhotoRequest
@@ -135,7 +136,7 @@ class ProfilePhotoService:
     async def _has_photo(self, employee_id: int) -> bool:
         value = (
             await self.db.execute(
-                select(func.coalesce(func.length(Employee.photo_thumbnail), 0)).where(Employee.id == employee_id)
+                select((Employee.file_ref.isnot(None) | Employee.photo_thumbnail.isnot(None))).where(Employee.id == employee_id)
             )
         ).scalar()
         return bool(value)
@@ -191,8 +192,8 @@ class ProfilePhotoService:
             site_id=employee.site_id,
             action=action,
             status="pending",
-            image=image,
-            thumbnail=thumb,
+            file_ref=await fs.save("employees", "request", image, folder=fs.owner(employee.personnel_code,employee.site_id)) if image else None,
+            thumb_ref=await fs.save("employees", "thumb", thumb, folder=fs.owner(employee.personnel_code,employee.site_id)) if thumb else None,
             image_size=len(image) if image else None,
         )
         self.db.add(req)
@@ -219,21 +220,16 @@ class ProfilePhotoService:
             raise ProfilePhotoError("درخواستی در انتظار ندارید")
         pending.status = "cancelled"
         pending.decided_at = datetime.now(timezone.utc)
+        pending.file_ref = pending.thumb_ref = None
         pending.image = None
         pending.thumbnail = None
         await self.db.commit()
 
     async def pending_image(self, employee: Employee) -> bytes | None:
-        row = (
-            await self.db.execute(
-                select(ProfilePhotoRequest.image).where(
-                    ProfilePhotoRequest.employee_id == employee.id,
-                    ProfilePhotoRequest.status == "pending",
-                    ProfilePhotoRequest.action == "upload",
-                )
-            )
-        ).scalar_one_or_none()
-        return row
+        req = await self.db.scalar(select(ProfilePhotoRequest).options(undefer(ProfilePhotoRequest.image)).where(
+            ProfilePhotoRequest.employee_id == employee.id, ProfilePhotoRequest.status == "pending",
+            ProfilePhotoRequest.action == "upload"))
+        return await fs.load(req.file_ref, req.image, "employees") if req else None
 
     # ---------- منابع انسانی ----------
 
@@ -257,7 +253,7 @@ class ProfilePhotoService:
         employees = {}
         if emp_ids:
             result = await self.db.execute(
-                select(Employee, func.coalesce(func.length(Employee.photo_thumbnail), 0))
+                select(Employee, (Employee.file_ref.isnot(None) | Employee.photo_thumbnail.isnot(None)))
                 .options(selectinload(Employee.department), selectinload(Employee.site))
                 .where(Employee.id.in_(emp_ids))
             )
@@ -295,16 +291,13 @@ class ProfilePhotoService:
         return req
 
     async def request_image(self, request_id: int, sites: set[int] | None) -> bytes | None:
-        req = await self._get_for_hr(request_id, sites)
-        return (
-            await self.db.execute(select(ProfilePhotoRequest.image).where(ProfilePhotoRequest.id == req.id))
-        ).scalar_one_or_none()
+        req = await self._get_for_hr(request_id, sites, with_images=True)
+        return await fs.load(req.file_ref, req.image, "employees")
 
     async def current_image(self, request_id: int, sites: set[int] | None) -> bytes | None:
         req = await self._get_for_hr(request_id, sites)
-        return (
-            await self.db.execute(select(Employee.photo_thumbnail).where(Employee.id == req.employee_id))
-        ).scalar_one_or_none()
+        emp = await self.db.get(Employee, req.employee_id, options=[undefer(Employee.photo_thumbnail)])
+        return await fs.load(emp.file_ref, emp.photo_thumbnail, "employees") if emp else None
 
     async def approve(self, request_id: int, sites: set[int] | None, user: User) -> dict:
         req = await self._get_for_hr(request_id, sites, with_images=True)
@@ -328,8 +321,13 @@ class ProfilePhotoService:
         except (TypeError, ValueError) as e:
             raise ProfilePhotoError("کد پرسنلی این کارمند عددی نیست") from e
 
-        image = req.image if req.action == "upload" else None
-        thumb = req.thumbnail if req.action == "upload" else None
+        image = thumb = ref = None
+        if req.action == "upload":
+            image = await fs.load(req.file_ref, req.image, "employees")
+            thumb = await fs.load(req.thumb_ref, req.thumbnail, "employees")
+            if not image or not thumb:
+                raise ProfilePhotoError("فایل عکس در دسترس نیست. ابتدا فایل را بازیابی کنید.")
+            ref = req.file_ref or await fs.save("employees","photo",image,folder=fs.owner(employee.personnel_code,employee.site_id))
         await queue_photo_push(self.db, req, "approved")
         try:
             outcome = await asyncio.to_thread(_write_photo_sync, connection, mapping, emp_no, image, thumb)
@@ -337,7 +335,9 @@ class ProfilePhotoService:
             raise ProfilePhotoError(f"ثبت عکس در دیتابیس منبع ناموفق بود: {e}") from e
 
         # نمایش فوری در پرتال (بدون انتظار برای همگام‌سازی بعدی)
-        employee.photo_thumbnail = image
+        employee.file_ref = ref
+        employee.photo_thumbnail = None
+        req.file_ref = req.thumb_ref = None
         req.status = "approved"
         req.decided_at = datetime.now(timezone.utc)
         req.decided_by_id = user.id
@@ -366,6 +366,7 @@ class ProfilePhotoService:
                 reject_reason=reason[:1000],
                 image=None,
                 thumbnail=None,
+                file_ref=None, thumb_ref=None,
             )
         )
         await self.db.commit()

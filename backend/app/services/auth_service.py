@@ -486,7 +486,7 @@ class AuthService:
                     Department.name,
                     AttendanceMapping.id,
                     LeaveRequestMapping.is_disabled,
-                    Employee.photo_thumbnail.isnot(None),
+                    (Employee.file_ref.isnot(None) | Employee.photo_thumbnail.isnot(None)),
                 )
                 .join(Site, Site.id == Employee.site_id)
                 .outerjoin(Department, Department.id == Employee.department_id)

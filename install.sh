@@ -240,7 +240,8 @@ install_prerequisites() {
 OA_STORAGE_DIR_DEFAULT="/var/lib/faipco/oa-files"
 
 setup_office_automation_files() {
-  log "Office automation: private file storage..."
+  log "Private portal file storage..."
+  install -d -m 700 -o www-data -g www-data /var/lib/faipco/storage
   mkdir -p "${OA_STORAGE_DIR_DEFAULT}"/{tmp,objects,quarantine} /var/lib/faipco/backups
   chown -R www-data:www-data "$(dirname "${OA_STORAGE_DIR_DEFAULT}")"
   chmod 700 "$(dirname "${OA_STORAGE_DIR_DEFAULT}")" "${OA_STORAGE_DIR_DEFAULT}" /var/lib/faipco/backups

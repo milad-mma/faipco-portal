@@ -159,8 +159,7 @@ export function PersonalPeriod({ data, select, edit, confirm, completed }) {
                 اطلاعات دوره قبل برای شما آماده است
               </Typography>
               <Typography variant="body2" sx={{ my: 1 }}>
-                اطلاعات را بررسی کنید. فقط با تأیید نهایی در این دوره ثبت‌نام
-                می‌شوید.
+                اطلاعات هویتی را بررسی کنید. مدارک قرارداد قبلی منتقل نمی‌شوند. برای این دوره مدارک لازم را دوباره بارگذاری کنید.
               </Typography>
               <Stack direction="row" gap={1} flexWrap="wrap">
                 <Button variant="contained" onClick={confirm}>

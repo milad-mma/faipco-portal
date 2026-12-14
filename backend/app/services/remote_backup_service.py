@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # الگوی نام فایل بکاپ؛ گروه ۱ زمان ساخت (UTC) است
-BACKUP_FILENAME_PATTERN = re.compile(r"faipco-backup-(\d{8}-\d{6})\.zip")
+BACKUP_FILENAME_PATTERN = re.compile(r"faipco-backup-(\d{8}-\d{6})(?:-[a-f0-9]{32}-(?:database|storage))?\.zip")
 
 
 class RemoteBackupError(Exception):
@@ -59,7 +59,13 @@ def _files_to_delete_for_retention(
 
     # حالت count: همه به‌جز N مورد جدیدتر حذف می‌شوند
     if mode == "count":
-        return [name for name, _ in dated[retention_count:]]
+        # An incomplete pair does not evict the last good copy.
+        names = {name for name,_ in dated}
+        complete = [n for n,_ in dated if not n.endswith("-storage.zip") and
+                    (not n.endswith("-database.zip") or n[:-13]+"-storage.zip" in names)]
+        obsolete = set(complete[retention_count:])
+        obsolete.update(n[:-13]+"-storage.zip" for n in list(obsolete) if n.endswith("-database.zip"))
+        return [name for name,_ in dated if name in obsolete]
 
     # حالت days: بکاپ‌های قدیمی‌تر از N روز حذف می‌شوند
     cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)

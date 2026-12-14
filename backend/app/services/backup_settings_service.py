@@ -271,7 +271,7 @@ class PermanentDeliveryError(RemoteBackupError):
 async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", user_id: int | None = None,
                                send_to_destinations: bool = True, keep_file: bool = False) -> dict:
     """
-    یک ZIP بکاپ (دیتابیس + فایل‌های آپلودی اتوماسیون، با رمز فایل بکاپ اگر تعیین شده) می‌سازد و به مقصدهای فعال جدا جدا
+    دو ZIP هماهنگ دیتابیس و فایل‌ها (با رمز تعیین‌شده) می‌سازد و به مقصدهای فعال جدا جدا
     می‌فرستد؛ هر مقصد سالم رسیدن فایل را بررسی و Retention خودش را اعمال می‌کند. خرابی یک مقصد مانع بقیه نمی‌شود و
     مقصدهای ناموفق با همان فایل به صف تلاش دوباره می‌روند (services/backup_retry_queue.py). نتیجه در last_run_*.
     فراخواننده Advisory Lock بکاپ را گرفته است. keep_file=True (دانلود) فایل را برای تحویل نگه می‌دارد.
@@ -280,7 +280,6 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
     from app.services import backup_retry_queue as queue
     from app.services.backup_archive import (
         ArchiveError,
-        backup_dir,
         build_archive,
         remove_old_local,
     )
@@ -307,47 +306,42 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
     warning = credential_warning(built["manifest"].get("unreadable_credentials"))
     if warning:
         logger.warning("%s", warning)
-    file_count = built["manifest"]["files"]["count"]
-    local_path: Path = built["path"]
     filename = built["filename"]
     created_at = datetime.now(timezone.utc)
-    sha256 = await asyncio.to_thread(sha256_file, local_path) if kinds else ""
-    results: dict[str, dict] = {}
-    failures: dict[str, str] = {}
-
+    paths = [built["path"], built["storage_path"]]
+    parts, failed = [], set()
+    for local_path in paths:
+        label = "فایل‌ها" if local_path == paths[1] else "دیتابیس"
+        sha256 = await asyncio.to_thread(sha256_file, local_path) if kinds else ""
+        failures = {}
+        for kind in kinds:
+            try:
+                msg = await deliver_to(db, settings, kind, local_path, local_path.name, sha256)
+            except Exception as exc:
+                failed.add(kind)
+                msg = str(exc)[:350] or type(exc).__name__
+                if not isinstance(exc, PermanentDeliveryError):
+                    failures[kind] = msg
+                    msg += " — در صف تلاش دوباره"
+            parts.append(f"{LABELS[kind]} ({label}) — {msg}")
+        if not keep_file:
+            if failures:
+                await asyncio.to_thread(queue.enqueue,local_path,local_path.name,sha256,created_at,failures)
+            else:
+                local_path.unlink(missing_ok=True)
     for kind in kinds:
-        try:
-            msg = await deliver_to(db, settings, kind, local_path, filename, sha256)
-            results[kind] = {"ok": True, "message": msg}
-            queue.note_success(kind, created_at)
-        except PermanentDeliveryError as e:
-            results[kind] = {"ok": False, "message": str(e)[:500]}
-        except Exception as e:  # noqa: BLE001 — خطای هر مقصد جدا ثبت و به صف سپرده می‌شود
-            text = str(e)[:500] or e.__class__.__name__
-            results[kind] = {"ok": False, "message": text + " — در صف تلاش دوباره"}
-            failures[kind] = text
-            logger.error("ارسال بکاپ به %s ناموفق بود: %s", kind, text)
-
-    # فایل یا به صف تلاش دوباره می‌رود، یا (دانلود) برای تحویل می‌ماند، یا پاک می‌شود
-    if failures and not keep_file:
-        try:
-            await asyncio.to_thread(queue.enqueue, local_path, filename, sha256, created_at, failures)
-        except OSError:
-            logger.exception("انتقال بکاپ به صف تلاش دوباره ناموفق بود")
-    await asyncio.to_thread(remove_old_local, {filename} if keep_file else set())
-    if not keep_file:
-        (backup_dir() / filename).unlink(missing_ok=True)
-
-    parts = [f"{LABELS[k]}: {v['message']}" for k, v in results.items()]
+        if kind not in failed:
+            queue.note_success(kind,created_at)
+    await asyncio.to_thread(remove_old_local, {p.name for p in paths})
     if not parts:
-        parts = [f"بکاپ ساخته شد ({file_count} فایل آپلودی، {built['size'] / 2**20:.1f} مگابایت)"]
+        parts.append(f"دو بکاپ ساخته شد ({built['storage_count']} فایل)")
     if warning:
         parts.insert(0, warning)
-    any_failure = any(not v["ok"] for v in results.values())
+    any_failure = bool(failed)
     message = " | ".join(parts)[:2000]
     if trigger != "download":
         settings.last_run_at, settings.last_run_success, settings.last_run_message = (
             datetime.now(timezone.utc), not any_failure, message
         )
         await db.commit()
-    return {"ok": not any_failure, "filename": filename, "message": message, "credential_warning": warning}
+    return {"ok": not any_failure, "filename": filename, "storage_filename": paths[1].name, "message": message, "credential_warning": warning}

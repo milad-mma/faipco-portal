@@ -29,6 +29,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from app.services import file_store as fs
 from app.core.rate_limit import MESSAGE_RATE_LIMIT_SECONDS, check_message_rate_limit, record_message_sent
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -231,7 +232,7 @@ async def download_notice_attachment(
     disposition = "attachment" if download else "inline"
     safe_name = attachment.file_name.encode("ascii", "ignore").decode().replace('"', "") or f"attachment-{attachment.id}"
     return Response(
-        content=attachment.data,
+        content=await fs.required(attachment, "notices"),
         media_type=attachment.content_type,
         headers={
             "Content-Disposition": f"{disposition}; filename=\"{safe_name}\"; filename*=UTF-8''{quote(attachment.file_name)}",

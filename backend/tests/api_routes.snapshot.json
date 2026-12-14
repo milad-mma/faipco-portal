@@ -1,5 +1,5 @@
 {
-  "count": 591,
+  "count": 594,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -110,10 +110,12 @@
     "GET /api/v1/automation/transfer/candidates",
     "GET /api/v1/automation/transfer/history",
     "GET /api/v1/automation/transfer/preview/{employee_id}",
+    "GET /api/v1/backup/companion/{name}",
     "GET /api/v1/backup/export",
     "GET /api/v1/backup/restore-status",
     "GET /api/v1/backup/retry-queue",
     "GET /api/v1/backup/settings",
+    "GET /api/v1/backup/storage-check",
     "GET /api/v1/bank-accounts/admin/employees/{employee_id}/history",
     "GET /api/v1/bank-accounts/admin/export",
     "GET /api/v1/bank-accounts/admin/report",
@@ -374,6 +376,7 @@
     "POST /api/v1/backup/restore",
     "POST /api/v1/backup/retry-queue/run",
     "POST /api/v1/backup/run-now",
+    "POST /api/v1/backup/storage-copy",
     "POST /api/v1/backup/test-destination/{kind}",
     "POST /api/v1/backup/test-ftp",
     "POST /api/v1/backup/test-smb",

@@ -154,7 +154,7 @@ class BirthdayReactionService:
                 Employee.id,
                 # خودِ عکس (حجیم) خوانده نمی‌شود، فقط وجود یا نبود آن،
                 # تا فرانت‌اند بداند درخواست تصویر بزند یا نه.
-                Employee.photo_thumbnail.isnot(None),
+                (Employee.file_ref.isnot(None) | Employee.photo_thumbnail.isnot(None)),
             )
             .join(User, User.id == BirthdayReaction.reactor_user_id)
             .outerjoin(Employee, Employee.id == User.employee_id)

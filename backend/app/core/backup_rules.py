@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 FORMAT_V4 = "faipco-portal-backup-v4"
 
-FILENAME_RE = re.compile(r"faipco-backup-(\d{8}-\d{6})\.zip")
+FILENAME_RE = re.compile(r"faipco-backup-(\d{8}-\d{6})(?:-[a-f0-9]{32}-(?:database|storage))?\.zip")
 
 DUMP_MEMBER = "database.dump"
 MANIFEST_MEMBER = "manifest.json"

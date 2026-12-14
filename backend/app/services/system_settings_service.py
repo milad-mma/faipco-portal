@@ -6,13 +6,13 @@
 و پیام آن، اعلان تغییرات، پیش‌نیازهای دسترسی، تنظیمات تبریک تولد، عکس پس‌زمینه
 ورود، و برندینگ (متن‌ها، لوگوها به‌صورت Base64، تنظیمات جای‌های نمایش و آیکون PWA).
 """
-import base64
 import json
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import file_store as fs
 from app.core.config import get_settings
 from app.models.system_setting import SystemSetting
 from app.services import branding_surfaces
@@ -30,15 +30,15 @@ ANNOUNCEMENT_VERSION_KEY = "announcement_version"
 BIRTHDAY_SEND_TIME_KEY = "birthday_send_time"  # فرمت "HH:MM"
 BIRTHDAY_GREETINGS_ENABLED_KEY = "birthday_greetings_enabled"
 LAST_BIRTHDAY_GREETINGS_DATE_KEY = "last_birthday_greetings_date"  # فرمت شمسی "YYYY-MM-DD"
-LOGIN_BACKGROUND_DATA_KEY = "login_background_data"  # Base64
+LOGIN_BACKGROUND_DATA_KEY = "login_background_data"  # اشاره‌گر فایل یا Base64 قدیمی
 LOGIN_BACKGROUND_CONTENT_TYPE_KEY = "login_background_content_type"
-APP_LOGO_DATA_KEY = "app_logo_data"  # Base64 — لوگوی درون‌برنامه‌ای عمومی (اسپلش، صفحه ورود، نوار بالا، پنل کاربری)
+APP_LOGO_DATA_KEY = "app_logo_data"  # اشاره‌گر فایل یا Base64 قدیمی — لوگوی درون‌برنامه‌ای عمومی (اسپلش، صفحه ورود، نوار بالا، پنل کاربری)
 APP_LOGO_CONTENT_TYPE_KEY = "app_logo_content_type"
-APP_LOGO_SMALL_DATA_KEY = "app_logo_small_data"  # Base64 — نسخه اختصاصی برای اندازه‌های کوچک (نوار بالا، صفحه ورود)
+APP_LOGO_SMALL_DATA_KEY = "app_logo_small_data"  # اشاره‌گر فایل یا Base64 قدیمی — نسخه اختصاصی برای اندازه‌های کوچک (نوار بالا، صفحه ورود)
 APP_LOGO_SMALL_CONTENT_TYPE_KEY = "app_logo_small_content_type"
-PWA_ICON_DATA_KEY = "pwa_icon_data"  # Base64 — آیکون اختصاصی Manifest/صفحه اصلی گوشی
+PWA_ICON_DATA_KEY = "pwa_icon_data"  # اشاره‌گر فایل یا Base64 قدیمی — آیکون اختصاصی Manifest/صفحه اصلی گوشی
 PWA_ICON_CONTENT_TYPE_KEY = "pwa_icon_content_type"
-FAVICON_DATA_KEY = "favicon_data"  # Base64 — آیکون اختصاصی تب مرورگر
+FAVICON_DATA_KEY = "favicon_data"  # اشاره‌گر فایل یا Base64 قدیمی — آیکون اختصاصی تب مرورگر
 FAVICON_CONTENT_TYPE_KEY = "favicon_content_type"
 
 BROWSER_TITLE_KEY = "browser_title"  # عنوان تب مرورگر (document.title) — سراسر پروژه
@@ -94,6 +94,8 @@ class SystemSettingsService:
         """مقدار یک کلید را درج یا به‌روز و بلافاصله commit می‌کند."""
         result = await self.db.execute(select(SystemSetting).where(SystemSetting.key == key))
         row = result.scalar_one_or_none()
+        if fs.is_brand(key):
+            await self.db.execute(delete(SystemSetting).where(SystemSetting.key == "storage.copy."+key))
         if row is None:
             self.db.add(SystemSetting(key=key, value=value))
         else:
@@ -105,6 +107,8 @@ class SystemSettingsService:
         result = await self.db.execute(select(SystemSetting).where(SystemSetting.key == key))
         row = result.scalar_one_or_none()
         if row is not None:
+            if fs.is_brand(key):
+                await self.db.execute(delete(SystemSetting).where(SystemSetting.key == "storage.copy."+key))
             await self.db.delete(row)
             await self.db.commit()
 
@@ -254,8 +258,7 @@ class SystemSettingsService:
 
     # ---------- عکس پس‌زمینه صفحه ورود (قابلیت «تنظیمات سامانه») ----------
     # صفحه ورود قبل از احراز هویت نمایش داده می‌شود، پس Endpoint دریافت این عکس
-    # بدون نیاز به ورود در دسترس است. محتوا مستقیماً Base64 در همان جدول
-    # SystemSetting (نوع Text) ذخیره می‌شود، بدون مسیر ذخیره‌سازی فایل جداگانه.
+    # بدون نیاز به ورود در دسترس است. دادهٔ جدید روی دیسک خصوصی و مسیر آن در تنظیمات ذخیره می‌شود.
 
     async def get_login_background(self) -> tuple[bytes, str] | None:
         """(محتوای باینری، content_type) یا None اگر هنوز چیزی آپلود نشده."""
@@ -263,18 +266,19 @@ class SystemSettingsService:
         if raw is None:
             return None
         content_type = await self._get_raw(LOGIN_BACKGROUND_CONTENT_TYPE_KEY) or "image/jpeg"
-        return base64.b64decode(raw), content_type
+        data = await fs.branding(raw)
+        return (data, content_type) if data else None
 
     async def set_login_background(self, content: bytes, content_type: str) -> None:
-        """عکس پس‌زمینه ورود را Base64 و نوع آن را ذخیره می‌کند."""
-        await self._set_raw(LOGIN_BACKGROUND_DATA_KEY, base64.b64encode(content).decode("ascii"))
+        """عکس پس‌زمینه ورود و نوع آن را ذخیره می‌کند."""
+        await self._set_raw(LOGIN_BACKGROUND_DATA_KEY, await fs.save("branding", "login-background", content, content_type))
         await self._set_raw(LOGIN_BACKGROUND_CONTENT_TYPE_KEY, content_type)
 
     async def delete_login_background(self) -> None:
         """هر دو کلید داده و نوع عکس پس‌زمینه ورود را حذف می‌کند."""
         result = await self.db.execute(
             select(SystemSetting).where(
-                SystemSetting.key.in_([LOGIN_BACKGROUND_DATA_KEY, LOGIN_BACKGROUND_CONTENT_TYPE_KEY])
+                SystemSetting.key.in_([LOGIN_BACKGROUND_DATA_KEY, LOGIN_BACKGROUND_CONTENT_TYPE_KEY, "storage.copy."+LOGIN_BACKGROUND_DATA_KEY])
             )
         )
         for row in result.scalars().all():
@@ -326,7 +330,7 @@ class SystemSettingsService:
             texts[field_name] = await self._get_raw(key) or default
         logos = {}
         for field_name, (data_key, _content_type_key) in self._LOGO_FIELDS.items():
-            logos[f"has_custom_{field_name}"] = await self._get_raw(data_key) is not None
+            logos[f"has_custom_{field_name}"] = await fs.available(await self._get_raw(data_key))
         surfaces = branding_surfaces.merged_surfaces(await self._get_raw(BRANDING_SURFACES_KEY))
         pwa_icon = branding_surfaces.merged_pwa_icon(await self._get_raw(PWA_ICON_SETTINGS_KEY))
         return {**texts, **logos, "surfaces": surfaces, "pwa_icon": pwa_icon}
@@ -401,12 +405,13 @@ class SystemSettingsService:
         if raw is None:
             return None
         content_type = await self._get_raw(content_type_key) or "image/png"
-        return base64.b64decode(raw), content_type
+        data = await fs.branding(raw)
+        return (data, content_type) if data else None
 
     async def set_logo(self, which: str, content: bytes, content_type: str) -> None:
-        """لوگوی داده‌شده را به‌صورت Base64 همراه content_type ذخیره می‌کند."""
+        """لوگوی داده‌شده را در فضای فایل همراه content_type ذخیره می‌کند."""
         data_key, content_type_key = self._LOGO_FIELDS[which]
-        await self._set_raw(data_key, base64.b64encode(content).decode("ascii"))
+        await self._set_raw(data_key, await fs.save("branding", which, content, content_type))
         await self._set_raw(content_type_key, content_type)
 
     async def delete_logo(self, which: str) -> None:

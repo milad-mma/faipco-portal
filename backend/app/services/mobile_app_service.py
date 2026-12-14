@@ -1079,6 +1079,8 @@ async def latest_release_info(db: AsyncSession) -> dict | None:
     row = (
         await db.execute(
             select(
+                MobileAppRelease.file_ref,
+                MobileAppRelease.data.isnot(None).label("legacy_file"),
                 MobileAppRelease.id,
                 MobileAppRelease.version_code,
                 MobileAppRelease.version_name,
@@ -1093,6 +1095,10 @@ async def latest_release_info(db: AsyncSession) -> dict | None:
     ).first()
     if row is None:
         return None
+    if not row.legacy_file:
+        from app.services.file_store import available
+        if not await available(row.file_ref,"android"):
+            return None
     return {
         "id": row.id,
         "version_code": row.version_code,

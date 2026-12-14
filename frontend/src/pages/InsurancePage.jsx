@@ -688,7 +688,7 @@ function PeriodForm({ periodId, select }) {
     fetchMyInsurance(periodId)
       .then((d) => {
         setData(d);
-        fillForm(d.previous || d.registration, d.employee);
+        fillForm(d.previous ? { ...d.previous, members: d.previous.members.map(m => ({ ...m, id: null, document: null, document_id: null, document_rejected_at: null })) } : d.registration, d.employee);
         if (d.previous) setMode("edit");
       })
       .catch((e) =>

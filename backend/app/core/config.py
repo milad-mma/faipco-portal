@@ -97,6 +97,7 @@ class Settings(BaseSettings):
 
     # --- اتوماسیون اداری: فایل‌ها (docs/office-automation.md) ---
     # پوشه‌ی خصوصی فایل‌ها بیرون از پوشه‌ی برنامه (آپدیت پاکش نمی‌کند؛ مالک: کاربر سرویس، دسترسی 0700)
+    STORAGE_DIR: str = "/var/lib/faipco/storage"
     OA_STORAGE_DIR: str = "/var/lib/faipco/oa-files"
     # سوکت clamd (ClamAV محلی)؛ اگر در دسترس نباشد فایل‌ها scan_pending می‌مانند و دوباره امتحان می‌شوند
     OA_CLAMD_SOCKET: str = "/var/run/clamav/clamd.ctl"
