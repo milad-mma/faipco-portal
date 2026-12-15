@@ -35,6 +35,7 @@ export default function UsageLineChart({
   yMax,
   unit = "",
   threshold,
+  axisLabels,
   emptyMessage = "داده‌ای برای نمایش نیست",
 }) {
   const [hoverIndex, setHoverIndex] = useState(null);  // ایندکس نقطه‌ی انتخاب‌شده برای Tooltip؛ null = هیچ
@@ -58,6 +59,9 @@ export default function UsageLineChart({
   const fractionX = (i) => (count === 1 ? 0.5 : i / (count - 1));  // موقعیت افقی نقطه‌ی i به‌صورت کسری از عرض (تک‌نقطه در وسط)
   const yPx = (value) => PLOT_HEIGHT - (Math.min(value, maxValue) / maxValue) * PLOT_HEIGHT;  // تبدیل مقدار به فاصله از بالای ناحیه‌ی رسم (px)؛ مقادیر بیش از سقف بریده می‌شوند
   const step = count === 1 ? 1 : 1 / (count - 1);  // فاصله‌ی کسری بین دو نقطه (عرض ناحیه‌ی Hover هر نقطه)
+  const slots = Math.min(count, axisLabels || 0);
+  const ticksX = new Set(Array.from({ length: slots }, (_, i) =>
+    Math.round(i * (count - 1) / Math.max(1, slots - 1))));
   const labelStep = labelStepFor(count);  // هر چند برچسب یک برچسب روی محور افقی نمایش داده شود
   const single = allSeries.length === 1;  // در حالت تک‌سری ناحیه‌ی زیر خط گرادیان می‌گیرد و راهنمای رنگ نمایش داده نمی‌شود
 
@@ -262,7 +266,7 @@ export default function UsageLineChart({
       {/* برچسب‌های محور افقی دقیقاً زیر نقطه‌ی متناظر؛ فقط هر labelStep برچسب و آخرین برچسب */}
       <Box sx={{ position: "relative", height: 18, mt: 0.75 }} style={{ marginLeft: AXIS_WIDTH }}>
         {labels.map((label, i) =>
-          i % labelStep === 0 || i === count - 1 ? (
+          (axisLabels ? ticksX.has(i) : i % labelStep === 0 || i === count - 1) ? (
             <Typography
               key={i}
               variant="caption"

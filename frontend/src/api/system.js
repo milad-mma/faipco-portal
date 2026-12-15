@@ -97,8 +97,13 @@ export async function fetchUsageStats() {
 }
 
 // GET /system/server-stats؛ خروجی: سری زمانی مصرف CPU، RAM و دیسک سرور
-export async function fetchServerStats() {
-  const { data } = await apiClient.get("/system/server-stats");
+export async function fetchLiveServerStats(signal) {
+  const { data } = await apiClient.get("/system/server-stats/live", { signal, timeout: 4500, background: true });
+  return data;
+}
+
+export async function fetchServerStats(signal) {
+  const { data } = await apiClient.get("/system/server-stats", { signal, background: true });
   return data; // [{ recorded_at, cpu_percent, ram_percent, ram_used_mb, ram_total_mb, disk_percent, disk_used_gb, disk_total_gb }]
 }
 

@@ -3,11 +3,11 @@
  * شامل توابع کمکی تجمیع ساعتی/روزانه، یافتن بیشینه و روند دیسک، کامپوننت داخلی MetricSummary و کامپوننت اصلی ServerStatsCard.
  */
 import { useEffect, useMemo, useState } from "react";
-import { Box, Card, CircularProgress, Grid, LinearProgress, Stack, Tab, Tabs, Typography } from "@mui/material";
+import { Box, Card, CircularProgress, Grid, LinearProgress, Stack, Chip, Typography, useMediaQuery } from "@mui/material";
 import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import DnsOutlinedIcon from "@mui/icons-material/DnsOutlined";
 import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
-import { fetchServerStats } from "../api/system";
+import { fetchServerStats, fetchLiveServerStats } from "../api/system";
 import UsageLineChart from "./UsageLineChart";
 import { gregorianToJalali, JALALI_MONTH_NAMES } from "../utils/jalaliDate";
 import PillTabs from "./PillTabs";
@@ -28,7 +28,7 @@ function aggregateHourly(rawData, metricKey, hoursBack) {
   rawData.forEach((row) => {
     const t = new Date(row.recorded_at).getTime();
     if (t < cutoff) return;
-    const bucketKey = row.recorded_at.slice(0, 13); // تا سطح ساعت
+    const bucketKey = Math.floor((t - new Date(t).getTimezoneOffset() * 60000) / 3600000);
     if (!buckets.has(bucketKey)) buckets.set(bucketKey, { sum: 0, count: 0, timestamp: t });
     const bucket = buckets.get(bucketKey);
     bucket.sum += row[metricKey];
@@ -53,7 +53,7 @@ function aggregateDaily(rawData, metricKey, daysBack) {
     if (t < cutoff) return;
     const { jy, jm, jd } = gregorianToJalali(new Date(row.recorded_at));
     const key = `${jy}-${jm}-${jd}`;
-    if (!buckets.has(key)) buckets.set(key, { sum: 0, count: 0, jm, jd, sortKey: key });
+    if (!buckets.has(key)) buckets.set(key, { sum: 0, count: 0, jm, jd, sortKey: t });
     const bucket = buckets.get(key);
     bucket.sum += row[metricKey];
     bucket.count += 1;
@@ -136,7 +136,7 @@ function MetricSummary({
       />
       {peakValue && (
         <Typography variant="caption" color="text.secondary" display="block">
-          بیشترین مصرف (۷ روز اخیر): <strong>{peakValue}</strong> — {peakLabel}
+          اوج ثبت‌شدهٔ ۷ روز: <strong>{peakValue}</strong> — {peakLabel}
         </Typography>
       )}
       {footnote && (
@@ -149,8 +149,9 @@ function MetricSummary({
 }
 
 const TIME_TABS = [  // بازه‌های زمانی قابل انتخاب برای نمودار
-  { key: "24h", label: "۲۴ ساعت اخیر" },
-  { key: "7d", label: "۷ روز اخیر" },
+  { key: "live", label: "۵ دقیقه" },
+  { key: "24h", label: "۲۴ ساعت" },
+  { key: "7d", label: "۷ روز" },
 ];
 
 /**
@@ -159,18 +160,69 @@ const TIME_TABS = [  // بازه‌های زمانی قابل انتخاب بر�
  * (ساعتی برای ۲۴ ساعت یا روزانه برای ۷ روز) نمایش می‌دهد.
  */
 export default function ServerStatsCard() {
+  const narrow = useMediaQuery("(max-width: 700px)");
   const [rawData, setRawData] = useState(null);  // نمونه‌های مصرف منابع؛ null = در حال بارگذاری
-  const [timeTab, setTimeTab] = useState("24h");  // بازه‌ی نمودار: 24h یا 7d
+  const [timeTab, setTimeTab] = useState("live");
 
-  // دریافت نمونه‌ها هنگام mount؛ در صورت خطا آرایه‌ی خالی
+  const [live, setLive] = useState(null);
+  const [offline, setOffline] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
+
   useEffect(() => {
-    fetchServerStats()
-      .then(setRawData)
-      .catch(() => setRawData([]));
+    let controller, timer, historyAt = 0;
+    function stop() {
+      clearTimeout(timer);
+      controller?.abort();
+    }
+    function resume() {
+      stop();
+      if (document.hidden) return;
+      controller = new AbortController();
+      const { signal } = controller;
+      setLive(null);
+      setOffline(false);
+      async function poll() {
+        if (signal.aborted || document.hidden) return;
+        const started = Date.now();
+        if (started >= historyAt) {
+          historyAt = started + 600000;
+          fetchServerStats(signal).then(rows => {
+            if (signal.aborted) return;
+            setRawData(rows);
+            setHistoryFailed(false);
+          }).catch(() => {
+            if (signal.aborted) return;
+            setHistoryFailed(true);
+            historyAt = Date.now() + 60000;
+          });
+        }
+        try {
+          const next = await fetchLiveServerStats(signal);
+          if (signal.aborted) return;
+          setLive(next);
+          setOffline(false);
+        } catch {
+          if (signal.aborted) return;
+          setOffline(true);
+        }
+        if (!signal.aborted) timer = setTimeout(poll, Math.max(500, 5000 - (Date.now() - started)));
+      }
+      poll();
+    }
+    document.addEventListener("visibilitychange", resume);
+    resume();
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", resume);
+    };
   }, []);
 
-  const latest = rawData && rawData.length > 0 ? rawData[rawData.length - 1] : null;  // آخرین نمونه = وضعیت همین لحظه
-
+  const latest = live?.sample;
+  const recent = live?.recent;
+  const clock = iso => new Date(iso).toLocaleTimeString("fa-IR", { hour12: false });
+  const fa = n => n.toLocaleString("fa-IR", { maximumFractionDigits: 1 });
+  const period = recent?.seconds >= 300 ? "۵ دقیقه" : fa(recent?.seconds ?? 0) + " ثانیه";
+  const updated = latest ? clock(latest.recorded_at) : "";
   // بیشینه‌ی مصرف هر شاخص در کل نمونه‌ها
   const peaks = useMemo(() => {
     if (!rawData || rawData.length === 0) return null;
@@ -182,6 +234,11 @@ export default function ServerStatsCard() {
 
   // داده‌ی نمودار یک شاخص بر اساس بازه‌ی انتخاب‌شده (تجمیع ساعتی یا روزانه)
   function chartFor(metricKey) {
+    if (timeTab === "live") {
+      return (live?.trend || []).map(([at, cpu, ram]) => ({
+        label: clock(at), value: metricKey === "cpu_percent" ? cpu : ram,
+      }));
+    }
     if (!rawData) return null;
     return timeTab === "24h" ? aggregateHourly(rawData, metricKey, 24) : aggregateDaily(rawData, metricKey, 7);
   }
@@ -195,28 +252,27 @@ export default function ServerStatsCard() {
         </Typography>
       </Stack>
 
-      {/* بارگذاری / بدون داده / محتوای اصلی */}
-      {rawData === null ? (
-        <Stack alignItems="center" justifyContent="center" sx={{ height: 160 }}>
-          <CircularProgress size={28} />
-        </Stack>
-      ) : rawData.length === 0 ? (
-        <Typography variant="body2" color="text.secondary">
-          هنوز داده‌ای ثبت نشده — تا ۱۰ دقیقه دیگر اولین نمونه ثبت می‌شود.
-        </Typography>
-      ) : (
-        <>
-          {/* سه کارت خلاصه: CPU، RAM و دیسک (دیسک به‌جای بیشینه، روند پر شدن را نشان می‌دهد) */}
-          <Grid container spacing={2} sx={{ mb: 3 }}>
+      <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap" sx={{ mb: 2 }}>
+        <Chip size="small" variant="outlined" color={offline ? "warning" : latest ? "success" : "default"}
+          label={offline ? "ارتباط قطع است" : latest ? "زنده · هر ۵ ثانیه" : "در انتظار نمونه"} />
+        {updated && <Typography variant="caption" color="text.secondary">
+          {offline ? "آخرین دادهٔ دریافتی" : "زمان نمونه"} · {updated}
+        </Typography>}
+        {!offline && live?.backup_or_files && <Chip size="small" color="info" label="بکاپ یا عملیات فایل" />}
+        {!offline && live?.auto_sync && <Chip size="small" color="info" label="بررسی یا اجرای همگام‌سازی خودکار" />}
+      </Stack>
+      {latest ? (
+        <Grid container spacing={2} sx={{ mb: 3 }}>
             <Grid item xs={12} sm={4}>
               <MetricSummary
                 icon={<MemoryOutlinedIcon fontSize="small" color="action" />}
                 title="پردازنده (CPU)"
-                currentValue={`${latest.cpu_percent}٪`}
-                currentLabel="مصرف همین لحظه"
+                currentValue={`${fa(latest.cpu_percent)}٪`}
+                currentLabel={`میانگین ${period} اخیر · ${fa(recent.cpu)}٪`}
+                footnote={`اوج ${period} اخیر · ${fa(recent.peak)}٪ در ${clock(recent.peak_at)}`}
                 currentPercent={latest.cpu_percent}
                 color="#3A6EA5"
-                peakValue={peaks?.cpu ? `${peaks.cpu.cpu_percent}٪` : null}
+                peakValue={peaks?.cpu ? `${fa(peaks.cpu.cpu_percent)}٪` : null}
                 peakLabel={peaks?.cpu ? formatDateTimeFa(peaks.cpu.recorded_at) : ""}
               />
             </Grid>
@@ -224,11 +280,11 @@ export default function ServerStatsCard() {
               <MetricSummary
                 icon={<MemoryOutlinedIcon fontSize="small" color="action" />}
                 title="حافظه (RAM)"
-                currentValue={`${(latest.ram_used_mb / 1024).toFixed(1)} از ${(latest.ram_total_mb / 1024).toFixed(1)} گیگابایت`}
-                currentLabel={`${latest.ram_percent}٪ استفاده‌شده`}
+                currentValue={`${fa(latest.ram_used_mb / 1024)} از ${fa(latest.ram_total_mb / 1024)} گیگابایت`}
+                currentLabel={`${fa(latest.ram_percent)}٪ استفاده‌شده · میانگین ${period} اخیر ${fa(recent.ram)}٪`}
                 currentPercent={latest.ram_percent}
                 color="#2F855A"
-                peakValue={peaks?.ram ? `${peaks.ram.ram_percent}٪` : null}
+                peakValue={peaks?.ram ? `${fa(peaks.ram.ram_percent)}٪` : null}
                 peakLabel={peaks?.ram ? formatDateTimeFa(peaks.ram.recorded_at) : ""}
               />
             </Grid>
@@ -236,8 +292,8 @@ export default function ServerStatsCard() {
               <MetricSummary
                 icon={<StorageOutlinedIcon fontSize="small" color="action" />}
                 title="فضای دیسک"
-                currentValue={`${latest.disk_used_gb.toFixed(0)} از ${latest.disk_total_gb.toFixed(0)} گیگابایت`}
-                currentLabel={`${latest.disk_percent}٪ پر شده — ${(latest.disk_total_gb - latest.disk_used_gb).toFixed(0)} گیگابایت آزاد`}
+                currentValue={`${fa(latest.disk_used_gb)} از ${fa(latest.disk_total_gb)} گیگابایت`}
+                currentLabel={`${fa(latest.disk_percent)}٪ پر شده — ${fa(latest.disk_free_gb)} گیگابایت آزاد`}
                 currentPercent={latest.disk_percent}
                 color="#C97A2B"
                 footnote={diskTrend(rawData)}
@@ -245,8 +301,14 @@ export default function ServerStatsCard() {
             </Grid>
           </Grid>
 
-          {/* انتخاب بازه‌ی زمانی نمودار */}
-<PillTabs
+      ) : (
+        <Stack alignItems="center" sx={{ py: 2 }}>
+          {offline ? "دادهٔ زنده در دسترس نیست. تلاش مجدد خودکار است." : <CircularProgress size={24} />}
+        </Stack>
+      )}
+      {historyFailed && <Typography color="warning.main" variant="body2">به‌روزرسانی سوابق انجام نشد.</Typography>}
+      <>
+          <PillTabs
             value={timeTab}
             onChange={setTimeTab}
             tabs={TIME_TABS.map((t) => ({ key: t.key, label: t.label }))}
@@ -256,9 +318,13 @@ export default function ServerStatsCard() {
           {/* نمودار مشترک CPU و RAM (هر دو درصد) با محور ثابت ۰ تا ۱۰۰٪ و خط هشدار ۸۰٪.
               دیسک نمودار ندارد؛ روند و تخمین پر شدنش در کارت خلاصه‌ی دیسک نمایش داده می‌شود. */}
           <Typography variant="caption" color="text.secondary" gutterBottom display="block">
-            روند مصرف پردازنده و حافظه (میانگین {timeTab === "24h" ? "هر ساعت" : "هر روز"})
+            {timeTab === "live" ? "پردازنده و حافظه · نمونه‌های ۵ ثانیه‌ای" :
+              `روند مصرف پردازنده و حافظه · میانگین ${timeTab === "24h" ? "ساعتی" : "روزانه"}`}
           </Typography>
           <UsageLineChart
+            key={timeTab}
+            axisLabels={narrow ? 3 : 7}
+            emptyMessage={timeTab === "live" ? (offline ? "دادهٔ زنده در دسترس نیست" : "در انتظار اولین نمونه") : "هنوز سابقه‌ای برای این بازه ثبت نشده است"}
             series={[
               { name: "پردازنده (CPU)", color: "#3A6EA5", data: chartFor("cpu_percent") || [] },
               { name: "حافظه (RAM)", color: "#2F855A", data: chartFor("ram_percent") || [] },
@@ -267,8 +333,7 @@ export default function ServerStatsCard() {
             unit="٪"
             threshold={{ value: 80, label: "۸۰٪" }}
           />
-        </>
-      )}
+      </>
     </Card>
   );
 }

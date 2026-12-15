@@ -29,6 +29,7 @@ from app.core.request_context import (
 from app.services import error_log_service
 
 from app.core.config import get_settings
+from app.services.live_resources import monitor
 from app.core.scheduler import start_scheduler, stop_scheduler
 from app.api.v1.router import api_router
 from app.services.usage_stats_service import flush_usage, record_usage
@@ -79,7 +80,7 @@ async def lifespan(app: FastAPI):
     await start_scheduler()
     release_bus.start()
     try:
-        async with storage_worker():
+        async with storage_worker(), monitor():
             yield
     finally:
         await release_bus.stop()
@@ -129,7 +130,8 @@ async def request_context_middleware(request: Request, call_next):
       کاربر اضافه نمی‌کند.
     """
     # فقط درخواست‌های API دارای هدر Authorization شمارش می‌شوند
-    if request.url.path.startswith(settings.API_V1_PREFIX) and "authorization" in request.headers:
+    if (request.url.path.startswith(settings.API_V1_PREFIX) and "authorization" in request.headers
+            and request.url.path != settings.API_V1_PREFIX + "/system/server-stats/live"):
         record_usage()
 
     sid_token = current_session_sid.set(None)

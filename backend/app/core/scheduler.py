@@ -370,7 +370,8 @@ async def _record_server_stats_job() -> None:
                 elapsed_minutes = (now - last_recorded).total_seconds() / 60
                 if elapsed_minutes < SERVER_STATS_SAMPLE_INTERVAL_MINUTES:
                     return  # هنوز وقتش نشده
-            await record_server_stats(db)
+            seconds = (now - last_recorded).total_seconds() if last_recorded else 600
+            await record_server_stats(db, seconds)
         finally:
             await _advisory_unlock(db, _SERVER_STATS_LOCK_KEY)
 

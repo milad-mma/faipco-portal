@@ -190,6 +190,14 @@ async def usage_stats(
     ]
 
 
+@router.get("/server-stats/live")
+async def live_server_stats(response: Response, db: AsyncSession = Depends(get_db),
+                            _user=Depends(require_permission("system.backup"))):
+    from app.services.live_resources import live_report
+    response.headers["Cache-Control"] = "private, no-store"
+    return await live_report(db)
+
+
 @router.get("/server-stats")
 async def server_stats(
     db: AsyncSession = Depends(get_db),

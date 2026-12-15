@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delay", [0, 6])
-async def test_scheduled_retention(delay):
+async def test_scheduled_retention(delay, monkeypatch):
     url = os.getenv("RETENTION_TEST_URL")
     if not url:
         pytest.skip("Use a local faipco_retention_test database at migration 173")
@@ -29,6 +29,13 @@ async def test_scheduled_retention(delay):
         outer = await conn.begin()
         factory = async_sessionmaker(conn, join_transaction_mode="create_savepoint", expire_on_commit=False)
         now = datetime.now(timezone.utc).replace(microsecond=0)
+        # Keep the exact expiry boundary fixed even if setup crosses a second.
+        class FixedClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz)
+        monkeypatch.setattr(api, "datetime", FixedClock)
+
         async def sql(s):
             return await conn.execute(text(s), {"t": now})
         async def ids(table):
@@ -124,7 +131,6 @@ async def test_scheduled_retention(delay):
                 assert await rt.run_due(db,"portal",now.replace(hour=0,minute=0)) is None
                 assert len(await ids("presence_sessions")) == 10
             expected = {"portal":1,"work":1,"android":1,"errors":2,"sync":1,"issues":3,"dispatch":2}
-            now = datetime.now(timezone.utc).replace(microsecond=0)
             clock = now.astimezone(rt.TEHRAN).strftime("%H:%M")
             async with factory() as db, db.begin():
                 for k, rule in rt.RULES.items():

@@ -1,5 +1,5 @@
 {
-  "count": 594,
+  "count": 595,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -310,6 +310,7 @@
     "GET /api/v1/system/mobile-app-feature",
     "GET /api/v1/system/pwa-icon/{variant}.png",
     "GET /api/v1/system/server-stats",
+    "GET /api/v1/system/server-stats/live",
     "GET /api/v1/system/sms-settings",
     "GET /api/v1/system/smtp-settings",
     "GET /api/v1/system/update-status",
