@@ -1,120 +1,304 @@
-> آدرس‌ها و مشخصات حساب در این راهنما نمونه هستند. پیش از اجرای دستورها، مقادیر محیط خود را جایگزین کنید.
+<div align="center">
+  <img src="frontend/public/icons/icon-192.png" width="88" height="88" alt="فایپکو">
+  <h1>FAIPCO Portal</h1>
+  <p dir="rtl">پرتال سازمانی فایپکو برای خدمات پرسنلی، حضور و غیاب و اتوماسیون اداری</p>
+  <p dir="rtl">
+    <a href="https://github.com/milad-mma/faipco-portal/releases/latest">آخرین انتشار</a> ·
+    <a href="docs/deployment.md">راهنمای استقرار</a> ·
+    <a href="docs/storage-174-fa.md">بکاپ و بازیابی</a> ·
+    <a href="docs/development.md">توسعهٔ محلی</a>
+  </p>
+</div>
 
-# FAIPCO Portal
+## نصب
 
-پرتال سازمانی برای مدیریت پرسنل، اطلاعیه‌ها (متنی، فیش حقوقی، فیش کارکرد)،
-دسترسی‌ها (RBAC)، حضور مبتنی بر GPS، پیام تبریک تولد خودکار، و اتصال به
-دیتابیس‌های چندگانه‌ی سایت‌های مختلف یک سازمان (چند کارخانه/شعبه، هرکدام با
-ساختار دیتابیس پرسنلی متفاوت).
+روی **Ubuntu Server 22.04 یا 24.04** با دسترسی `sudo` و ابزار `curl`، یکی از روش‌های زیر را اجرا کنید. مسیر پیش‌فرض نصب `/var/www/html` است.
 
-**پشته فناوری**: FastAPI (Async) + PostgreSQL در بک‌اند، React + MUI (RTL) در
-فرانت‌اند، PWA با Web Push. جزئیات کامل در [`docs/architecture.md`](docs/architecture.md).
-
-## نصب روی سرور (Production)
-
-روی یک Ubuntu Server (22.04 یا 24.04)، با دسترسی root:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh | sudo bash
-```
-
-برای HTTPS مستقیم روی VPS با صدور و تمدید خودکار گواهی:
+### نصب سریع
 
 ```bash
-sudo bash install.sh --ssl --domain portal.example.com
+curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
 ```
 
-یا با آرگومان‌های دلخواه — **اگر یک Reverse Proxy خارجی برای SSL دارید،
-حتماً `--reverse-proxy-ip` را هم بدهید** (یک یافته امنیتی واقعی، نه یک
-احتیاط نظری — جزئیات در [`docs/deployment.md`](docs/deployment.md)):
+نصب‌کننده از `main` دریافت می‌شود. نصب تازه به‌طور پیش‌فرض آخرین انتشار پایدار GitHub را نصب می‌کند.
+
+> [!IMPORTANT]
+> در نصب تازه، پیش از باز کردن دسترسی عمومی، رمز پیش‌فرض مدیر را تغییر دهید. برای تعیین رمز هنگام نصب، بخش «مدیر اولیه و مسیر سفارشی» را باز کنید.
+
+### نصب با دامنه
+
+دامنهٔ `portal.example.com` و IP نمونهٔ `192.0.2.10` را با مقادیر خودتان جایگزین کنید.
+
+**پشت پراکسی معکوس** — اگر گواهی روی پراکسی است، IP مبدأ اتصال پراکسی به سرور پرتال را وارد کنید.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh -o install.sh
-sudo bash install.sh --domain portal.example.org --admin-username admin --reverse-proxy-ip <IP-پروکسی>
+curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash -s -- \
+  --domain portal.example.com --reverse-proxy-ip 192.0.2.10
 ```
 
-همین دستور برای **آپدیت** نصب موجود هم استفاده می‌شود (خودکار تشخیص داده
-می‌شود). علاوه بر خط‌فرمان، از داخل پنل هم (منوی «بررسی و اعمال آپدیت»، فقط
-Admin) می‌توانید نسخه فعلی را با GitHub مقایسه و آپدیت را مستقیم اجرا کنید —
-جزئیات کامل، همه آرگومان‌ها، و نکات SSL در [`docs/deployment.md`](docs/deployment.md).
-
-## اجرای محلی (Development)
+**HTTPS مستقیم** — اگر دامنه به خود سرور اشاره می‌کند و پورت‌های ۸۰ و ۴۴۳ در دسترس‌اند، صدور و تمدید گواهی را به نصب‌کننده بسپارید.
 
 ```bash
-# Backend
-cd backend && python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env   # کلیدها را طبق docs/development.md تنظیم کنید
-alembic upgrade head
-uvicorn app.main:app --reload
-
-# Frontend (در یک ترمینال دیگر)
-cd frontend && npm ci && npm run dev
+curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash -s -- \
+  --ssl --domain portal.example.com
 ```
 
-راهنمای کامل (متغیرهای `.env`، Migration ها، Seed اولیه، تست سریع API) در
-[`docs/development.md`](docs/development.md).
+<details dir="rtl">
+<summary><strong>مدیر اولیه و مسیر سفارشی</strong></summary>
 
-**تغییرات نسخه v9 در اعلان‌های PWA:** [`docs/pwa-update-feedback-v9.md`](docs/pwa-update-feedback-v9.md)
+این مثال برای نصب تازه است. رمز در ترمینال نمایش داده نمی‌شود. مسیر جدید باید خالی باشد. اگر قصد نصب با دامنه دارید، گزینه‌های یکی از دو روش بالا را به فرمان `sudo` داخل این مثال اضافه کنید.
 
-**اصلاح امنیت و ارسال اعلان نسخه 9.3.3:** [`docs/push-notifications-v9.3.3.md`](docs/push-notifications-v9.3.3.md)
+<div dir="ltr">
 
-## مستندات کامل
+```bash
+(
+  set -e
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh -o "$installer"
+  bash -n "$installer"
+  read -rsp 'Admin password: ' FAIPCO_ADMIN_PASSWORD
+  echo
+  test -n "$FAIPCO_ADMIN_PASSWORD"
+  export FAIPCO_ADMIN_PASSWORD
+  sudo --preserve-env=FAIPCO_ADMIN_PASSWORD bash "$installer" \
+    --admin-username portaladmin --install-dir /opt/faipco-portal
+)
+```
 
-| سند | موضوع |
+</div>
+
+این مثال به مجوز حفظ متغیر محیطی در `sudo` نیاز دارد. برای ارتقا، همان مسیر را به `--install-dir` بدهید. اجرای مجدد نصب‌کننده رمز مدیر موجود را عوض نمی‌کند.
+
+</details>
+
+## آپدیت
+
+ابتدا از **دیتابیس و فایل‌ها** بکاپ بگیرید و هر دو ZIP با شناسهٔ یکسان را نگه دارید. تغییرات محلی فایل‌های تحت کنترل Git هنگام نصب ممکن است جایگزین شوند.
+
+**از پنل** — با حساب مدیر اصلی وارد «بررسی و اعمال آپدیت» شوید. مقصد را بررسی کنید، رمز حساب و عبارت تأیید را وارد کنید و نتیجهٔ نهایی را در گزارش همان صفحه ببینید.
+
+**از ترمینال** — برای نصب موجود در مسیر پیش‌فرض، دستور زیر کانال ذخیره‌شدهٔ سرور را حفظ می‌کند.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
+```
+
+| محیط | کانال پیشنهادی | مقصد |
+|---|---|---|
+| سرور اصلی | `tag` | آخرین Release پایدار GitHub |
+| سرور تست | `branch` | آخرین کامیت شاخهٔ انتخاب‌شده، معمولاً `main` |
+
+<details dir="rtl">
+<summary><strong>بررسی نسخهٔ فعلی و مقصد آپدیت بدون نصب</strong></summary>
+
+در مسیر نصب موجود، فرمان زیر کامیت فعلی، کانال و نسخهٔ قابل نصب را نشان می‌دهد. برای استعلام مقصد، دسترسی به GitHub لازم است.
+
+<div dir="ltr">
+
+```bash
+(
+  set -e
+  cd /var/www/html
+  git log -1 --oneline
+  git status --short --untracked-files=no
+  channel=$(sed -n 's/^UPDATE_CHANNEL=//p' backend/.env | head -n 1)
+  branch=$(sed -n 's/^UPDATE_BRANCH=//p' backend/.env | head -n 1)
+  printf 'Channel: %s | Branch: %s\n' "${channel:-tag}" "${branch:-main}"
+  bash install.sh --resolve-update "${channel:-tag}" "$(git remote get-url origin)" "${branch:-main}"
+)
+```
+
+</div>
+
+خروجی خط آخر نام تگ یا شاخه و شناسهٔ کامیت مقصد است. اگر تغییرات محلی دارید، پیش از آپدیت آن‌ها را بررسی کنید.
+
+</details>
+
+<details dir="rtl">
+<summary><strong>انتخاب صریح کانال برای نصب یا آپدیت</strong></summary>
+
+انتخاب کانال در `backend/.env` ذخیره می‌شود و روی آپدیت‌های بعدی هم اثر دارد. اگر کانال فعلی درست است، از دستور معمول آپدیت استفاده کنید.
+
+**سرور اصلی** — ارسال تگ به‌تنهایی کافی نیست. باید Release پایدار منتشر شود. در نبود انتشار معتبر، نصب متوقف می‌شود.
+
+<div dir="ltr">
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo env FAIPCO_UPDATE_CHANNEL=tag bash
+```
+
+</div>
+
+**سرور تست** — این دستور کانال شاخه را فعال و `main` را انتخاب می‌کند.
+
+<div dir="ltr">
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo env FAIPCO_UPDATE_CHANNEL=branch bash -s -- --branch main
+```
+
+</div>
+
+اگر نسخهٔ سرور تست از انتشار پایدار جلوتر باشد، نصب‌کننده بازگشت به کامیت قدیمی‌تر را متوقف می‌کند. برای ارتقای نخست از نصب‌کننده‌های قدیمی، [راهنمای ارتقا](docs/update-176-2-fa.md) را بخوانید.
+
+</details>
+
+<details dir="rtl">
+<summary><strong>بررسی سلامت و مشاهدهٔ گزارش‌ها</strong></summary>
+
+برای نصب در مسیر پیش‌فرض، پس از پایان عملیات اجرا کنید.
+
+<div dir="ltr">
+
+```bash
+(
+  set -e
+  cd /var/www/html
+  git log -1 --oneline
+  systemctl is-active faipco-backend
+  curl -fsS http://127.0.0.1:8000/api/health
+  echo
+  cd backend
+  sudo -u www-data .venv/bin/alembic current
+  sudo -u www-data .venv/bin/python -m app.storage_admin check
+)
+```
+
+</div>
+
+کامیت را با نسخهٔ مقصد تطبیق دهید. سرویس باید `active` و نسخهٔ دیتابیس در وضعیت `head` باشد. در گزارش فایل‌ها، `missing`، `damaged` و `unlinked` را بررسی کنید. دستور `check` فایلی را حذف نمی‌کند.
+
+<div dir="ltr">
+
+```bash
+sudo tail -n 80 /var/log/faipco-install.log
+sudo journalctl -u faipco-backend -n 80 --no-pager
+```
+
+</div>
+</details>
+
+## مرجع نصب‌کننده
+
+<details dir="rtl">
+<summary><strong>۸ آرگومان نصب و متغیرهای محیطی</strong></summary>
+
+| آرگومان | کاربرد و مقدار پیش‌فرض | متغیر محیطی |
+|---|---|---|
+| `--domain` | دامنه بدون پروتکل، مانند `portal.example.com` | `FAIPCO_DOMAIN` |
+| `--ssl` | فعال‌سازی HTTPS مستقیم، در نصب تازه همراه دامنه | ندارد |
+| `--reverse-proxy-ip` | IP پراکسی، ناسازگار با `--ssl` | `FAIPCO_REVERSE_PROXY_IP` |
+| `--admin-username` | نام مدیر اولیه، پیش‌فرض `admin` | `FAIPCO_ADMIN_USERNAME` |
+| `--admin-password` | رمز مدیر اولیه، برای نصب تازه مقدار اختصاصی تعیین کنید | `FAIPCO_ADMIN_PASSWORD` |
+| `--install-dir` | مسیر نصب، پیش‌فرض `/var/www/html` | `FAIPCO_INSTALL_DIR` |
+| `--repo` | مخزن نصب تازه، پیش‌فرض [مخزن فایپکو](https://github.com/milad-mma/faipco-portal) | `FAIPCO_REPO_URL` |
+| `--branch` | نام شاخه، پیش‌فرض `main` | `FAIPCO_BRANCH` |
+
+کانال با `FAIPCO_UPDATE_CHANNEL` انتخاب می‌شود. در نبود آن، نصب‌کننده `UPDATE_CHANNEL` را از `backend/.env` می‌خواند. پیش‌فرض `tag` است. تعیین `--branch` به‌تنهایی کانال را تغییر نمی‌دهد. در نصب موجود، آدرس مخزن از `origin` خوانده می‌شود.
+
+</details>
+
+<details dir="rtl">
+<summary><strong>۲ فرمان ویژهٔ بررسی و اجرای آپدیت</strong></summary>
+
+- `--resolve-update CHANNEL REPO BRANCH [INSTALLED_SHA]` مقصد را بدون نصب بررسی می‌کند. در کانال شاخه، ارسال شناسهٔ فعلی امکان تشخیص تگ متناظر با نسخهٔ نصب‌شده را فراهم می‌کند.
+- `--panel-target CHANNEL REF SHA` برای اجرای مقصد تأییدشدهٔ پنل است. پنل نام تگ یا شاخه و شناسهٔ کامل کامیت را ارسال می‌کند. این حالت آرگومان اضافه نمی‌پذیرد.
+
+</details>
+
+## مستندات
+
+<details>
+<summary><strong>بکاپ، بازیابی و محل فایل‌ها</strong></summary>
+
+[مراحل انتقال و بازیابی](docs/storage-174-fa.md)
+
+در نسخه‌های دارای ذخیره‌سازی مجزا، بکاپ کامل شامل دو فایل با شناسهٔ یکسان است. هر دو را کنار هم نگه دارید.
+
+| فایل | محتوا |
 |---|---|
-| [`docs/architecture.md`](docs/architecture.md) | معماری، دلایل انتخاب تکنولوژی، پشته فناوری |
-| [`docs/project-structure.md`](docs/project-structure.md) | ساختار پوشه‌ها و فایل‌های پروژه |
-| [`docs/features.md`](docs/features.md) | فهرست کامل ویژگی‌ها |
-| [`docs/design-system.md`](docs/design-system.md) | ⚠️ طراحی جدید پرتال + راه برگشت (`NEW_DESIGN_ENABLED`) |
-| [`docs/vehicles.md`](docs/vehicles.md) | قابلیت «خودروهای من» + نقش «حراست» |
-| [`docs/role-management.md`](docs/role-management.md) | پنل مدیریت نقش/مجوز |
-| [`docs/removed-code-archive.md`](docs/removed-code-archive.md) | بایگانی کد حذف‌شده (کد کامل + دلیل حذف، برای بازسازی احتمالی) |
-| [`docs/branding.md`](docs/branding.md) | برندینگ قابل‌تغییر (نام + لوگوی سامانه، از پنل «تنظیمات سامانه») |
-| [`docs/monthly-attendance.md`](docs/monthly-attendance.md) | گزارش تردد ماهانه (از دستگاه‌های حضور و غیاب، با نگاشت قابل‌تنظیم) + برچسب مرخصی/ماموریت/تعطیل/غیبت |
-| [`docs/leave-requests.md`](docs/leave-requests.md) | درخواست مرخصی/ماموریت و تردد فراموش‌شده (کارتابل، تأیید دو مرحله‌ای، گزارش مدیریتی) |
-| [`docs/loans.md`](docs/loans.md) | درخواست وام (مقررات نسخه‌دار هر سایت، ضامن‌ها، مسیر تأیید، صف پرداخت و اقساط) |
-| [`docs/advances.md`](docs/advances.md) | درخواست مساعده (بازه‌ی ثبت، مبلغ پلکانی طبق سابقه، تأیید گروهی مدیر واحد/مدیر سایت/مالی، ثبت پرداخت) |
-| [`docs/kara-integration.md`](docs/kara-integration.md) | ⚠️ مرجع فنی نوشتن/خواندن در دیتابیس کاراوب: نگاشت‌ها، رفتار دقیق، مجوزهای SQL، Migration ها |
-| [`docs/feedback.md`](docs/feedback.md) | انتقادات و پیشنهادات (با امکان ناشناس‌بودن) |
-| [`docs/backup-scheduling.md`](docs/backup-scheduling.md) | زمان‌بندی بکاپ + ارسال خودکار به سرور SMB/FTP |
-| [`docs/smtp-and-password-reset.md`](docs/smtp-and-password-reset.md) | تنظیمات SMTP، فراموشی رمز عبور، ارسال بکاپ به ایمیل |
-| [`docs/self-service-contact-info.md`](docs/self-service-contact-info.md) | ویرایش ایمیل/موبایل شخصی با Write-back به دیتابیس اصلی سایت |
-| [`docs/profile-otp.md`](docs/profile-otp.md) | کد تأیید پیامکی/ایمیلی برای تغییر رمز و موبایل |
-| [`docs/sms-password-reset.md`](docs/sms-password-reset.md) | فراموشی رمز عبور از طریق پیامک (ippanel) |
-| [`docs/schema-discovery.md`](docs/schema-discovery.md) | کشف خودکار ساختار دیتابیس سایت‌ها |
-| [`docs/performance-evaluation-structure.md`](docs/performance-evaluation-structure.md) | ساختار سازمانی ارزیابی عملکرد (سرپرست/مدیر سایت/سرشیفت) |
-| [`docs/evaluation.md`](docs/evaluation.md) | فرآیند ارزیابی عملکرد: فرم، دوره، تکمیل، نتایج، گزارش‌ها و خروجی اکسل |
-| [`docs/announcements.md`](docs/announcements.md) | اعلان تغییرات پرتال (پنجره «چه چیزی جدید است» با امکان «دیگر نشان نده») |
-| [`docs/development.md`](docs/development.md) | راه‌اندازی محیط توسعه محلی |
-| [`docs/deployment.md`](docs/deployment.md) | نصب/آپدیت روی سرور Production |
-| [`docs/sync-engine.md`](docs/sync-engine.md) | راه‌اندازی Sync خودکار پرسنل |
-| [`docs/notices.md`](docs/notices.md) | سیستم اطلاعیه‌ها |
-| [`docs/payroll-notices.md`](docs/payroll-notices.md) | اطلاعیه فیش حقوقی (XML/XLSX) و فیش کارکرد (XLSX) |
-| [`docs/employee-management.md`](docs/employee-management.md) | مدیریت پرسنل از پنل Admin |
-| [`docs/rbac.md`](docs/rbac.md) | نقش‌ها، سطوح دسترسی، و انتصاب دسته‌جمعی نقش |
-| [`docs/rate-limiting.md`](docs/rate-limiting.md) | قفل موقت ورود و محدودیت ارسال اطلاعیه |
-| [`docs/ip-allowlist.md`](docs/ip-allowlist.md) | محدودکردن ورود به رنج‌های IP مجاز (ضدVPN) |
-| [`docs/gps-attendance.md`](docs/gps-attendance.md) | حضور مبتنی بر GPS + ثبت ورود/خروج آزمایشی |
-| [`docs/birthday-greetings.md`](docs/birthday-greetings.md) | پیام‌های تبریک تولد (ارسال خودکار روزانه) |
-| [`docs/backup.md`](docs/backup.md) | پشتیبان‌گیری و بازیابی از پنل |
-| [`docs/pgadmin.md`](docs/pgadmin.md) | ⚠️ نصب pgAdmin 4 برای مدیریت مستقیم دیتابیس (فقط شبکه محلی) |
-| [`docs/usage-stats.md`](docs/usage-stats.md) | نمودار میزان استفاده از پرتال و مصرف سرور (CPU/RAM/دیسک) |
-| [`docs/pwa.md`](docs/pwa.md) | PWA، Service Worker، و مشکلات نصب روی اندروید/iOS |
-| [`docs/android-app-twa.md`](docs/android-app-twa.md) | ⚠️ بسته‌بندی به اپلیکیشن اندروید واقعی (TWA) — رفع محدودیت نصب مرورگری |
-| [`docs/reverse-proxy-firewall.md`](docs/reverse-proxy-firewall.md) | ⚠️ محدودکردن دسترسی مستقیم به سرور (یافته امنیتی واقعی) |
-| [`docs/design-decisions.md`](docs/design-decisions.md) | تصمیم‌های طراحی آگاهانه |
+| `*-database.zip` | دیتابیس، تنظیمات ذخیره‌شده در آن و ارجاع به فایل‌ها |
+| `*-storage.zip` | تصاویر، مدارک، پیوست‌ها، APK و سایر فایل‌های موجود در فهرست بکاپ |
 
-### گزارش‌های تست نفوذ (تاریخی)
+بازیابی دیتابیس به‌تنهایی محتوای فایل‌های مفقود را برنمی‌گرداند. برای بازگرداندن فایل‌های مفقود می‌توانید از بازیابی مستقل فایل‌ها در پنل استفاده کنید. تنظیمات محلی و کلیدهای `backend/.env` را جداگانه در محل امن نگه دارید.
 
-نتیجه ممیزی‌های امنیتی قبلی، برای مرجع — یافته‌های واقعی همگی رفع شده‌اند
-(نگاه کنید بخش‌های امنیتی اسناد بالا برای وضعیت فعلی):
-[`docs/pentest-report-2026-08-16.md`](docs/pentest-report-2026-08-16.md),
-[`docs/pentest-manual-checklist.md`](docs/pentest-manual-checklist.md).
+| داده | مسیر پیش‌فرض روی سرور |
+|---|---|
+| تصاویر، مدارک و فایل‌های پرتال | `/var/lib/faipco/storage` |
+| اتوماسیون اداری | `/var/lib/faipco/oa-files` |
+| رزومه‌های استخدام | `/var/lib/faipco/careers-resumes` |
 
-> [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ ](docs/storage-retention-fa.md)
+در ارتقا از نسخه‌هایی که فایل‌ها را در دیتابیس نگه می‌داشتند، [مراحل کپی، اعتبارسنجی و آزمون بازیابی](docs/storage-174-fa.md) را به‌ترتیب انجام دهید. پس از تکمیل انتقال، تکرار آن برای هر آپدیت لازم نیست.
 
-> [انتقال فایل‌ها و بازیابی دو ZIP در نسخه ۱۷۴](docs/storage-174-fa.md)
-> [حذف فایل پس از ثبت تصمیم و آزمون نسخهٔ ۱۷۵](docs/storage-175-fa.md)
-> [راهنمای جاری حذف فایل‌ها و ارتقا از ۱۷۴ به ۱۷۶](docs/storage-176-fa.md)
-> [اصلاح همگام‌سازی عکس و بررسی نسخه‌های تکراری پس از بازیابی](docs/storage-176-1-fa.md)
+- [زمان‌بندی بکاپ و مقصدها](docs/backup-scheduling.md) · [راهنمای پنل بکاپ](docs/backup.md) · [سقف بارگذاری](docs/upload-limit.md)
+- [نگهداری سوابق و ساعت پاک‌سازی](docs/storage-retention-fa.md) · [حذف فایل پس از ثبت تغییرات](docs/storage-176-fa.md) · [ترمیم تصاویر پس از بازیابی](docs/storage-176-1-fa.md)
+
+</details>
+
+<details>
+<summary><strong>راه‌اندازی محیط توسعه</strong></summary>
+
+[راهنمای کامل توسعه](docs/development.md)
+
+بک‌اند با FastAPI و PostgreSQL و رابط کاربری با React، MUI و Vite اجرا می‌شود. برای توسعه از دیتابیس مستقل، Python همراه `venv` و Node.js 24 همراه npm استفاده کنید.
+
+از ریشهٔ مخزن، محیط بک‌اند را بسازید.
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp -n .env.example .env
+```
+
+قبل از ادامه، دیتابیس محلی را ایجاد و `DATABASE_URL`، `SECRET_KEY` و `DB_CREDENTIALS_ENCRYPTION_KEY` را در `backend/.env` تنظیم کنید. [راهنمای توسعه](docs/development.md) روش ساخت کلیدها، تعریف نقش‌ها و ایجاد مدیر اولیه را توضیح می‌دهد.
+
+در همان ترمینال و از پوشهٔ `backend` اجرا کنید.
+
+```bash
+python -m alembic upgrade head
+python -m uvicorn app.main:app --reload
+```
+
+در ترمینال دوم، از ریشهٔ مخزن اجرا کنید.
+
+```bash
+cd frontend
+npm ci
+cp -n .env.example .env
+npm run dev
+```
+
+[رابط محلی](http://localhost:3000) · [سلامت بک‌اند](http://localhost:8000/api/health) · [راهنمای فرانت‌اند](frontend/README.md) · [اجرای تست‌ها](docs/testing.md)
+
+</details>
+
+<details>
+<summary><strong>راهنمای ماژول‌ها</strong></summary>
+
+| حوزه | مستندات |
+|---|---|
+| سازمان و کارکنان | [چند سایت](docs/multi-site.md) · [پرسنل](docs/employee-management.md) · [خانواده](docs/family-info.md) · [عکس پروفایل](docs/profile-photo-upload.md) · [اطلاعات تماس](docs/self-service-contact-info.md) |
+| اتصال به منابع اطلاعاتی | [شناخت ساختار دیتابیس](docs/schema-discovery.md) · [همگام‌سازی](docs/sync-engine.md) · [کاراوب](docs/kara-integration.md) |
+| حضور و غیاب | [تردد ماهانه](docs/monthly-attendance.md) · [موقعیت مکانی](docs/gps-attendance.md) · [مرخصی، مأموریت و تردد فراموش‌شده](docs/leave-requests.md) |
+| مالی و رفاهی | [حساب بانکی](docs/bank-accounts.md) · [فیش‌ها](docs/payroll-notices.md) · [وام](docs/loans.md) · [مساعده](docs/advances.md) · [بیمه تکمیلی و قراردادها](docs/insurance-168-fa.md) |
+| منابع انسانی | [درخواست استخدام](docs/careers-feature.md) · [ساختار ارزیابی](docs/performance-evaluation-structure.md) · [تخصیص فرم به سمت‌ها](docs/evaluation-position-forms-fa.md) · [دوره‌های ارزیابی](docs/evaluation.md) |
+| ارتباطات | [اتوماسیون اداری](docs/office-automation.md) · [اطلاعیه‌ها](docs/notices.md) · [قالب اعلان‌ها](docs/notification-templates.md) · [تولد](docs/birthday-greetings.md) · [پیشنهادها](docs/feedback.md) · [اعلان تغییرات](docs/announcements.md) |
+| دسترسی و ورود | [مجوزها](docs/rbac.md) · [مدیریت نقش‌ها](docs/role-management.md) · [امنیت ورود](docs/login-security.md) · [محدودیت درخواست‌ها](docs/rate-limiting.md) · [IPهای مجاز](docs/ip-allowlist.md) |
+| حساب کاربری | [کد تأیید](docs/profile-otp.md) · [بازیابی با پیامک](docs/sms-password-reset.md) · [ایمیل و SMTP](docs/smtp-and-password-reset.md) |
+| وب و موبایل | [وب‌اپ](docs/pwa.md) · [اپ اندروید](docs/android-app.md) · [تنظیم محیط اندروید](docs/android-environment-handoff-fa.md) · [ظاهر پرتال](docs/branding.md) |
+| عملیات و پایش | [گزارش خطاها](docs/error-logs.md) · [آمار مصرف](docs/usage-stats.md) · [خودروها](docs/vehicles.md) · [pgAdmin](docs/pgadmin.md) |
+
+</details>
+
+<details>
+<summary><strong>معماری، طراحی و سوابق پروژه</strong></summary>
+
+- [معماری](docs/architecture.md) · [امکانات پرتال](docs/features.md) · [تنظیم پراکسی](docs/reverse-proxy-firewall.md) · [استقرار](docs/deployment.md)
+- [ساختار مخزن](docs/project-structure.md) · [تصمیم‌های طراحی](docs/design-decisions.md) · [طراحی رابط](docs/design-system.md) · [کارایی](docs/performance.md)
+- [بایگانی کد](docs/removed-code-archive.md) · [بسته‌بندی TWA](docs/android-app-twa.md) · [تغییرات PWA](docs/pwa-update-feedback-v9.md) · [اصلاحات اعلان‌ها](docs/push-notifications-v9.3.3.md) · [انتقال فایل‌ها در ۱۷۵](docs/storage-175-fa.md)
+- [گزارش تاریخی ارزیابی امنیتی](docs/pentest-report-2026-08-16.md) · [چک‌لیست بررسی دستی](docs/pentest-manual-checklist.md). گزارش‌های قدیمی وضعیت همان نسخه را توصیف می‌کنند.
+
+</details>

@@ -14,12 +14,18 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-cp .env.example .env
+cp -n .env.example .env
 # SECRET_KEY: openssl rand -hex 32
 # DB_CREDENTIALS_ENCRYPTION_KEY: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 # DATABASE_URL را با اطلاعات PostgreSQL خودتان تنظیم کنید
 
-uvicorn app.main:app --reload
+```
+
+تنظیمات بالا را در `backend/.env` تکمیل کنید. برای آزمایش آپلود، مسیرهای `STORAGE_DIR`، `OA_STORAGE_DIR` و `CAREERS_RESUME_DIR` را به پوشه‌های محلی قابل نوشتن و مستقل از سرور اصلی تغییر دهید. سپس در همان پوشهٔ `backend` ادامه دهید.
+
+```bash
+python -m alembic upgrade head
+python -m uvicorn app.main:app --reload
 ```
 
 - مستندات API: http://localhost:8000/api/docs (فقط وقتی `DEBUG=true` — مقدار پیش‌فرض در `.env.example`)
@@ -40,23 +46,18 @@ uvicorn app.main:app --reload
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_CLAIMS_EMAIL` | Web Push — با `python -m scripts.generate_vapid_keys` تولید کنید؛ بدون آن Push غیرفعال است |
 | `APP_VERSION` | نسخه نمایشی (در Production توسط `install.sh` از تگ Git پر می‌شود) |
 
-### اجرای Migration ها
+### مهاجرت‌ها و مدیر اولیه
 
-Migration ها **ترتیبی و دستی** نوشته شده‌اند (نه با `alembic revision --autogenerate`)
-تا کاملاً قابل پیش‌بینی و قابل بازبینی باشند. فایل‌ها در `database/migrations/versions/`
-با شماره ترتیبی (`001_…` تا `078_…`) هستند؛ Migration جدید با شماره بعدی و
-`down_revision` برابر آخرین شماره ساخته می‌شود.
+فایل‌های مهاجرت در `database/migrations/versions/` قرار دارند. برای بررسی نسخهٔ فعلی و ایجاد مدیر اولیه، در ترمینال دوم از ریشهٔ مخزن اجرا کنید. دستور ایجاد حساب را فقط برای دیتابیس توسعه به کار ببرید.
 
 ```bash
-# بررسی صحت مدل‌ها بدون نیاز به دیتابیس واقعی
-bash scripts/verify_models.sh
-
-cd backend
-alembic upgrade head
-
-cd ..
-python -m scripts.seed_permissions   # Permission ها و نقش‌های سیستمی (تکرارپذیر)
-python -m scripts.create_admin --username admin --password '<TEST_PASSWORD>'
+source backend/.venv/bin/activate
+(cd backend && python -m alembic current && python -m alembic heads)
+python -m scripts.seed_permissions
+read -rs -p 'Local administrator password: ' LOCAL_ADMIN_PASSWORD
+echo
+python -m scripts.create_admin --username admin --password "${LOCAL_ADMIN_PASSWORD:?Password required}"
+unset LOCAL_ADMIN_PASSWORD
 ```
 
 ### تست‌ها
@@ -65,21 +66,24 @@ python -m scripts.create_admin --username admin --password '<TEST_PASSWORD>'
 
 ```bash
 cd backend
-pytest
+source .venv/bin/activate
+python -m pytest -q
 ```
 
 ### Frontend
 
+در ترمینال دیگری از ریشهٔ مخزن شروع کنید.
+
 ```bash
 cd frontend
 npm ci
-cp .env.example .env   # VITE_API_BASE_URL (پیش‌فرض http://localhost:8000/api/v1)
+cp -n .env.example .env   # VITE_API_BASE_URL (پیش‌فرض http://localhost:8000/api/v1)
 npm run dev            # سرور توسعه روی پورت 3000
 ```
 
 سپس `http://localhost:3000` را باز کرده و با کاربر Admin وارد شوید.
 Service Worker در حالت Dev غیرفعال است؛ برای تست PWA از `npm run build` و
-`npm run preview` استفاده کنید. کلید عمومی VAPID در زمان اجرا از
+`npm run preview` استفاده کنید. برای اتصال مستقیم به API محلی، مبدأ `http://localhost:4173` را نیز به `CORS_ORIGINS` محیط توسعه اضافه کنید و بک‌اند را مجدداً اجرا کنید. کلید عمومی VAPID در زمان اجرا از
 `GET /api/v1/push/vapid-public-key` خوانده می‌شود.
 
 ### تست سریع API

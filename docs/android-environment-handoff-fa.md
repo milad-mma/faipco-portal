@@ -43,17 +43,17 @@ Backend hostname را از `get_settings().FRONTEND_URL` می‌خواند، ن�
 grep -E '^(FRONTEND_URL|UPDATE_CHANNEL)=' /var/www/html/backend/.env
 ```
 
-۳. Installer کانال انتشار را از UPDATE_CHANNEL می‌خواند (branch=main، tag=آخرین تگ؛ این کانال مستقل از package است). تنظیمات موجود FRONTEND_URL و کلیدها را نگه می‌دارد. برای پرهیز از مسیر استفاده از سورس محلی در Installer فعلی، فرمان از خارج پوشه مخزن اجرا شود:
+۳. Installer کانال انتشار را از UPDATE_CHANNEL می‌خواند (branch=شاخهٔ تنظیم‌شده، tag=انتشار پایدار GitHub؛ این کانال مستقل از package است). تنظیمات موجود FRONTEND_URL و کلیدها را نگه می‌دارد. برای پرهیز از مسیر استفاده از سورس محلی در Installer فعلی، فرمان از خارج پوشه مخزن اجرا شود:
 
 ```bash
 cd /root
-curl -fsSL https://raw.githubusercontent.com/YOUR_GITHUB_OWNER/faipco-portal/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
 ```
 
 ۴. Installer فعلی سورس مقصد را می‌گیرد، dependency/Migration را اجرا می‌کند، Frontend را در staging می‌سازد و Backend را Restart می‌کند. در startup، فایل association در dist فعال براساس FRONTEND_URL و fingerprint DB تولید/اصلاح می‌شود. اسکریپت `activate_frontend_release.py` فایل‌های .well-known نسخه جاری را به نسخه staged منتقل می‌کند و dist را عوض می‌کند. hook موجود `sync_index_html_branding` مجدداً association را در dist جدید همگام می‌کند، مستقل از خطای احتمالی branding. سپس رویداد انتشار منتشر می‌شود. هیچ منطق تشخیص جدیدی در install.sh لازم نیست.
 ۵. Nginx همین مسیر را با Content-Type مناسب و no-cache سرو می‌کند. پس از تأیید Digital Asset Links توسط Chrome، TWA می‌تواند بدون نوار آدرس باز شود. در صورت cache شدن شکست اعتبارسنجی ممکن است بستن و باز کردن اپ یا تجدید اعتبارسنجی Chrome لازم شود. این اصلاحیه مجوزهای اپ را تغییر نمی‌دهد.
 
-در نصب تازه (بدون .env موجود)، دامنه باید با `--domain` یا `FAIPCO_DOMAIN` مشخص شود و SHA-256 صحیح در پنل ثبت شود. Installer نمی‌تواند از IP یا hostname سیستم دامنه عمومی را با قطعیت استنتاج کند. روی نصب موجود --domain برای تغییر FRONTEND_URL به‌طور خودکار استفاده نمی‌شود.
+در نصب تازه (بدون .env موجود)، دامنه باید با `--domain` یا `FAIPCO_DOMAIN` مشخص شود و SHA-256 صحیح در پنل ثبت شود. Installer نمی‌تواند از IP یا hostname سیستم دامنه عمومی را با قطعیت استنتاج کند. در حالت HTTPS مستقیم، نصب‌کننده FRONTEND_URL را با دامنهٔ گواهی به‌روز می‌کند. پشت پراکسی، مقدار موجود را جداگانه بررسی کنید.
 
 ## آزمون‌ها و محدودیت‌ها
 - اجرای `npm run test:unit`: 73 passed, 0 failed (شامل 65 تست نسخه Push قبلی و 8 تست جدید).

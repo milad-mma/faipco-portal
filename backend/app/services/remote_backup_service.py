@@ -18,6 +18,7 @@ Retention: به‌جای تکیه به تاریخ فایل که سرورهای S
 from __future__ import annotations
 
 import ftplib
+from contextlib import suppress
 import os
 import re
 import shutil
@@ -264,19 +265,25 @@ def _sha256_path(path: str) -> str:
 
 def _connect_ftp(host: str, port: int, username: str, password: str, use_tls: bool) -> ftplib.FTP:
     """به سرور FTP (یا FTPS اگر use_tls) وصل و وارد می‌شود. خروجی: شیء FTP. خطا: RemoteBackupError."""
+    ftp = None
+    stage = "اتصال به سرور FTP"
     try:
+        ftp = ftplib.FTP_TLS() if use_tls else ftplib.FTP()
+        ftp.connect(host, port, timeout=30)
+        stage = "برقراری TLS و ورود به سرور FTPS" if use_tls else "ورود به سرور FTP"
+        ftp.login(username, password)
         if use_tls:
-            ftp = ftplib.FTP_TLS()
-            ftp.connect(host, port, timeout=30)
-            ftp.login(username, password)
-            ftp.prot_p()  # کانال داده هم رمزنگاری‌شده شود، نه فقط کانال فرمان
-        else:
-            ftp = ftplib.FTP()
-            ftp.connect(host, port, timeout=30)
-            ftp.login(username, password)
+            stage = "فعال‌سازی رمزنگاری کانال داده FTPS"
+            ftp.prot_p()
         return ftp
-    except (ftplib.all_errors, OSError) as e:
-        raise RemoteBackupError(f"اتصال به سرور FTP ناموفق بود: {e}") from e
+    except ftplib.all_errors as e:
+        if ftp is not None:
+            with suppress(OSError):
+                ftp.close()
+        detail = str(e).strip() or type(e).__name__
+        if password:
+            detail = detail.replace(password, "***")
+        raise RemoteBackupError(f"{stage} ناموفق بود: {detail}") from e
 
 
 def _ftp_ensure_path(ftp: ftplib.FTP, path: str | None) -> None:

@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 @pytest.mark.asyncio
-async def test_scheduled_retention():
+@pytest.mark.parametrize("delay", [0, 6])
+async def test_scheduled_retention(delay):
     url = os.getenv("RETENTION_TEST_URL")
     if not url:
         pytest.skip("Use a local faipco_retention_test database at migration 173")
@@ -123,13 +124,22 @@ async def test_scheduled_retention():
                 assert await rt.run_due(db,"portal",now.replace(hour=0,minute=0)) is None
                 assert len(await ids("presence_sessions")) == 10
             expected = {"portal":1,"work":1,"android":1,"errors":2,"sync":1,"issues":3,"dispatch":2}
+            now = datetime.now(timezone.utc).replace(microsecond=0)
             clock = now.astimezone(rt.TEHRAN).strftime("%H:%M")
             async with factory() as db, db.begin():
                 for k, rule in rt.RULES.items():
                     s = await rt.stats(db,k,rule.default.days,now)
                     assert s["eligible"] == expected[k]
                     await rt.store(db,"config."+k,rt.Schedule(days=rule.default.days,clock=clock).model_dump_json())
-            await rt.tick(factory,now)
+            # A missed minute must clean actual rows and commit one receipt.
+            late = now + timedelta(minutes=delay)
+            await rt.tick(factory, late)
+            await rt.tick(factory, late + timedelta(minutes=1))
+            async with factory() as db:
+                report = await api.read("presence", db)
+                receipt = report["portal"]["last"]
+                assert receipt["catch_up"] == bool(delay) and receipt["removed"] == 1
+                assert receipt["at"] == late.isoformat()
             assert await ids("presence_sessions") == [2,3,4,6,7,8,9,10]
             assert await ids("android_notification_inbox") == [2,3,4]
             assert await ids("error_log_occurrences") == [3,4]
@@ -168,3 +178,18 @@ async def test_scheduled_retention():
         finally:
             await outer.rollback()
     await engine.dispose()
+
+
+def test_retention_missed_slots_and_activation():
+    from app.services import retention as rt
+    now = datetime(2026, 12, 15, 1, 30, tzinfo=rt.TEHRAN)
+    assert rt.due_slot({}, "portal", now) is None
+    values = {"retention.last.portal": '{"slot":"2026-12-10 02:10"}'}
+    assert rt.due_slot(values, "portal", now).strftime("%F %R") == "2026-12-14 02:10"
+    values["retention.since.portal"] = "2026-12-14 05:00"
+    assert rt.due_slot(values, "portal", now) is None
+    late = now + timedelta(hours=4)
+    assert rt.due_slot(values, "portal", late).strftime("%F %R") == "2026-12-15 02:10"
+    assert rt.due_slot({}, "dispatch", late) is None
+    values["retention.last.portal"] = '{"slot":"2026-12-15 02:10"}'
+    assert rt.due_slot(values, "portal", late) is None

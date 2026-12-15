@@ -598,7 +598,7 @@ export default function BackupScheduleSettings() {
           }
           startIcon={isRunningNow ? <CircularProgress size={16} /> : null}
         >
-          {isRunningNow ? "در حال اجرا..." : "اجرای فوری بکاپ الان"}
+          {isRunningNow ? "در حال اجرا..." : "اجرای فوری بکاپ"}
         </Button>
       </Stack>
     </Stack>

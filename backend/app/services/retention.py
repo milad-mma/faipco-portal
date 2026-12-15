@@ -1,4 +1,5 @@
 """Daily retention. Only the fixed policies below can select or delete rows."""
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -157,21 +158,44 @@ async def remove_dispatch(db, rule, binds):
     return jobs, devices
 
 
+def due_slot(values, key, now):
+    """Coalesce missed Tehran slots. Never backdate a changed policy."""
+    if key == "dispatch" and "retention.config.dispatch" not in values:
+        return None
+    local = now.astimezone(TEHRAN)
+    hour, minute = map(int, schedule(values, key).clock.split(":"))
+    slot = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    last = json.loads(values.get(f"retention.last.{key}", "{}")).get("slot")
+    since = values.get(f"retention.since.{key}")
+    if slot > local:
+        if not (last or since):
+            return None
+        slot -= timedelta(days=1)
+    stamp = slot.strftime("%Y-%m-%d %H:%M")
+    if (last and stamp <= last) or (since and stamp < since):
+        return None
+    return slot
+
+
 async def run_due(db, key, now):
-    import json
     await lock(db, key)
     values = await settings(db)
-    # Existing installations keep their reporting history until first save.
-    if key == "dispatch" and "retention.config.dispatch" not in values:
+    due = due_slot(values, key, now)
+    if due is None:
+        # Remember the first observation before today's first scheduled run,
+        # even if the next tick will arrive across midnight.
+        if (key != "dispatch" or "retention.config.dispatch" in values) and not (
+            f"retention.since.{key}" in values or f"retention.last.{key}" in values
+        ):
+            await store(db, "since." + key, now.astimezone(TEHRAN).strftime("%Y-%m-%d %H:%M"))
         return
     cfg = schedule(values, key)
-    local = now.astimezone(TEHRAN)
-    slot = local.strftime("%Y-%m-%d ") + cfg.clock
-    last = json.loads(values.get(f"retention.last.{key}", "{}"))
-    if local.strftime("%H:%M") != cfg.clock or last.get("slot") == slot:
-        return
+    slot = due.strftime("%Y-%m-%d %H:%M")
+    delayed = now >= due + timedelta(minutes=1)
     rule = RULES[key]
     binds = params(key, cfg.days, now)
+    if delayed:
+        binds["cutoff"] = due.astimezone(timezone.utc) - timedelta(days=cfg.days)
     await db.execute(text("SET LOCAL lock_timeout = '3s'"))
     devices = 0
     if key == "dispatch":
@@ -182,7 +206,7 @@ async def run_due(db, key, now):
     if key == "errors":
         groups = await remove(db, "error_logs", """r.last_seen < :cutoff AND NOT EXISTS (
           SELECT 1 FROM error_log_occurrences o WHERE o.error_id=r.id)""", binds)
-    receipt = dict(slot=slot, at=now.isoformat(), removed=count, devices=devices, groups=groups, days=cfg.days)
+    receipt = dict(slot=slot, catch_up=delayed, at=now.isoformat(), removed=count, devices=devices, groups=groups, days=cfg.days)
     await store(db, "last." + key, json.dumps(receipt))
     return receipt
 
@@ -193,7 +217,9 @@ async def tick(factory=AsyncSessionLocal, now=None):
         values = await settings(db)
     for key in RULES:
         try:
-            if schedule(values, key).clock != now.astimezone(TEHRAN).strftime("%H:%M"):
+            if key == "dispatch" and "retention.config.dispatch" not in values:
+                continue
+            if (f"retention.since.{key}" in values or f"retention.last.{key}" in values) and due_slot(values, key, now) is None:
                 continue
             async with factory() as db, db.begin():
                 done = await run_due(db, key, now)

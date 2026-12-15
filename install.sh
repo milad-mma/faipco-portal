@@ -47,6 +47,8 @@
 # check that file for troubleshooting if anything goes wrong.
 # ============================================================
 set -euo pipefail
+# FAIPCO_TARGET_CONTEXT_V1
+INSTALL_ARGS=("$@")
 
 # ---------- Defaults ----------
 REPO_URL="${FAIPCO_REPO_URL:-https://github.com/milad-mma/faipco-portal.git}"
@@ -239,6 +241,30 @@ install_prerequisites() {
 # اتوماسیون اداری (docs/office-automation.md): پوشه‌ی خصوصی فایل‌ها بیرون از پوشه‌ی برنامه.
 OA_STORAGE_DIR_DEFAULT="/var/lib/faipco/oa-files"
 
+verify_private_storage() {
+  log "Checking private storage as www-data"
+  (cd "$INSTALL_DIR/backend" && sudo -u www-data .venv/bin/python - <<'PYSTORE'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from app.core.config import get_settings
+
+settings = get_settings()
+for root in (Path(settings.STORAGE_DIR), Path(settings.OA_STORAGE_DIR) / "objects"):
+    if not root.is_absolute() or root.is_symlink():
+        raise RuntimeError(f"Invalid storage path: {root}")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root, prefix=".install-check-") as folder:
+        src = Path(folder) / "check"
+        src.write_bytes(b"faipco")
+        dst = src.with_name("linked")
+        dst.hardlink_to(src)
+        if dst.read_bytes() != b"faipco":
+            raise RuntimeError(f"Storage check failed: {root}")
+    print(f"Storage writable OK: {root}")
+PYSTORE
+  )
+}
+
 setup_office_automation_files() {
   log "Private portal file storage..."
   install -d -m 700 -o www-data -g www-data /var/lib/faipco/storage
@@ -392,6 +418,7 @@ checkout_channel_target() {
     err "The target release tracks the private backend/.env; update stopped."
     return 1
   fi
+  prepare_target_installer
   log "Deploying approved ${UPDATE_CHANNEL}: ${TARGET_REF} (${TARGET_SHA})"
   git -C "$INSTALL_DIR" checkout --detach --force "$TARGET_SHA"
 
@@ -644,6 +671,7 @@ WantedBy=multi-user.target
 EOF
 
   chown -R www-data:www-data "$INSTALL_DIR"
+  verify_private_storage
 
   # اجازه محدود و دقیق (فقط همین دو دستور ثابت، بدون رمز) به www-data
   # می‌دهیم — نه برای stop/start مستقیم، بلکه برای اجرای یک اسکریپت خاص
@@ -1161,18 +1189,50 @@ print_summary() {
   echo ""
 }
 
+# Use the Git object, not a mutable working-tree script. The array exists only
+# inside the new shell; it cannot be supplied by environment or CLI options.
+prepare_target_installer() {
+  local script mode
+  mode="$(git -C "$INSTALL_DIR" ls-tree "$TARGET_SHA" -- install.sh)"
+  [[ "$mode" =~ ^100(644|755)[[:space:]]blob ]] || { err "Invalid installer object"; return 1; }
+  script="$(git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:install.sh")"
+  /bin/bash -n <<<"$script"
+  if ! grep -Fxq '# FAIPCO_TARGET_CONTEXT_V1' <<<"$script"; then
+    # One-line bootstrap may point at a stable release older than this protocol.
+    [[ -z "$PIN_SHA" ]] || { err "Panel target lacks installer handoff support"; return 1; }
+    warn "Legacy release: using bootstrap installer"
+    return 0
+  fi
+  exec 8<<<"$script"
+  TARGET_PREPARED=true
+}
+
+handoff_installer() {
+  [[ "$TARGET_PREPARED" == true ]] || return 0
+  log "Starting installer from approved commit $TARGET_SHA"
+  exec /bin/bash -c '
+    declare -ar FAIPCO_TARGET_CONTEXT=("$1" "$2" "$3" "$4")
+    shift 4
+    source /dev/fd/8
+  ' "$INSTALL_DIR/install.sh" "$INSTALL_DIR" "$UPDATE_CHANNEL" "$TARGET_REF" "$TARGET_SHA" "${INSTALL_ARGS[@]}"
+}
+
 main() {
   require_root
-  mkdir -p /run/lock
-  exec 9>/run/lock/faipco-install.lock
-  if ! flock -n 9; then
-    err "Another FAIPCO installer is already running; refusing overlapping releases."
-    return 1
+  export GIT_NO_REPLACE_OBJECTS=1
+  if [[ -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
+    [[ /proc/$$/fd/9 -ef /run/lock/faipco-install.lock ]] && flock -n 9 ||
+      { err "Lost installer lock"; return 1; }
+  else
+    mkdir -p /run/lock
+    exec 9>/run/lock/faipco-install.lock
+    if ! flock -n 9; then
+      err "Another FAIPCO installer is already running; refusing overlapping releases."
+      return 1
+    fi
+    setup_logging
+    log "Starting FAIPCO Portal installer... (full log saved to ${LOG_FILE})"
   fi
-
-  setup_logging
-
-  log "Starting FAIPCO Portal installer... (full log saved to ${LOG_FILE})"
 
   if [[ -z "$PIN_CHANNEL" && -d .git && -f backend/app/main.py && "$INSTALL_DIR" == "/var/www/html" ]]; then
     INSTALL_DIR="$(pwd)"
@@ -1191,20 +1251,34 @@ main() {
   if ! command -v git >/dev/null || ! command -v curl >/dev/null || ! command -v python3 >/dev/null; then
     apt-get update && apt-get install -y git curl python3
   fi
-  local selected
-  selected="$(resolve_target "$UPDATE_CHANNEL" "$REPO_URL" "$REPO_BRANCH" "$PIN_REF")" || { err "Unable to verify published target"; return 1; }
-  read -r TARGET_REF TARGET_SHA <<<"$selected"
-  if [[ -n "$PIN_SHA" ]]; then
-    [[ "$PIN_REF" == "$TARGET_REF" && ( "$UPDATE_CHANNEL" == branch || "$PIN_SHA" == "$TARGET_SHA" ) ]] || { err "Approved target changed"; return 1; }
-    TARGET_SHA="$PIN_SHA"
-  fi
+  if [[ -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
+    exec 8<&-
+    TARGET_REF="${FAIPCO_TARGET_CONTEXT[2]}"
+    TARGET_SHA="${FAIPCO_TARGET_CONTEXT[3]}"
+    [[ "$INSTALL_DIR" == "${FAIPCO_TARGET_CONTEXT[0]}" &&
+       "$UPDATE_CHANNEL" == "${FAIPCO_TARGET_CONTEXT[1]}" &&
+       "$TARGET_SHA" =~ ^[0-9a-f]{40}$ &&
+       "$(git -C "$INSTALL_DIR" rev-parse HEAD)" == "$TARGET_SHA" &&
+       ( -z "$PIN_SHA" || ( "$PIN_SHA" == "$TARGET_SHA" && "$PIN_REF" == "$TARGET_REF" && -s "$INSTALL_DIR/backend/.env" ) ) ]] ||
+      { err "Installer handoff target changed"; return 1; }
+  else
+    local selected TARGET_PREPARED=false
+    selected="$(resolve_target "$UPDATE_CHANNEL" "$REPO_URL" "$REPO_BRANCH" "$PIN_REF")" || { err "Unable to verify published target"; return 1; }
+    read -r TARGET_REF TARGET_SHA <<<"$selected"
+    if [[ -n "$PIN_SHA" ]]; then
+      [[ "$PIN_REF" == "$TARGET_REF" && ( "$UPDATE_CHANNEL" == branch || "$PIN_SHA" == "$TARGET_SHA" ) ]] || { err "Approved target changed"; return 1; }
+      TARGET_SHA="$PIN_SHA"
+    fi
 
-  if [[ -n "$PIN_SHA" && ! -s "$INSTALL_DIR/backend/.env" ]]; then
-    err "Panel update requires the existing backend/.env."
-    return 1
+    if [[ -n "$PIN_SHA" && ! -s "$INSTALL_DIR/backend/.env" ]]; then
+      err "Panel update requires the existing backend/.env."
+      return 1
+    fi
+    stage "Verifying and fetching the selected source"
+    fetch_source
+
+    handoff_installer
   fi
-  stage "Verifying and fetching the selected source"
-  fetch_source
 
   stage "Step 1 - Installing prerequisites"
   ensure_swap

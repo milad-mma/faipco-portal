@@ -72,6 +72,7 @@ export default function RetentionSettings({ module, onSaved }) {
     <Collapse in={open}>
       <Stack spacing={2} sx={{ p: 2, pt: 0.5 }}>
         <Typography variant="body2" color="text.secondary">برای همهٔ سایت‌ها، روزانه به وقت تهران. {notes[module]}</Typography>
+        {rows && <Typography variant="body2" color="text.secondary">ساعت‌ها به وقت تهران است. اگر سرویس در ساعت حذف در دسترس نباشد، آخرین نوبت عقب‌افتاده پس از راه‌اندازی اجرا می‌شود.</Typography>}
         {rows && Object.entries(rows).map(([k, r]) => {
           const cfg = draft[k];
           return <Box key={k}>
@@ -96,7 +97,7 @@ export default function RetentionSettings({ module, onSaved }) {
               <Typography variant="body2">قدیمی‌ترین {r.legacy ? "زمان ثبت معلوم" : "رکورد"} · {r.legacy && !r.oldest ? "نامشخص" : date(r.oldest)}</Typography>
               {!!r.legacy && <Typography variant="body2" color="text.secondary">زمان ثبت {fa(r.legacy)} پیام قدیمی در دسترس نیست. اولین انقضای موجود · {date(r.first_expiry)}</Typography>}
               <Typography variant="body2" color="text.secondary">{r.last
-                ? `آخرین اجرای موفق · ${date(r.last.at)} · ${fa(r.last.removed)}${k === "dispatch" ? " رویداد و " + fa(r.last.devices) + " ردیف تحویل" : " رکورد"} حذف شد${r.last.groups ? " و " + fa(r.last.groups) + " گروه خطا پاک شد" : ""}`
+                ? `آخرین اجرای موفق${r.last.catch_up ? " (جبرانی)" : ""} · ${date(r.last.at)} · ${fa(r.last.removed)}${k === "dispatch" ? " رویداد و " + fa(r.last.devices) + " ردیف تحویل" : " رکورد"} حذف شد${r.last.groups ? " و " + fa(r.last.groups) + " گروه خطا پاک شد" : ""}`
                 : "هنوز اجرای موفقی در این بخش ثبت نشده است."}</Typography>
               {review && <Alert severity={r.eligible ? "warning" : "info"}>اکنون {fa(r.eligible)} {k === "dispatch" ? "رویداد و " + fa(r.eligible_devices) + " ردیف تحویل" : "رکورد"} مشمول حذف است.</Alert>}
             </Stack>

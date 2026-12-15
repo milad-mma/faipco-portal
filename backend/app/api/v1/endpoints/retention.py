@@ -48,6 +48,10 @@ async def save(module: Module, data: dict[str, service.Schedule], db: AsyncSessi
     check(module, data)
     for key in service.MODULES[module]:
         await service.lock(db, key)
+        values = await service.settings(db)
+        if f"retention.config.{key}" not in values or service.schedule(values, key) != data[key]:
+            since = datetime.now(service.TEHRAN).strftime("%Y-%m-%d %H:%M")
+            await service.store(db, "since." + key, since)
         await service.store(db, "config." + key, data[key].model_dump_json())
     result = await report(db, module)
     await db.commit()
