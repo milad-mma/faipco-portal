@@ -176,6 +176,7 @@ function SectionCard({ num, title, subtitle, children }) {
 function MemberCard({
   periodId,
   member,
+  savedDocIds,
   index,
   typeInfo,
   employee,
@@ -237,16 +238,24 @@ function MemberCard({
     }
   }
 
-  // مدرک را از سرور حذف و از عضو جدا می‌کند
-  async function handleRemoveDoc() {
-    if (member.document?.id) {
+  // Temporary uploads can be discarded now. Approved documents wait for final review.
+  async function detach(change) {
+    const id = member.document?.id;
+    if (id && !savedDocIds.has(id)) {
       try {
-        await deleteMyInsuranceDocument(member.document.id);
-      } catch {
-        // حذف سمت سرور ناموفق (مثلاً مدرک به عضو ثبت‌شده‌ی قبلی وصل است)؛ فقط از فرم جدا می‌شود
+        await deleteMyInsuranceDocument(id);
+      } catch (e) {
+        if (e.response?.status !== 404) {
+          setUploadErr("حذف فایل موقت انجام نشد. دوباره تلاش کنید.");
+          return;
+        }
       }
     }
-    onChange({ ...member, document: null, document_id: null });
+    change();
+  }
+
+  function handleRemoveDoc() {
+    return detach(() => onChange({ ...member, document: null, document_id: null }));
   }
 
   // عنوان کارت: برای انواعی که چند عضو مجازند شماره هم اضافه می‌شود
@@ -270,7 +279,7 @@ function MemberCard({
         <IconButton
           size="small"
           color="error"
-          onClick={onRemove}
+          onClick={() => detach(onRemove)}
           disabled={disabled}
           aria-label="حذف عضو"
         >
@@ -438,15 +447,14 @@ function MemberCard({
           </Typography>
           <RadioGroup
             value={member.kafala_status || ""}
-            onChange={(e) =>
-              onChange({
-                ...member,
-                kafala_status: e.target.value,
-                ...(e.target.value === "no"
-                  ? { document: null, document_id: null }
-                  : {}),
-              })
-            }
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value === "no") {
+                detach(() => onChange({ ...member, kafala_status: value, document: null, document_id: null }));
+              } else {
+                onChange({ ...member, kafala_status: value });
+              }
+            }}
           >
             <FormControlLabel
               value="yes"
@@ -698,6 +706,10 @@ function PeriodForm({ periodId, select }) {
       );
   }, []);
 
+  const savedDocs = (data?.registration?.members || [])
+    .filter((m) => m.member_type !== "pending" && m.document?.id);
+  const savedDocIds = new Set(savedDocs.map((m) => m.document.id));
+  const removedDocs = savedDocs.filter((m) => !members.some((n) => n.document_id === m.document.id));
   const employee = data?.employee;
   const typeInfo = data?.member_types || {};
   const isEdit = Boolean(data?.registration?.insurance_no); // ثبت‌نام کامل قبلی وجود دارد
@@ -837,6 +849,7 @@ function PeriodForm({ periodId, select }) {
         marital_status: Number(form.marital_status),
         bank_code: Number(form.bank_code),
         account_type: Number(form.account_type),
+        remove_document_ids: removedDocs.map((m) => m.document.id),
         members: members.map((m) => ({
           id: m.id || null,
           member_type: m.member_type,
@@ -1517,6 +1530,7 @@ function PeriodForm({ periodId, select }) {
                   periodId={data.period.id}
                   key={m.key}
                   member={m}
+                  savedDocIds={savedDocIds}
                   index={idx}
                   typeInfo={typeInfo}
                   employee={employee}
@@ -1562,6 +1576,14 @@ function PeriodForm({ periodId, select }) {
       >
         <DialogTitle>بررسی نهایی اطلاعات</DialogTitle>
         <DialogContent dividers>
+          {removedDocs.length > 0 && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              با ثبت نهایی، مدارک زیر از سرور حذف می‌شوند.
+              <ul>{removedDocs.map((m) => (
+                <li key={m.document.id}>{m.first_name} {m.last_name} — {m.document.file_name}</li>
+              ))}</ul>
+            </Alert>
+          )}
           <Typography fontWeight={700} sx={{ mb: 1 }}>
             شخص اصلی
           </Typography>

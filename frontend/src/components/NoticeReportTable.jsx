@@ -271,7 +271,7 @@ export default function NoticeReportTable({
   async function handleDelete(notice) {
     if (
       !window.confirm(
-        `اطلاعیه «${notice.title}» حذف شود؟ این اطلاعیه فوراً از پنل همه دریافت‌کنندگان حذف می‌شود.`,
+        `اطلاعیه «${notice.title}» حذف شود؟ اطلاعیه از پنل همهٔ دریافت‌کنندگان حذف می‌شود و پیوست‌های آن برای همیشه از سرور پاک می‌شوند. آمار بازدید باقی می‌ماند.`,
       )
     ) {
       return;

@@ -300,14 +300,9 @@ class OaFileService:
         """
         cutoff = datetime.now(timezone.utc) - timedelta(hours=get_settings().OA_TEMP_RETENTION_HOURS)
         rows = (
-            await self.db.execute(select(OaFile).where(OaFile.state == "temp", OaFile.created_at < cutoff).limit(500))
+            await self.db.execute(select(OaFile).where(OaFile.state == "temp", OaFile.created_at < cutoff).limit(500).with_for_update(skip_locked=True))
         ).scalars().all()
         for row in rows:
-            try:
-                self.storage.delete(row.storage_key)
-            except OSError:
-                logger.exception("حذف فایل موقت %s ناموفق بود", row.id)
-                continue
             await self.db.delete(row)
         if rows:
             self.audit("file.cleanup", None, entity="file", details={"count": len(rows)})
@@ -335,10 +330,11 @@ class OaFileService:
         return row, rules.safe_download_name(row.original_name, fmt)
 
     async def delete_own_temp(self, file_id: int, user: User, ip: str | None = None) -> None:
-        row = await self.get_own(file_id, user)
+        row = await self.db.get(OaFile, file_id, with_for_update=True, populate_existing=True)
+        if row is None or row.uploaded_by != user.id:
+            raise OaFileError("فایل یافت نشد", 404)
         if row.state != "temp":
             raise OaFileError("فایل ثبت‌شده حذف نمی‌شود", 409)
-        self.storage.delete(row.storage_key)
         self.audit("file.delete", user, entity="file", entity_id=row.id, site_id=row.site_id, ip=ip)
         await self.db.delete(row)
         await self.db.commit()

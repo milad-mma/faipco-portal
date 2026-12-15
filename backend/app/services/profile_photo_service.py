@@ -124,14 +124,13 @@ class ProfilePhotoService:
 
     # ---------- خود پرسنل ----------
 
-    async def _pending(self, employee_id: int) -> ProfilePhotoRequest | None:
-        return (
-            await self.db.execute(
-                select(ProfilePhotoRequest).where(
-                    ProfilePhotoRequest.employee_id == employee_id, ProfilePhotoRequest.status == "pending"
-                )
-            )
-        ).scalar_one_or_none()
+    async def _pending(self, employee_id: int, *, lock=False) -> ProfilePhotoRequest | None:
+        stmt = select(ProfilePhotoRequest).where(
+            ProfilePhotoRequest.employee_id == employee_id, ProfilePhotoRequest.status == "pending"
+        )
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def _has_photo(self, employee_id: int) -> bool:
         value = (
@@ -215,7 +214,7 @@ class ProfilePhotoService:
         return await self._new_request(employee, "delete")
 
     async def cancel_pending(self, employee: Employee) -> None:
-        pending = await self._pending(employee.id)
+        pending = await self._pending(employee.id, lock=True)
         if pending is None:
             raise ProfilePhotoError("درخواستی در انتظار ندارید")
         pending.status = "cancelled"
@@ -281,8 +280,10 @@ class ProfilePhotoService:
             )
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
-    async def _get_for_hr(self, request_id: int, sites: set[int] | None, *, with_images: bool = False) -> ProfilePhotoRequest:
+    async def _get_for_hr(self, request_id: int, sites: set[int] | None, *, with_images: bool = False, lock=False) -> ProfilePhotoRequest:
         stmt = select(ProfilePhotoRequest).where(ProfilePhotoRequest.id == request_id)
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         if with_images:
             stmt = stmt.options(undefer(ProfilePhotoRequest.image), undefer(ProfilePhotoRequest.thumbnail))
         req = (await self.db.execute(self._site_filter(stmt, sites))).scalar_one_or_none()
@@ -300,7 +301,7 @@ class ProfilePhotoService:
         return await fs.load(emp.file_ref, emp.photo_thumbnail, "employees") if emp else None
 
     async def approve(self, request_id: int, sites: set[int] | None, user: User) -> dict:
-        req = await self._get_for_hr(request_id, sites, with_images=True)
+        req = await self._get_for_hr(request_id, sites, with_images=True, lock=True)
         if req.status != "pending":
             raise ProfilePhotoError("این درخواست قبلاً بررسی شده است")
         employee = await self.db.get(Employee, req.employee_id, options=[undefer(Employee.photo_thumbnail)])
@@ -351,7 +352,7 @@ class ProfilePhotoService:
         reason = (reason or "").strip()
         if not reason:
             raise ProfilePhotoError("دلیل رد را بنویسید")
-        req = await self._get_for_hr(request_id, sites)
+        req = await self._get_for_hr(request_id, sites, lock=True)
         if req.status != "pending":
             raise ProfilePhotoError("این درخواست قبلاً بررسی شده است")
         await queue_photo_push(self.db, req, "rejected", reason=reason[:1000])

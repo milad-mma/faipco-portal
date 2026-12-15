@@ -430,7 +430,7 @@ class InsuranceService:
         فرم ثبت‌نام را اعتبارسنجی و ذخیره می‌کند و ثبت‌نام نهایی را برمی‌گرداند.
         ثبت مجدد یعنی ویرایش: اطلاعات شخص اصلی به‌روز می‌شود و همه‌ی اعضای
         قبلی با اعضای فرم جدید جایگزین می‌شوند. مدارکی که در فرم جدید ارجاع
-        داده شده‌اند به عضو جدید منتقل می‌شوند؛ مدارک قبلیِ استفاده‌نشده با پیوند اصلی بایگانی می‌شوند.
+        داده شده‌اند به عضو جدید منتقل می‌شوند؛ فقط مدارک صریحاً انتخاب‌شده برای حذف پاک می‌شوند و بقیه بایگانی می‌شوند.
         """
         await periods.lock_employee(self.db, employee.id)
         self.cid = self.cid or 1
@@ -447,7 +447,7 @@ class InsuranceService:
             )
 
         # اعتبارسنجی فیلدهای شخص اصلی و اعضا با قواعد ماژول؛ خروجی داده‌ی نرمال‌شده است
-        main = rules.validate_main(payload.model_dump(exclude={"members"}), view.national_id or "")
+        main = rules.validate_main(payload.model_dump(exclude={"members", "remove_document_ids"}), view.national_id or "")
         employee_info = {"gender": view.gender, "first_name": employee.first_name, "last_name": employee.last_name}
         members = rules.validate_members(
             [m.model_dump() for m in payload.members], employee_info, main["marital_status"], main["mobile_number"]
@@ -471,6 +471,13 @@ class InsuranceService:
 
         # هر مدرک ارجاع‌شده باید متعلق به همین ثبت‌نام باشد (عضو موقت یا عضو قبلی)
         own_docs = {m.document.id: m.document for m in existing_members.values() if m.document}
+        # Only remove a confirmed, explicitly listed file of this active registration.
+        # A stale form, another contract, or omission by an older client cannot erase it.
+        remove_ids = set(payload.remove_document_ids)
+        removable_docs = {m.document.id for m in existing_members.values()
+                          if m.member_type != "pending" and not m.retired and m.document}
+        if remove_ids & referenced_doc_ids or not remove_ids <= removable_docs:
+            raise InsuranceError("مدارک انتخاب‌شده برای حذف با ثبت‌نام فعلی مطابقت ندارند. فرم را دوباره باز کنید.")
         for doc_id in referenced_doc_ids:
             if doc_id not in own_docs:
                 raise InsuranceError("برای این قرارداد مدرک جدید بارگذاری کنید. مدرک دوره قبلی قابل استفاده نیست.")
@@ -524,9 +531,11 @@ class InsuranceService:
             new_members.append(member)
         await self.db.flush()
 
-        # Keep historical documents in place. Retire old links that still own files.
+        if remove_ids:
+            await self.db.execute(delete(InsuranceDocument).where(InsuranceDocument.id.in_(remove_ids)))
+        # Omitted files without explicit deletion stay archived.
         for old in existing_members.values():
-            if old.member_type != "pending" and old.document and old.document.id not in used_doc_ids:
+            if old.member_type != "pending" and old.document and old.document.id not in (used_doc_ids | remove_ids):
                 old.retired = True
         removable = [
             m.id

@@ -352,8 +352,14 @@ async def delete_application(application_id: int, db: AsyncSession = Depends(get
     names = [details.get("_resume_file"), *(details.get("_files") or {}).values()]
     await db.delete(case)
     await db.commit()
-    # Only unlink after commit so a rolled-back delete cannot lose a live attachment.
-    for name in set(n for n in names if isinstance(n, str)):
+    # PostgreSQL queues old and multi-field files atomically, with retries.
+    if db.get_bind().dialect.name == "postgresql":
+        return {"ok": True}
+    # SQLite test/development fallback with no database trigger.
+    remaining = (await db.scalars(select(CareerApplication.details))).all()
+    used = {v for detail in remaining for v in
+            [detail.get("_resume_file"), *(detail.get("_files") or {}).values()] if isinstance(v, str)}
+    for name in set(n for n in names if isinstance(n, str)) - used:
         if re.fullmatch(r"[0-9a-f]{48}\.pdf", name):
             try:
                 (RESUME_DIR / name).unlink(missing_ok=True)

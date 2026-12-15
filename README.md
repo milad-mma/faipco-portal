@@ -115,3 +115,5 @@ cd frontend && npm ci && npm run dev
 > [راهنمای نگهداری سوابق نسخهٔ ۱۷۳ ](docs/storage-retention-fa.md)
 
 > [انتقال فایل‌ها و بازیابی دو ZIP در نسخه ۱۷۴](docs/storage-174-fa.md)
+> [حذف فایل پس از ثبت تصمیم و آزمون نسخهٔ ۱۷۵](docs/storage-175-fa.md)
+> [راهنمای جاری حذف فایل‌ها و ارتقا از ۱۷۴ به ۱۷۶](docs/storage-176-fa.md)

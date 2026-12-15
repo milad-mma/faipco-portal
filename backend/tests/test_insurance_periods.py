@@ -504,3 +504,28 @@ async def test_edit_started_policy_and_archived_dates(env):
     await p.process_windows(db)
     assert p.notify.await_count == 1
     assert await InsuranceService(db, cid).can_register(emp)
+
+
+@pytest.mark.asyncio
+async def test_removal_requires_explicit_current_document_not_reused(env):
+    from app.services.insurance_service import InsuranceError
+    db, emp, _ = env
+    await seed_legacy(db, emp)
+    svc = InsuranceService(db, 1)
+    member = dict(member_type="father", first_name="نمونه", father_name="رضا", last_name="الف",
+                  birth_certificate_no="6", birth_date="1330/01/01", national_id="0013542419",
+                  marital_status=3, kafala_status="no")
+    reg = await svc.save(emp, form(members=[member]))
+    doc = Document(member_id=reg.members[0].id, file_name="x.pdf", data=b"test",
+                   size_bytes=4, content_type="application/pdf")
+    db.add(doc)
+    await db.commit()
+    doc_id = doc.id
+    with pytest.raises(InsuranceError):
+        await svc.save(emp, form(remove_document_ids=[doc_id + 10]))
+    with pytest.raises(InsuranceError):
+        await svc.save(emp, form(members=[dict(member, kafala_status="yes", document_id=doc_id)],
+                                 remove_document_ids=[doc_id]))
+    assert await svc.get_document_for_download(doc_id, emp.id)
+    await svc.save(emp, form(remove_document_ids=[doc_id]))
+    assert await svc.get_document_for_download(doc_id, emp.id) is None

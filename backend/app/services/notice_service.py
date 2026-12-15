@@ -699,7 +699,7 @@ class NoticeService:
         کنار می‌گذارد، ولی در گزارش فرستنده/Admin با برچسب «حذف شده» باقی می‌ماند.
         خطا: ValueError اگر یافت نشود، NoticePermissionError اگر کاربر مجاز نباشد.
         """
-        notice = await self.db.get(Notice, notice_id)
+        notice = await self.db.get(Notice, notice_id, with_for_update=True, populate_existing=True)
         if notice is None:
             raise ValueError("اطلاعیه یافت نشد")
         if notice.sender_id != current_user.id and not current_user.is_superuser:
@@ -708,9 +708,9 @@ class NoticeService:
             return notice  # از قبل حذف شده — اجرای دوباره بی‌اثر است
         notice.is_deleted = True
         notice.deleted_at = datetime.now(timezone.utc)
-        # پیش‌نویسی که هرگز منتشر نشده (مثلاً آپلود پیوست ناموفق بود) گیرنده‌ای ندارد؛ بایت‌های پیوستش نگه داشته نمی‌شود
-        if notice.status == NoticeStatus.draft:
-            await self.db.execute(delete(NoticeAttachment).where(NoticeAttachment.notice_id == notice_id))
+        # Retain the report and read receipts. All attachments, including published
+        # ones, are removed in this transaction and released only after commit.
+        await self.db.execute(delete(NoticeAttachment).where(NoticeAttachment.notice_id == notice_id))
         await self.db.commit()
         return notice
 
@@ -832,7 +832,7 @@ class NoticeService:
         محتوای جاسازی‌شده حذف، GIF/WEBP → JPEG/PNG) و PDF دارای اسکریپت/فایل جاسازی‌شده/رمز رد می‌شود.
         خطا: NoticePermissionError (403)، NoticeAttachmentError (400)، None اگر اطلاعیه نباشد → LookupError.
         """
-        notice = await self.db.get(Notice, notice_id)
+        notice = await self.db.get(Notice, notice_id, with_for_update=True, populate_existing=True)
         if notice is None:
             raise LookupError("اطلاعیه یافت نشد")
         await self._ensure_can_attach(notice, user)
@@ -919,7 +919,7 @@ class NoticeService:
         notice = await self.db.get(Notice, attachment.notice_id)
         if notice is None:
             return None
-        if notice.is_deleted and notice.sender_id != user.id and not user.is_superuser:
+        if notice.is_deleted:
             return None
         if not await self.can_view_notice_content(notice, user):
             return None

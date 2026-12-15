@@ -33,6 +33,7 @@ from app.core.scheduler import start_scheduler, stop_scheduler
 from app.api.v1.router import api_router
 from app.services.usage_stats_service import flush_usage, record_usage
 from app.services.release_events import release_bus
+from app.services.storage_release import worker as storage_worker
 
 settings = get_settings()
 
@@ -78,7 +79,8 @@ async def lifespan(app: FastAPI):
     await start_scheduler()
     release_bus.start()
     try:
-        yield
+        async with storage_worker():
+            yield
     finally:
         await release_bus.stop()
         stop_scheduler()

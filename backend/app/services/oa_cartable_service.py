@@ -31,6 +31,7 @@ from app.models.employee import Department, Employee
 from app.models.office_automation import (
     OaApprovalStep,
     OaAttachment,
+    OaSignatureVersion,
     OaFile,
     OaLetter,
     OaLetterAccess,
@@ -379,7 +380,6 @@ class OaCartableService:
         try:
             frules.check_quota(list(existing), row.size, settings["letter_max_files"], settings["letter_max_total_mb"])
         except frules.FileRejected as e:
-            self.files.storage.delete(row.storage_key)
             await self.db.delete(row)
             await self._commit()
             raise OaCartableError(str(e)) from None
@@ -388,6 +388,11 @@ class OaCartableService:
                                  sort_order=len(existing), added_by=user.id))
         await self._commit()
         return {"attachments": await self._attachments(letter.current_version_id)}
+
+    async def _file_still_used(self, file_id: int) -> bool:
+        refs = union_all(*(select(model.file_id).where(model.file_id == file_id)
+                           for model in (OaAttachment, OaTaskAttachment, OaSignatureVersion)))
+        return (await self.db.scalar(refs.limit(1))) is not None
 
     async def remove_attachment(self, letter_id: int, attachment_id: int, user: User) -> dict:
         letter = await self._own_draft(letter_id, user, lock=True)
@@ -400,12 +405,7 @@ class OaCartableService:
         if f is not None:
             # A withdrawn/returned approval may have the same file in a frozen older version.
             # Do not delete its physical storage or row while that historical reference exists.
-            referenced = (await self.db.execute(
-                select(OaAttachment.id).where(OaAttachment.file_id == f.id).limit(1)
-            )).scalar_one_or_none()
-            if referenced is None:
-                if f.storage_key:
-                    self.files.storage.delete(f.storage_key)
+            if not await self._file_still_used(f.id):
                 await self.db.delete(f)
         await self._commit()
         return {"attachments": await self._attachments(letter.current_version_id)}
@@ -421,12 +421,7 @@ class OaCartableService:
         for a, f in rows:
             await self.db.delete(a)
             await self.db.flush()
-            still_referenced = (await self.db.execute(
-                select(OaAttachment.id).where(OaAttachment.file_id == f.id).limit(1)
-            )).scalar_one_or_none()
-            if still_referenced is None:
-                if f.storage_key:
-                    self.files.storage.delete(f.storage_key)
+            if not await self._file_still_used(f.id):
                 await self.db.delete(f)
 
     # ================= ارسال =================
@@ -908,8 +903,6 @@ class OaCartableService:
 
         async def cleanup():
             for f in uploaded:
-                if f.storage_key:
-                    self.files.storage.delete(f.storage_key)
                 await self.db.delete(f)
             await self._commit()
 

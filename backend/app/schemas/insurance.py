@@ -39,6 +39,7 @@ class InsuranceRegistrationIn(BaseModel):
     account_owner: str = ""
     account_owner_national_id: str = ""
     members: list[InsuranceMemberIn] = []
+    remove_document_ids: list[int] = Field(default_factory=list, max_length=100)
 
 
 class InsuranceDocumentOut(BaseModel):
