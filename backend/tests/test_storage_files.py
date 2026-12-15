@@ -79,3 +79,21 @@ def test_retention_counts_pairs():
     assert all(rules.parse_filename(n) and dest.parse_filename_ok(n) for n in a + b + c)
     entries = [dict(filename=n, created_at=n[:22]) for n in a + b + c]
     assert set(dest.entries_to_drop(entries, keep=2)) == set(a)
+
+
+@pytest.mark.asyncio
+async def test_missing_photo_concurrent_repair(tmp_path, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(fs, "root", lambda: tmp_path)
+    ref = fs.put("employees", "request", b"photo", folder="123-s1")
+    path = fs.safe_path(fs.metadata(ref)["key"])
+    path.unlink()
+    states = await asyncio.gather(*(fs.photo_sync_state(ref, None, b"photo") for _ in range(8)))
+    assert states.count("repaired") == 1
+    assert states.count("unchanged") == 7
+    assert list(path.parent.iterdir()) == [path]
+    assert path.read_bytes() == b"photo"
+    path.write_bytes(b"other content")
+    with pytest.raises(ValueError):
+        await fs.photo_sync_state(ref, None, b"photo")
+    assert path.read_bytes() == b"other content"

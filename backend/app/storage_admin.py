@@ -30,7 +30,10 @@ async def run(args):
         if args.action == "verify":
             return
     async with AsyncSessionLocal() as db, db.begin():
-        if args.action == "check":
+        if args.action == "photo-review":
+            from app.services import photo_recovery
+            result = await photo_recovery.run(db, args.move_confirmed)
+        elif args.action == "check":
             result = await storage_migration.audit(db)
         else:
             result = await storage_migration.migrate(db, finalize=args.action == "finalize", verified=verified)
@@ -41,7 +44,9 @@ async def run(args):
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "copy", "verify", "finalize"))
+    parser.add_argument("action", choices=("check", "copy", "verify", "finalize", "photo-review"))
+    parser.add_argument("--move-confirmed", type=int, metavar="COUNT",
+                        help="photo-review only: move an exact, fully verified set to a private sibling folder")
     parser.add_argument("--database", type=Path)
     parser.add_argument("--storage", type=Path)
     parser.add_argument("--restore-tested", action="store_true")

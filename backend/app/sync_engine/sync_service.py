@@ -1191,19 +1191,29 @@ class SyncService:
                 Employee.personnel_code.in_(photo_by_code.keys()),
             )
         )
-        updated = 0
+        from app.services import file_store as fs
+        updated = repaired = failed = 0
         for employee in result.scalars().all():
             incoming = photo_by_code.get(employee.personnel_code)
             if incoming is None:
                 continue
-            from app.services import file_store as fs
-            if not await fs.matches(employee.file_ref, employee.photo_thumbnail, incoming):
-                employee.file_ref = await fs.save("employees", "photo", incoming, folder=fs.owner(employee.personnel_code, site_id))
-                employee.photo_thumbnail = None
-                updated += 1
-
+            try:
+                state = await fs.photo_sync_state(employee.file_ref, employee.photo_thumbnail, incoming)
+                if state == "repaired":
+                    repaired += 1
+                elif state == "changed":
+                    employee.file_ref = await fs.save(
+                        "employees", "photo", incoming, folder=fs.owner(employee.personnel_code, site_id)
+                    )
+                    employee.photo_thumbnail = None
+                    updated += 1
+            except (OSError, ValueError, TypeError) as exc:
+                failed += 1
+                logger.warning("Photo sync skipped site=%s employee_id=%s error=%s",
+                               site_id, employee.id, type(exc).__name__)
         await self.db.flush()
-        logger.info("Photo sync site %s: %s photo updates", site_id, updated)
+        logger.info("Photo sync site %s: %s photo updates, %s repaired in place, %s skipped",
+                    site_id, updated, repaired, failed)
 
     async def _deactivate_missing(self, site_id: int, seen_codes: set[str]) -> int:
         """

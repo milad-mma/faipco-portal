@@ -127,6 +127,12 @@ def put(module, name, data, mime="", folder=None, *, migration_key=None):
         if path.is_file() and path.stat().st_size == len(data) and digest(path.read_bytes()) == sha:
             return reference(key, len(data), sha)
         raise ValueError("نسخه متفاوتی از فایل مهاجرت موجود است. بررسی سلامت لازم است.")
+    _publish_bytes(path, data, sha)
+    return reference(key, len(data), sha)
+
+
+def _publish_bytes(path, data, sha):
+    """Publish fully verified bytes without overwriting any existing path."""
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as out:
@@ -143,7 +149,6 @@ def put(module, name, data, mime="", folder=None, *, migration_key=None):
             os.close(d)
     finally:
         Path(tmp).unlink(missing_ok=True)
-    return reference(key, len(data), sha)
 
 
 async def save(*args, **kwargs):
@@ -204,15 +209,33 @@ async def available(raw, module="branding"):
     return await asyncio.to_thread(check)
 
 
-async def matches(ref, legacy, incoming):
-    if not ref:
-        return legacy == incoming
-
-    def check():
+def _repair_photo(info, incoming):
+    path = safe_path(info["key"])
+    if info["size"] != len(incoming):
+        raise ValueError("Inconsistent photo size metadata")
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        root().mkdir(mode=0o700, parents=True, exist_ok=True)
+        (root() / "employees").mkdir(mode=0o700, exist_ok=True)
+        path.parent.mkdir(mode=0o700, exist_ok=True)
         try:
-            info = metadata(ref, "employees")
-            return info["sha256"] == digest(incoming) and safe_path(info["key"]).stat().st_size == len(incoming)
-        except (OSError, ValueError):
-            return False
+            _publish_bytes(path, incoming, info["sha256"])
+            return "repaired"
+        except FileExistsError:
+            # A concurrent restore may have won the atomic link.
+            if read(reference(info["key"], len(incoming), info["sha256"]), module="employees") == incoming:
+                return "unchanged"
+            raise
+    if not path.is_file() or stat.st_size != info["size"]:
+        raise ValueError("Existing file conflicts with the stored photo")
+    return "unchanged"  # Full on-disk SHA is checked by storage audit.
 
-    return await asyncio.to_thread(check)
+
+async def photo_sync_state(ref, legacy, incoming):
+    if not ref:
+        return "unchanged" if legacy == incoming else "changed"
+    info = metadata(ref, "employees")
+    if info["sha256"] != digest(incoming):
+        return "changed"
+    return await asyncio.to_thread(_repair_photo, info, incoming)

@@ -120,7 +120,12 @@ def restore_storage(path, password, paired=None, *, verify_only=False):
                     os.fsync(out.fileno())
                 if sha(Path(tmp)) != verified[k]:
                     raise ArchiveError("نوشتن فایل روی دیسک ناموفق بود.")
-                os.link(tmp, dst)
+                try:
+                    os.link(tmp, dst)
+                except FileExistsError:
+                    winner = fs.safe_path(k)
+                    if not winner.is_file() or sha(winner) != verified[k]:
+                        raise ArchiveError("هم‌زمان فایل متفاوتی در مسیر مقصد ثبت شد.")
                 src.unlink()
             finally:
                 Path(tmp).unlink(missing_ok=True)
