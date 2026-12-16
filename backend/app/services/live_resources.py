@@ -1,6 +1,9 @@
 """Small per-worker windows of host counters. No storage or client-specific tasks."""
 import asyncio
 import logging
+from copy import deepcopy
+import os
+from app.services import portal_metrics as metrics
 import time
 from collections import deque
 from contextlib import asynccontextmanager, suppress
@@ -75,6 +78,33 @@ def historical(seconds):
                 ram_used_mb=avg["used_mb"])
 
 
+extra = {}
+
+
+async def collect_extra():
+    previous = None
+    while True:
+        try:
+            now = time.time()
+            data = dict(at=now, started=metrics.started, buckets=list(metrics.buckets),
+                        queries=list(metrics.queries), backup=metrics.backup)
+            data = deepcopy(data)
+            try:
+                workers = await asyncio.to_thread(metrics.publish, data)
+            except (OSError, AttributeError):
+                workers = [data]
+            host = await asyncio.to_thread(metrics.host)
+            if previous:
+                seconds = max(0.001, now - previous["at"])
+                for key in ("sent", "received"):
+                    host[key + "_rate"] = round(max(0, host[key]-previous[key])/seconds)
+            previous = dict(at=now, **host)
+            extra.update(host=host, api=metrics.summarize(workers, min(w["at"] for w in workers)), at=now)
+        except Exception:
+            log.exception("Dashboard telemetry unavailable")
+        await asyncio.sleep(INTERVAL)
+
+
 async def collect():
     previous = None
     while True:
@@ -93,11 +123,20 @@ async def collect():
 @asynccontextmanager
 async def monitor():
     samples.clear()
+    metrics.sql_hooks(True)
+    aux = asyncio.create_task(collect_extra())
     task = asyncio.create_task(collect())
     try:
         yield
     finally:
+        metrics.sql_hooks(False)
+        aux.cancel()
         task.cancel()
+        with suppress(asyncio.CancelledError):
+            await aux
+        with suppress(OSError):
+            (metrics.root / f"{os.getpid()}.json").unlink(missing_ok=True)
+        extra.clear()
         with suppress(asyncio.CancelledError):
             await task
         samples.clear()
@@ -107,12 +146,21 @@ async def live_report(db):
     from app.core.scheduler import _BACKUP_LOCK_KEY, _SYNC_LOCK_KEY
 
     # These are shared locks for multiple tasks, not proof of a particular cause.
-    locks = (await db.execute(text("""
-        SELECT objid::bigint FROM pg_locks
-        WHERE locktype='advisory' AND granted AND classid=0 AND objsubid=1
-          AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
-          AND objid::bigint IN (:backup, :sync)
-    """), dict(backup=_BACKUP_LOCK_KEY, sync=_SYNC_LOCK_KEY))).scalars().all()
+    pg = dict((await db.execute(text("""
+        SELECT count(*) AS connections,
+               count(*) FILTER (WHERE state='active') AS active,
+               count(*) FILTER (WHERE wait_event_type='Lock') AS waiting,
+               current_setting('max_connections')::integer AS capacity,
+               (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend') AS cluster,
+               (SELECT array_agg(objid::bigint) FROM pg_locks
+                 WHERE locktype='advisory' AND granted AND classid=0 AND objsubid=1
+                   AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                   AND objid::bigint IN (:backup, :sync)) AS locks
+        FROM pg_stat_activity WHERE datname=current_database()
+          AND backend_type='client backend' AND pid<>pg_backend_pid()
+    """), dict(backup=_BACKUP_LOCK_KEY, sync=_SYNC_LOCK_KEY))).mappings().one())
+    locks = pg.pop("locks") or []
+    details = extra if 0 <= time.time() - extra.get("at", 0) < MAX_AGE else {}
     row = latest()
     trend = []
     if row:
@@ -120,5 +168,5 @@ async def live_report(db):
             if (row["recorded_at"] - reading["recorded_at"]).total_seconds() >= 300:
                 break
             trend.append((reading["recorded_at"], reading["cpu_percent"], reading["ram_percent"]))
-    return dict(sample=row, trend=trend[::-1], recent=window(300) if row else None,
+    return dict(postgres=pg, details=details, sample=row, trend=trend[::-1], recent=window(300) if row else None,
                 backup_or_files=_BACKUP_LOCK_KEY in locks, auto_sync=_SYNC_LOCK_KEY in locks)

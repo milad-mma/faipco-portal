@@ -17,6 +17,7 @@ from app.core.backup_dest_rules import KINDS, LABELS, sha256_file
 from app.core.security import decrypt_secret, encrypt_secret
 from app.models.backup_settings import BackupSettings
 from app.schemas.backup import BackupSettingsIn
+from app.services import portal_metrics as metrics
 from app.services.email_service import EmailError, EmailNotConfiguredError, send_email
 from app.services.remote_backup_service import (
     RemoteBackupError,
@@ -202,6 +203,7 @@ def _deliver_sync(settings: BackupSettings, kind: str, path: Path, filename: str
     from app.services import backup_destinations as D
 
     size = path.stat().st_size
+    metrics.record_size(size)
     full = sha256 if settings.verify_full else None
     ret = _retention(settings)
     if kind == "local":
@@ -210,14 +212,18 @@ def _deliver_sync(settings: BackupSettings, kind: str, path: Path, filename: str
         check = "هش بررسی شد"
     elif kind == "smb":
         conn = _smb_conn(settings)
-        upload_to_smb(path, filename, **conn)
-        verify_smb_file(filename, size, full, **conn)
+        with metrics.timed_step("upload"):
+            upload_to_smb(path, filename, **conn)
+        with metrics.timed_step("verify"):
+            verify_smb_file(filename, size, full, **conn)
         deleted = apply_smb_retention(**conn, **ret)
         check = "هش بررسی شد" if full else "حجم بررسی شد"
     elif kind == "ftp":
         conn = _ftp_conn(settings)
-        upload_to_ftp(path, filename, **conn)
-        verify_ftp_file(filename, size, full, **conn)
+        with metrics.timed_step("upload"):
+            upload_to_ftp(path, filename, **conn)
+        with metrics.timed_step("verify"):
+            verify_ftp_file(filename, size, full, **conn)
         deleted = apply_ftp_retention(**conn, **ret)
         check = "هش بررسی شد" if full else "حجم بررسی شد"
     elif kind == "sftp":
@@ -241,6 +247,7 @@ async def deliver_to(db: AsyncSession, settings: BackupSettings, kind: str, path
     if kind != "email":
         return await asyncio.to_thread(_deliver_sync, settings, kind, path, filename, sha256)
     size = path.stat().st_size
+    metrics.record_size(size)
     if size > EMAIL_MAX_BYTES:
         # تلاش دوباره فایده ندارد؛ پیام خطا ولی بدون صف (فراخواننده با PermanentError تشخیص می‌دهد)
         raise PermanentDeliveryError(
@@ -268,6 +275,7 @@ class PermanentDeliveryError(RemoteBackupError):
     """خطایی که تلاش دوباره درستش نمی‌کند (مثل حجم زیاد برای ایمیل) — به صف نمی‌رود."""
 
 
+@metrics.observe_backup
 async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", user_id: int | None = None,
                                send_to_destinations: bool = True, keep_file: bool = False) -> dict:
     """
@@ -292,7 +300,8 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
         return {"ok": True, "filename": None, "message": "هیچ مقصدی فعال نیست"}
 
     try:
-        built = await build_archive(password=archive_password(settings))
+        with metrics.building():
+            built = await build_archive(password=archive_password(settings))
     except Exception as e:
         logger.exception("ساخت بکاپ ناموفق بود")
         msg = (str(e) if isinstance(e, ArchiveError) else f"ساخت بکاپ ناموفق بود: {e}")[:2000]
@@ -316,7 +325,8 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
         failures = {}
         for kind in kinds:
             try:
-                msg = await deliver_to(db, settings, kind, local_path, local_path.name, sha256)
+                with metrics.delivery(kind, "storage" if local_path == paths[1] else "database"):
+                    msg = await deliver_to(db, settings, kind, local_path, local_path.name, sha256)
             except Exception as exc:
                 failed.add(kind)
                 msg = str(exc)[:350] or type(exc).__name__

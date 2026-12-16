@@ -1,12 +1,7 @@
-/**
- * کارت مصرف منابع سرور (CPU، RAM، دیسک) در پنل مدیریت سیستم.
- * شامل توابع کمکی تجمیع ساعتی/روزانه، یافتن بیشینه و روند دیسک، کامپوننت داخلی MetricSummary و کامپوننت اصلی ServerStatsCard.
- */
+import { ResourceDials, TechnicalReport } from "./ResourceOverview";
 import { useEffect, useMemo, useState } from "react";
-import { Box, Card, CircularProgress, Grid, LinearProgress, Stack, Chip, Typography, useMediaQuery } from "@mui/material";
-import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
+import { Card, CircularProgress, Stack, Chip, Typography, useMediaQuery } from "@mui/material";
 import DnsOutlinedIcon from "@mui/icons-material/DnsOutlined";
-import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
 import { fetchServerStats, fetchLiveServerStats } from "../api/system";
 import UsageLineChart from "./UsageLineChart";
 import { gregorianToJalali, JALALI_MONTH_NAMES } from "../utils/jalaliDate";
@@ -100,54 +95,6 @@ function diskTrend(rawData) {
   return `روند دیسک: ${growth.toFixed(1)} گیگابایت افزایش در ${spanLabel} — با این روند ${leftLabel} تا پر شدن`;
 }
 
-/**
- * کارت خلاصه‌ی یک شاخص: عنوان و آیکون، مقدار فعلی، نوار درصد، بیشینه‌ی ۷ روز اخیر و پانویس اختیاری.
- * ورودی: icon، title، currentLabel، currentValue، currentPercent (برای نوار)، color، peakValue، peakLabel، footnote.
- */
-function MetricSummary({
-  icon,
-  title,
-  currentLabel,
-  currentValue,
-  currentPercent,
-  color,
-  peakValue,
-  peakLabel,
-  footnote,
-}) {
-  return (
-    <Card variant="outlined" sx={{ p: 2.5, borderRadius: 3, height: "100%" }}>
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
-        {icon}
-        <Typography variant="subtitle2" fontWeight={700}>
-          {title}
-        </Typography>
-      </Stack>
-      <Typography variant="h5" fontWeight={700} sx={{ mb: 0.5 }}>
-        {currentValue}
-      </Typography>
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
-        {currentLabel}
-      </Typography>
-      <LinearProgress
-        variant="determinate"
-        value={Math.min(currentPercent ?? 0, 100)}
-        sx={{ height: 6, borderRadius: 3, mb: 1.5, backgroundColor: `${color}22`, "& .MuiLinearProgress-bar": { backgroundColor: color } }}
-      />
-      {peakValue && (
-        <Typography variant="caption" color="text.secondary" display="block">
-          اوج ثبت‌شدهٔ ۷ روز: <strong>{peakValue}</strong> — {peakLabel}
-        </Typography>
-      )}
-      {footnote && (
-        <Typography variant="caption" color="text.secondary" display="block">
-          {footnote}
-        </Typography>
-      )}
-    </Card>
-  );
-}
-
 const TIME_TABS = [  // بازه‌های زمانی قابل انتخاب برای نمودار
   { key: "live", label: "۵ دقیقه" },
   { key: "24h", label: "۲۴ ساعت" },
@@ -155,7 +102,7 @@ const TIME_TABS = [  // بازه‌های زمانی قابل انتخاب بر�
 ];
 
 /**
- * کارت اصلی مصرف منابع سرور؛ بدون ورودی (props).
+ * کارت اصلی منابع سرور؛ بدون ورودی (props).
  * نمونه‌های ذخیره‌شده را از سرور می‌گیرد و سه کارت خلاصه (CPU، RAM، دیسک) و نمودار خطی روند CPU/RAM
  * (ساعتی برای ۲۴ ساعت یا روزانه برای ۷ روز) نمایش می‌دهد.
  */
@@ -244,15 +191,13 @@ export default function ServerStatsCard() {
   }
 
   return (
-    <Card variant="outlined" sx={{ p: 3, borderRadius: 3 }}>
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
-        <DnsOutlinedIcon fontSize="small" color="action" />
+    <Card variant="outlined" sx={{ p: {xs:1.5, sm:2.5}, borderRadius: 3 }}>
+      <Stack direction="row" flexWrap="wrap" gap={1} alignItems="center" sx={{ mb: 2 }}>
+        <DnsOutlinedIcon fontSize="small" color="primary" />
         <Typography variant="subtitle1" fontWeight={700}>
-          مصرف منابع سرور
+          منابع سرور
         </Typography>
-      </Stack>
 
-      <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap" sx={{ mb: 2 }}>
         <Chip size="small" variant="outlined" color={offline ? "warning" : latest ? "success" : "default"}
           label={offline ? "ارتباط قطع است" : latest ? "زنده · هر ۵ ثانیه" : "در انتظار نمونه"} />
         {updated && <Typography variant="caption" color="text.secondary">
@@ -262,45 +207,7 @@ export default function ServerStatsCard() {
         {!offline && live?.auto_sync && <Chip size="small" color="info" label="بررسی یا اجرای همگام‌سازی خودکار" />}
       </Stack>
       {latest ? (
-        <Grid container spacing={2} sx={{ mb: 3 }}>
-            <Grid item xs={12} sm={4}>
-              <MetricSummary
-                icon={<MemoryOutlinedIcon fontSize="small" color="action" />}
-                title="پردازنده (CPU)"
-                currentValue={`${fa(latest.cpu_percent)}٪`}
-                currentLabel={`میانگین ${period} اخیر · ${fa(recent.cpu)}٪`}
-                footnote={`اوج ${period} اخیر · ${fa(recent.peak)}٪ در ${clock(recent.peak_at)}`}
-                currentPercent={latest.cpu_percent}
-                color="#3A6EA5"
-                peakValue={peaks?.cpu ? `${fa(peaks.cpu.cpu_percent)}٪` : null}
-                peakLabel={peaks?.cpu ? formatDateTimeFa(peaks.cpu.recorded_at) : ""}
-              />
-            </Grid>
-            <Grid item xs={12} sm={4}>
-              <MetricSummary
-                icon={<MemoryOutlinedIcon fontSize="small" color="action" />}
-                title="حافظه (RAM)"
-                currentValue={`${fa(latest.ram_used_mb / 1024)} از ${fa(latest.ram_total_mb / 1024)} گیگابایت`}
-                currentLabel={`${fa(latest.ram_percent)}٪ استفاده‌شده · میانگین ${period} اخیر ${fa(recent.ram)}٪`}
-                currentPercent={latest.ram_percent}
-                color="#2F855A"
-                peakValue={peaks?.ram ? `${fa(peaks.ram.ram_percent)}٪` : null}
-                peakLabel={peaks?.ram ? formatDateTimeFa(peaks.ram.recorded_at) : ""}
-              />
-            </Grid>
-            <Grid item xs={12} sm={4}>
-              <MetricSummary
-                icon={<StorageOutlinedIcon fontSize="small" color="action" />}
-                title="فضای دیسک"
-                currentValue={`${fa(latest.disk_used_gb)} از ${fa(latest.disk_total_gb)} گیگابایت`}
-                currentLabel={`${fa(latest.disk_percent)}٪ پر شده — ${fa(latest.disk_free_gb)} گیگابایت آزاد`}
-                currentPercent={latest.disk_percent}
-                color="#C97A2B"
-                footnote={diskTrend(rawData)}
-              />
-            </Grid>
-          </Grid>
-
+        <ResourceDials sample={latest} recent={recent} host={live.details?.host} period={period} />
       ) : (
         <Stack alignItems="center" sx={{ py: 2 }}>
           {offline ? "دادهٔ زنده در دسترس نیست. تلاش مجدد خودکار است." : <CircularProgress size={24} />}
@@ -326,14 +233,19 @@ export default function ServerStatsCard() {
             axisLabels={narrow ? 3 : 7}
             emptyMessage={timeTab === "live" ? (offline ? "دادهٔ زنده در دسترس نیست" : "در انتظار اولین نمونه") : "هنوز سابقه‌ای برای این بازه ثبت نشده است"}
             series={[
-              { name: "پردازنده (CPU)", color: "#3A6EA5", data: chartFor("cpu_percent") || [] },
-              { name: "حافظه (RAM)", color: "#2F855A", data: chartFor("ram_percent") || [] },
+              { name: "پردازنده (CPU)", color: "#2563eb", data: chartFor("cpu_percent") || [] },
+              { name: "حافظه (RAM)", color: "#009f87", data: chartFor("ram_percent") || [] },
             ]}
             yMax={100}
             unit="٪"
             threshold={{ value: 80, label: "۸۰٪" }}
           />
+          {peaks && <Typography variant="caption" color="text.secondary" display="block">
+            اوج نمونه‌های ۷ روز اخیر · پردازنده {fa(peaks.cpu.cpu_percent)}٪ ({formatDateTimeFa(peaks.cpu.recorded_at)}) · حافظه {fa(peaks.ram.ram_percent)}٪ ({formatDateTimeFa(peaks.ram.recorded_at)})<br/>
+            {diskTrend(rawData)}
+          </Typography>}
       </>
+      {latest && <TechnicalReport live={live} />}
     </Card>
   );
 }

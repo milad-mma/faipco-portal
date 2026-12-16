@@ -30,6 +30,7 @@ from app.services import error_log_service
 
 from app.core.config import get_settings
 from app.services.live_resources import monitor
+from app.services import portal_metrics
 from app.core.scheduler import start_scheduler, stop_scheduler
 from app.api.v1.router import api_router
 from app.services.usage_stats_service import flush_usage, record_usage
@@ -168,6 +169,10 @@ async def request_context_middleware(request: Request, call_next):
         elapsed = time.perf_counter() - started
         if status_code == 200:
             elapsed -= getattr(request.state, "inbox_wait_seconds", 0.0)
+        if path.startswith(settings.API_V1_PREFIX + "/") and not path.startswith(
+            settings.API_V1_PREFIX + "/system/server-stats"
+        ):
+            portal_metrics.request(elapsed, status_code)
         if (
             elapsed >= error_log_service.SLOW_REQUEST_SECONDS
             and path.startswith(settings.API_V1_PREFIX)

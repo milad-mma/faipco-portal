@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from app.core import backup_dest_rules as R
+from app.services.portal_metrics import timed_step
 from app.services.remote_backup_service import (
     BACKUP_FILENAME_PATTERN,
     RemoteBackupError,
@@ -76,13 +77,15 @@ def upload_local(file_path: Path, filename: str, sha256: str, *, path: str | Non
         raise RemoteBackupError(f"فضای آزاد پوشه‌ی {folder} برای این بکاپ ({size / 1024**2:.0f} مگابایت) کافی نیست")
     tmp = folder / f".{filename}.part"
     try:
-        with file_path.open("rb") as src, tmp.open("wb") as dst:
-            shutil.copyfileobj(src, dst, CHUNK)
-            dst.flush()
-            os.fsync(dst.fileno())
+        with timed_step("upload"):
+            with file_path.open("rb") as src, tmp.open("wb") as dst:
+                shutil.copyfileobj(src, dst, CHUNK)
+                dst.flush()
+                os.fsync(dst.fileno())
         # بررسی سالم رسیدن: هش فایل نوشته‌شده (همیشه کامل، چون محلی و ارزان است)
-        if R.sha256_file(tmp) != sha256:
-            raise RemoteBackupError("هش فایل کپی‌شده با فایل اصلی نمی‌خواند — فایل سالم نوشته نشد")
+        with timed_step("verify"):
+            if R.sha256_file(tmp) != sha256:
+                raise RemoteBackupError("هش فایل کپی‌شده با فایل اصلی نمی‌خواند — فایل سالم نوشته نشد")
         os.replace(tmp, folder / filename)
     except OSError as e:
         raise RemoteBackupError(f"کپی بکاپ در {folder} ناموفق بود: {e.strerror or e}") from None
@@ -200,17 +203,19 @@ def upload_sftp(file_path: Path, filename: str, sha256: str, *, host, port, user
         _sftp_cd(sftp, path, create=True)
         part = f".{filename}.part"
         size = file_path.stat().st_size
-        sftp.put(str(file_path), part, confirm=True)  # confirm: بعد از آپلود stat و مقایسه‌ی حجم
-        if sftp.stat(part).st_size != size:
-            raise RemoteBackupError("حجم فایل روی SFTP با فایل اصلی برابر نیست")
-        if verify_full:
-            h = hashlib.sha256()
-            with sftp.open(part, "rb") as f:
-                f.prefetch()
-                for block in iter(lambda: f.read(CHUNK), b""):
-                    h.update(block)
-            if h.hexdigest() != sha256:
-                raise RemoteBackupError("هش فایل خوانده‌شده از SFTP با فایل اصلی نمی‌خواند — فایل سالم نرسیده است")
+        with timed_step("upload"):
+            sftp.put(str(file_path), part, confirm=True)  # confirm: بعد از آپلود stat و مقایسه‌ی حجم
+        with timed_step("verify"):
+            if sftp.stat(part).st_size != size:
+                raise RemoteBackupError("حجم فایل روی SFTP با فایل اصلی برابر نیست")
+            if verify_full:
+                h = hashlib.sha256()
+                with sftp.open(part, "rb") as f:
+                    f.prefetch()
+                    for block in iter(lambda: f.read(CHUNK), b""):
+                        h.update(block)
+                if h.hexdigest() != sha256:
+                    raise RemoteBackupError("هش فایل خوانده‌شده از SFTP با فایل اصلی نمی‌خواند — فایل سالم نرسیده است")
         try:
             sftp.remove(filename)
         except OSError:
@@ -333,17 +338,19 @@ def upload_s3(file_path: Path, filename: str, sha256: str, *, endpoint, region, 
     s3 = _S3(endpoint=endpoint, region=region, bucket=bucket, access_key=access_key, secret_key=secret_key,
              path_style=path_style)
     key = R.s3_key(prefix, filename)
-    with file_path.open("rb") as f:
-        # هش کل فایل امضا می‌شود؛ سرور S3 اگر بایت‌های رسیده با آن نخواند آپلود را رد می‌کند
-        resp = s3.request("PUT", key, headers={"content-length": str(size), "content-type": "application/zip"},
-                          body=iter(lambda: f.read(CHUNK), b""), payload_sha256=sha256, timeout=600.0)
-    if resp.status_code not in (200, 201):
-        raise _s3_error(resp, "آپلود")
-    head = s3.request("HEAD", key)
-    if head.status_code != 200:
-        raise RemoteBackupError(f"فایل بعد از آپلود در S3 پیدا نشد (HTTP {head.status_code})")
-    if int(head.headers.get("content-length", -1)) != size:
-        raise RemoteBackupError("حجم فایل در S3 با فایل اصلی برابر نیست")
+    with timed_step("upload"):
+        with file_path.open("rb") as f:
+            # هش کل فایل امضا می‌شود؛ سرور S3 اگر بایت‌های رسیده با آن نخواند آپلود را رد می‌کند
+            resp = s3.request("PUT", key, headers={"content-length": str(size), "content-type": "application/zip"},
+                              body=iter(lambda: f.read(CHUNK), b""), payload_sha256=sha256, timeout=600.0)
+        if resp.status_code not in (200, 201):
+            raise _s3_error(resp, "آپلود")
+    with timed_step("verify"):
+        head = s3.request("HEAD", key)
+        if head.status_code != 200:
+            raise RemoteBackupError(f"فایل بعد از آپلود در S3 پیدا نشد (HTTP {head.status_code})")
+        if int(head.headers.get("content-length", -1)) != size:
+            raise RemoteBackupError("حجم فایل در S3 با فایل اصلی برابر نیست")
 
 
 def retention_s3(*, endpoint, region, bucket, prefix, access_key, secret_key, path_style, mode, retention_count,
