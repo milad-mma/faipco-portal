@@ -140,7 +140,7 @@ function Readiness({ rows }) {
     </Stack>
     {filter && <Box sx={{maxHeight:200,overflow:"auto"}}>
       {selected.slice(0,limit).map(r=><Typography key={r.id} variant="body2" sx={{py:0.5}}>
-        {r.name} ({r.code}) · {r.site} / {r.department} / {r.title}
+        {r.name} ({r.code}) · {r.site} / {r.department} / {r.title}{r.incoming && " · ارزیابی در "+r.owner_name}
       </Typography>)}
       {selected.length>limit && <Button onClick={()=>show(limit+25)}>نمایش بیشتر</Button>}
       {!selected.length && "موردی وجود ندارد."}

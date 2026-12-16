@@ -901,6 +901,17 @@ def _push_when(row: dict) -> str:
     return text.translate(_FA_DIGITS)
 
 
+async def unique_source_employee(db, site_id, emp_no):
+    """A Kara code is unique inside one source. Fail closed on ambiguous active rows."""
+    site_ids = await LeaveRequestService(db)._same_source_site_ids(site_id)
+    matches = list(await db.scalars(select(Employee).where(
+        Employee.site_id.in_(site_ids), Employee.personnel_code == str(emp_no),
+        Employee.is_active.is_(True)).limit(2)))
+    if len(matches) > 1:
+        raise LeaveRequestError("کد پرسنلی در چند سایت هم‌منبع فعال است. تخصیص مسئول باید بررسی شود.")
+    return matches[0] if matches else None
+
+
 async def _schedule_push(site_id: int, emp_no: int, url: str, body: str, *, request_id=None, kind="event") -> None:
     """KaraWeb commits independently. Persist before returning, never mutate KaraWeb here.
 
@@ -912,8 +923,9 @@ async def _schedule_push(site_id: int, emp_no: int, url: str, body: str, *, requ
     from app.services.push_dispatch import business_event_key, enqueue_event_push
     try:
         async with AsyncSessionLocal() as db:
-            ids = set((await db.execute(select(User.id).join(Employee, Employee.id == User.employee_id)
-                .where(Employee.site_id == site_id, Employee.personnel_code == str(emp_no)))).scalars().all())
+            recipient = await unique_source_employee(db, site_id, emp_no)
+            ids = set(await db.scalars(select(User.id).where(
+                User.employee_id == recipient.id, User.is_active.is_(True)))) if recipient and recipient.is_enabled else set()
             await enqueue_event_push(db, ids, url, body,
                 event_key=business_event_key("leave", request_id or "unknown", f"{site_id}.{uuid4().hex}", kind))
             await db.commit()
@@ -1882,7 +1894,8 @@ class LeaveRequestService:
         if not codes:
             return {}
         result = await self.db.execute(
-            select(Employee).where(Employee.personnel_code.in_([str(c) for c in codes]))
+            select(Employee).where(Employee.site_id.in_(await self._same_source_site_ids(site_id)),
+                                   Employee.personnel_code.in_([str(c) for c in codes]))
         )
         names: dict[int, str] = {}
         # پرسنل همان سایت مقدم است (کد تکراری در سایت دیگر جایگزینش نمی‌شود)
@@ -2559,7 +2572,25 @@ class LeaveRequestService:
 
         # سایت خودِ درخواست‌دهنده (ممکن است سایت هم‌منبع دیگری باشد): مسئول نیروی انسانی،
         # کارت‌های تردد فراموش‌شده و اعلان‌ها از همان سایت خوانده می‌شوند
-        requester_site_id = await self._requester_site_id(site_id, request_row.get("EmpNo"))
+        requester = await unique_source_employee(self.db, site_id, request_row.get("EmpNo"))
+        requester_site_id = requester.site_id if requester else await self._requester_site_id(site_id, request_row.get("EmpNo"))
+        if requester_site_id != site_id:
+            # Switch only after validating the approver. Re-read under the requester's
+            # branch filter and verify the same pending row before any write.
+            source_map, source_conn = await self._get_mapping_and_connection(requester_site_id, user_facing=True)
+            if (mapping.table_name != source_map.table_name or
+                    mapping.request_id_column != source_map.request_id_column):
+                raise LeaveRequestError("نگاشت درخواست در دو سایت یکسان نیست.")
+            source_rows = await asyncio.to_thread(
+                _select_requests_sync, source_conn, source_map,
+                f"{_quote(source_conn.db_type, source_map.request_id_column)} = %(request_id)s",
+                {"request_id": request_id})
+            if len(source_rows) != 1 or any(source_rows[0].get(k) != request_row.get(k)
+                    for k in ("RequestId", "EmpNo", "CurEmpNo", "IsFinalApproved", "CardNo",
+                              "StartDate", "EndDate", "StartHour", "EndHour", "Duration", "OperationsID")):
+                raise LeaveRequestError("درخواست در شعبهٔ درخواست‌دهنده تأیید نشد. کارتابل را تازه کنید.")
+            mapping, site_connection, site_id = source_map, source_conn, requester_site_id
+            request_row = source_rows[0]
 
         # تردد فراموش‌شده: تأیید سرپرست نهایی نیست - درخواست به مسئول نیروی انسانی
         # ارجاع می‌شود و فقط تأیید او تردد را در کاراوب درج می‌کند. رد در هر مرحله نهایی است.

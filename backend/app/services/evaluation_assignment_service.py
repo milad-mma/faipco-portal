@@ -133,7 +133,7 @@ class EvaluationAssignmentService:
                 if scope_ids is not None and target.id not in scope_ids:
                     continue
                 # هدف معاف یا پرسنل غیرفعال/قطع همکاری در کاراوب ارزیابی نمی‌شود؛ غیرفعال بودن حساب پرتال اثری ندارد
-                if target.id in exempt_ids or not target.is_active:
+                if target.site_id != employee.site_id or target.id in exempt_ids or not target.is_active:
                     continue
                 pair = (employee.id, target.id)
                 if pair in valid_pairs:
@@ -313,7 +313,15 @@ class EvaluationAssignmentService:
                 valid_evaluators.add(evaluator_id)
 
         created = removed = 0
+        from app.models.evaluation_content import EvaluationPeriodMember as Member
+        from app.services.evaluation_exemption_service import delegated_sites
+        if (await delegated_sites(self.db)).get(target.id, target.site_id) != target.site_id:
+            return {"created_count": 0, "removed_count": 0}
+        external = set(await self.db.scalars(select(Member.period_id).where(
+            Member.employee_id == target.id, Member.owner_site_id != target.site_id)))
         for period_id, form_id, period_site_id in combos:
+            if period_id in external:
+                continue
             existing = set(
                 (
                     await self.db.execute(

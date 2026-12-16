@@ -8,7 +8,7 @@
 1. زنجیره‌ی سازمانی کاراوب (فقط‌خواندنی): واحدهایی که Sections.ManagerEmp_No آن‌ها کد پرسنلی این فرد است.
 2. تخصیص دستی پرتال: ردیف‌های LeaveRequestApprover که approver_employee_id این فرد است.
 سپس با ستون «واحد بالادست» (Sections.TFather) همه‌ی زیرواحدها اضافه می‌شوند و پرسنل فعال این واحدها
-(در این سایت و سایت‌های هم‌منبع) برگردانده می‌شود. خودِ سرپرست در فهرست نیست.
+در سایت خودی برگردانده می‌شود. در مرز سایت دیگر فقط مدیر ریشه قابل مشاهده است. خودِ سرپرست در فهرست نیست.
 
 اگر نگاشت مرخصی یا اتصال کاراوب تنظیم نباشد یا کوئری خطا بدهد، فقط تخصیص دستی حساب می‌شود (بدون خطا).
 """
@@ -17,12 +17,13 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.org_tree import build_parent_map, normalize_code, subtree_codes
-from app.models.employee import Department, Employee
+from app.models.employee import Department, Employee, EmployeeMapping
+from app.models.site import Site
 from app.models.leave_request import LeaveRequestApprover, LeaveRequestMapping
 from app.models.site import SiteConnection
 from app.models.user import User
@@ -73,13 +74,14 @@ async def _kara_sections(db: AsyncSession, site_id: int) -> list[dict]:
         return []
 
 
-async def supervised_roots(db: AsyncSession, me: Employee) -> tuple[set[str], dict[str, str | None]]:
+async def supervised_roots(db: AsyncSession, me: Employee, sections=None) -> tuple[set[str], dict[str, str | None]]:
     """
     ورودی: پرسنل. خروجی: (کد واحدهایی که این فرد سرپرست/تأییدکننده‌ی آن‌هاست، نقشه‌ی بالادست واحدهای کاراوب).
     مجموعه‌ی خالی یعنی این فرد سرپرست هیچ واحدی نیست (نه در کاراوب، نه با تخصیص دستی).
     """
     # ۱) واحدهایی که در کاراوب مدیرشان این فرد است + نقشه‌ی بالادست برای پیمایش زیرمجموعه‌ها
-    sections = await _kara_sections(db, me.site_id)
+    if sections is None:
+        sections = await _kara_sections(db, me.site_id)
     parents = build_parent_map(sections, "SecNo", "ParentSecNo")
     roots: set[str] = set()
     my_code = _code_key(me.personnel_code)
@@ -107,6 +109,44 @@ async def is_supervisor(db: AsyncSession, employee: Employee) -> bool:
     return bool(roots)
 
 
+def boundary_managers(parents, roots, foreign, sections):
+    """First foreign site on each path. Never grant a whole foreign department."""
+    managers = {normalize_code(row["SecNo"]): _code_key(row.get("ManagerEmpNo")) for row in sections}
+    allowed = set()
+    for unit, site in foreign.items():
+        seen = {unit}
+        node = parents.get(unit)
+        while node and node not in seen and node not in foreign:
+            if node in roots:
+                if managers.get(unit):
+                    allowed.add((site, unit, managers[unit]))
+                break
+            seen.add(node)
+            node = parents.get(node)
+    return allowed
+
+
+async def foreign_heads(db, me, roots, parents, sections):
+    ids = await LeaveRequestService(db)._same_source_site_ids(me.site_id)
+    if len(ids) < 2:
+        return set()
+    mappings = await db.execute(select(EmployeeMapping.site_id, EmployeeMapping.root_department_codes,
+                                       Site.is_active).join(Site, Site.id == EmployeeMapping.site_id)
+                                .where(EmployeeMapping.site_id.in_(ids)))
+    foreign, active, seen = {}, set(), set()
+    for sid, codes, enabled in mappings:
+        if enabled:
+            active.add(sid)
+        for raw in codes or []:
+            code = normalize_code(raw)
+            if code in seen:
+                return set()
+            seen.add(code)
+            if sid != me.site_id:
+                foreign[code] = sid
+    return {entry for entry in boundary_managers(parents, roots, foreign, sections) if entry[0] in active}
+
+
 async def list_my_staff(db: AsyncSession, user: User) -> list[Employee]:
     """
     ورودی: کاربر لاگین‌شده. خروجی: پرسنل فعال زیر نظر او (مستقیم و غیرمستقیم)، مرتب بر اساس نام خانوادگی.
@@ -117,20 +157,24 @@ async def list_my_staff(db: AsyncSession, user: User) -> list[Employee]:
     me = await db.get(Employee, user.employee_id)
     if me is None:
         return []
-    roots, parents = await supervised_roots(db, me)
+    sections = await _kara_sections(db, me.site_id)
+    roots, parents = await supervised_roots(db, me, sections)
     if not roots:
         return []
 
     # ۳) همه‌ی زیرواحدها + پرسنل فعال آن‌ها در این سایت و سایت‌های هم‌منبع (کد واحد در چند سایت یکسان است)
     codes = subtree_codes(parents, roots)
-    site_ids = await LeaveRequestService(db)._same_source_site_ids(me.site_id)
+    heads = await foreign_heads(db, me, roots, parents, sections)
+    scope = [and_(Employee.site_id == me.site_id, Department.code.in_(codes))]
+    scope.extend(and_(Employee.site_id == sid, Department.code == unit, Employee.personnel_code == code)
+                 for sid, unit, code in heads)
     result = await db.execute(
         select(Employee)
         .options(selectinload(Employee.department))
         .join(Department, Employee.department_id == Department.id)
         .where(
-            Department.site_id.in_(site_ids),
-            Department.code.in_(codes),
+            Department.site_id == Employee.site_id,
+            or_(*scope),
             Employee.is_active.is_(True),
             Employee.id != me.id,
         )

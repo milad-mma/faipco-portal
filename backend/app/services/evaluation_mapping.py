@@ -18,7 +18,7 @@ from app.models.evaluation_content import (
     EvaluationPeriodMember as Member, EvaluationPeriod, EvaluationPeriodStatus,
 )
 from app.models.evaluation_process import EvaluationAssignment as Assignment
-from app.services.evaluation_exemption_service import exemption_sets
+from app.services.evaluation_exemption_service import delegated_sites, scoped_exemptions, SCOPE_FULL
 
 
 def position_key(dept, code, title):
@@ -74,11 +74,11 @@ async def reviewers(db, people, full_exempt):
     return result
 
 
-async def load_people(db, sites):
+async def load_people(db, sites, incoming=()):
     stmt = select(E.id, E.site_id, E.department_id, E.position_code, E.position_title, E.first_name,
                   E.last_name, E.personnel_code, E.is_enabled, D.name.label("department")).outerjoin(
         D, (D.id == E.department_id) & (D.site_id == E.site_id)
-    ).where(E.is_active.is_(True), E.site_id.in_(sites)).order_by(D.name, E.position_title, E.last_name, E.id)
+    ).where(E.is_active.is_(True), (E.site_id.in_(sites) | E.id.in_(incoming))).order_by(D.name, E.position_title, E.last_name, E.id)
     return {e.id: e for e in await db.execute(stmt)}
 
 
@@ -89,8 +89,11 @@ async def mapping(db, site_id, *, lock=False, preview=False):
     sites = dict((await db.execute(stmt.with_for_update() if lock else stmt)).all())
     if not sites:
         raise HTTPException(404, "سایت فعال یافت نشد.")
-    people = await load_people(db, sites)
-    exempt, full = await exemption_sets(db)
+    owners = await delegated_sites(db)
+    people = await load_people(db, sites, [i for i, site in owners.items() if site in sites])
+    scopes = await scoped_exemptions(db)
+    full = {e.id for e in people.values() if scopes.get((e.site_id, e.id)) == SCOPE_FULL}
+    names = dict((await db.execute(select(Site.id, Site.name))).all())
     forms_stmt = select(Form.id, Form.title, Form.version, Form.site_id).where(
         Form.status == EvaluationFormStatus.active, Form.site_id.is_(None) | Form.site_id.in_(sites)
     ).order_by(Form.title, Form.id)
@@ -98,26 +101,33 @@ async def mapping(db, site_id, *, lock=False, preview=False):
     rules = {(r.site_id, r.key): r for r in await db.scalars(select(Rule).where(Rule.site_id.in_(sites)))}
     labels, rows = {}, []
     for e in people.values():
-        sid = e.site_id
+        sid = owners.get(e.id, e.site_id)
+        external = sid != e.site_id
+        outgoing = sid not in sites
+        if outgoing and preview:
+            continue
         dept = e.department_id if e.department else None
         key = position_key(dept, e.position_code, e.position_title)
+        if external and not outgoing:
+            key = None
         personal = f"e:{e.id}"
         name = f"{e.first_name} {e.last_name}"
         title = e.position_title or e.position_code or "بدون سمت"
         if key:
             labels[key] = f"{e.department} / {title}"
         labels[personal] = f"{name} ({e.personnel_code})"
-        chosen = rules.get((sid, personal)) or rules.get((sid, key))
+        chosen = None if outgoing else rules.get((sid, personal)) or rules.get((sid, key))
         form = forms.get(chosen.form_id) if chosen else None
         if form and form.site_id not in (None, sid):
             form = None
-        rows.append(dict(id=e.id, name=name, code=e.personnel_code, site=sites[sid], dept=dept,
+        rows.append(dict(id=e.id, name=name, code=e.personnel_code, site=names[e.site_id], dept=dept, owner=sid,
+                         owner_name=names[sid], outgoing=outgoing, incoming=external and not outgoing,
                          department=e.department or "بدون واحد", key=key, title=title, position=e.position_code,
-                         personal=personal, exempt=e.id in exempt, form=form.id if form else None))
+                         personal=personal, exempt=(sid,e.id) in scopes, form=form.id if form else None))
     if preview:
         by_target = await reviewers(db, people, full)
         for row in rows:
-            row["reviewers"] = sorted(by_target[row["id"]]) if not row["exempt"] else []
+            row["reviewers"] = sorted(i for i in by_target[row["id"]] if people[i].site_id == row["owner"]) if not row["exempt"] else []
         return rows
     return dict(people=rows, rules={r.key: r.form_id for r in rules.values()},
                 unused={r.key: r.label for r in rules.values() if r.key not in labels},
@@ -127,7 +137,10 @@ async def mapping(db, site_id, *, lock=False, preview=False):
 async def save_rules(db, site_id, changes):
     data, labels, rules = await mapping(db, site_id, lock=True)
     valid = {f["id"] for f in data["forms"]}
+    protected = {e["personal"] for e in data["people"] if e["outgoing"]}
     for key, fid in changes.items():
+        if key in protected:
+            raise HTTPException(409, "فرم شخصی را در سایت مسئول ارزیابی انتخاب کنید.")
         rule = rules.get((site_id, key))
         if fid is None:
             if rule:
@@ -163,7 +176,7 @@ async def create_with_members(db, values, user_id):
     period = EvaluationPeriod(**values, status=status, fixed_roster=True, created_by_user_id=user_id)
     db.add(period)
     await db.flush()
-    await db.execute(insert(Member), [dict(period_id=period.id, employee_id=r["id"], form_id=r["form"]) for r in roster])
+    await db.execute(insert(Member), [dict(period_id=period.id, employee_id=r["id"], form_id=r["form"], owner_site_id=r["owner"]) for r in roster])
     pairs = [dict(period_id=period.id, target_employee_id=r["id"], evaluator_employee_id=eid, form_id=r["form"])
              for r in roster for eid in r["reviewers"]]
     if pairs:
@@ -181,22 +194,21 @@ async def fill_missing(db, period_id):
         EvaluationPeriodStatus.scheduled, EvaluationPeriodStatus.active, EvaluationPeriodStatus.draft
     ):
         raise HTTPException(409, "برای این دوره امکان تکمیل ارزیاب وجود ندارد.")
-    sites = [period.site_id] if period.site_id else list(
-        await db.scalars(select(Site.id).where(Site.is_active.is_(True)))
-    )
-    people = await load_people(db, sites)
-    exempt, full = await exemption_sets(db)
-    by_target = await reviewers(db, people, full)
-    members = await db.execute(select(Member.employee_id, Member.form_id).where(
+    rows = {r["id"]:r for r in await mapping(db, period.site_id, preview=True)}
+    members = await db.execute(select(Member.employee_id, Member.form_id, Member.owner_site_id).where(
         Member.period_id == period_id, Member.employee_id.not_in(
             select(Assignment.target_employee_id).where(Assignment.period_id == period_id))))
     pairs, remaining = [], 0
-    for target, fid in members:
-        if target not in people or target in exempt:
-            continue
-        if not by_target[target]:
+    for target, fid, owner in members:
+        row = rows.get(target)
+        if not row or (owner is not None and row["owner"] != owner):
             remaining += 1
-        for reviewer in by_target[target]:
+            continue
+        if row["exempt"]:
+            continue
+        if not row["reviewers"]:
+            remaining += 1
+        for reviewer in row["reviewers"]:
             pairs.append(dict(period_id=period_id, target_employee_id=target,
                               evaluator_employee_id=reviewer, form_id=fid))
     if pairs:

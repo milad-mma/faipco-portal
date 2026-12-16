@@ -21,6 +21,7 @@ from app.db.session import get_db
 from app.models.employee import Department, Employee
 from app.models.evaluation import (
     EvaluationManager,
+    EvaluationManagerAssignment,
     EvaluationShiftAssignment,
     EvaluationShiftLead,
 )
@@ -178,6 +179,10 @@ async def remove_manager(
     if manager is None:
         return
     await _require_site_permission(db, current_user, manager.site_id)
+    for sid in await db.scalars(select(Employee.site_id).join(
+        EvaluationManagerAssignment, EvaluationManagerAssignment.target_employee_id == Employee.id
+    ).where(EvaluationManagerAssignment.manager_id == manager_id).distinct()):
+        await _require_site_permission(db, current_user, sid)
     await EvaluationStructureService(db).remove_manager(manager_id)
 
 
@@ -221,8 +226,12 @@ async def remove_manager_target(
     if manager is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="مدیر موردنظر یافت نشد")
     await _require_site_permission(db, current_user, manager.site_id)
+    target = await db.get(Employee, target_employee_id)
+    if target and target.site_id != manager.site_id:
+        await _require_site_permission(db, current_user, target.site_id)
     result = await EvaluationStructureService(db).remove_manager_target(manager_id, target_employee_id)
-    await _reconcile(db, target_employee_id)  # فرد به سرپرست/سرشیفت واحدش برمی‌گردد
+    if target and target.site_id == manager.site_id:
+        await _reconcile(db, target_employee_id)  # فرد به سرپرست/سرشیفت واحدش برمی‌گردد
     return result
 
 
@@ -350,3 +359,33 @@ async def remove_pending_assignments(
         return {"removed": await exemption_service.remove_pending(db, site_id, employee_id)}
     except exemption_service.EvaluationExemptionError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+
+@router.get("/managers/{manager_id}/suggestions/{source_site_id}")
+async def suggest_heads(manager_id: int, source_site_id: int, db: AsyncSession = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    """Read-only KaraWeb suggestions. Selection is always explicit."""
+    from sqlalchemy import and_, or_
+    from app.services.my_staff_service import (
+        _kara_sections, foreign_heads, _code_key, build_parent_map, normalize_code)
+    manager = await db.get(EvaluationManager, manager_id)
+    if manager is None:
+        raise HTTPException(404, "مدیر پیدا نشد")
+    for sid in (manager.site_id, source_site_id):
+        await _require_site_permission(db, current_user, sid)
+    me = await db.get(Employee, manager.employee_id)
+    if not me or me.site_id != manager.site_id or not me.is_active or not _code_key(me.personnel_code):
+        return []
+    sections = await _kara_sections(db, me.site_id)
+    parents = build_parent_map(sections, "SecNo", "ParentSecNo")
+    roots = {normalize_code(r.get("SecNo")) for r in sections
+             if _code_key(r.get("ManagerEmpNo")) == _code_key(me.personnel_code)}
+    heads = await foreign_heads(db, me, roots, parents, sections)
+    pairs = [and_(Department.code == unit, Employee.personnel_code == code)
+             for site, unit, code in heads if site == source_site_id]
+    if not pairs:
+        return []
+    rows = await db.execute(select(Employee.id, Employee.first_name, Employee.last_name, Employee.personnel_code)
+        .join(Department, Employee.department_id == Department.id)
+        .where(Employee.site_id == source_site_id, Employee.is_active.is_(True),
+               Department.site_id == source_site_id, or_(*pairs)))
+    return [dict(row) for row in rows.mappings()]

@@ -124,14 +124,16 @@ class EvaluationProcessService:
             raise EvaluationProcessError("شما مجاز به انجام این ارزیابی نیستید")
         return assignment
 
-    async def _is_supervisor_of_evaluator(self, original_evaluator_employee_id: int, requesting_employee_id: int) -> bool:
+    async def _is_supervisor_of_evaluator(self, original_evaluator_employee_id: int, requesting_employee_id: int, target_id: int) -> bool:
         """
         True اگر ارزیاب اصلی سرشیفت واحدی باشد که requesting_employee_id سرپرست ارزیابی آن است؛
         سرپرست به ارزیابی‌های سرشیفت‌های واحدش دسترسی مشاهده/ویرایش دارد.
         """
         shift_lead_result = await self.db.execute(
             select(EvaluationShiftLead.department_id).where(
-                EvaluationShiftLead.employee_id == original_evaluator_employee_id
+                EvaluationShiftLead.employee_id == original_evaluator_employee_id,
+                EvaluationShiftLead.department_id == select(Employee.department_id).where(
+                    Employee.id == target_id).scalar_subquery(),
             )
         )
         shift_lead_department_ids = [row[0] for row in shift_lead_result.all()]
@@ -161,7 +163,8 @@ class EvaluationProcessService:
             raise EvaluationProcessError("این ارزیابی یافت نشد")
         await self._ensure_period_enabled(evaluation.assignment.period_id)
         if evaluation.assignment.evaluator_employee_id != evaluator_employee_id and not (
-            await self._is_supervisor_of_evaluator(evaluation.assignment.evaluator_employee_id, evaluator_employee_id)
+            await self._is_supervisor_of_evaluator(evaluation.assignment.evaluator_employee_id, evaluator_employee_id,
+                                                    evaluation.assignment.target_employee_id)
         ):
             raise EvaluationProcessError("شما مجاز به انجام این ارزیابی نیستید")
         return evaluation
@@ -568,6 +571,12 @@ class EvaluationProcessService:
             .where(
                 EvaluationPeriod.is_disabled.is_(False),
                 EvaluationAssignment.evaluator_employee_id.in_(shift_lead_employee_ids),
+                select(EvaluationShiftLead.id).join(Employee,
+                    Employee.department_id == EvaluationShiftLead.department_id).where(
+                    Employee.id == EvaluationAssignment.target_employee_id,
+                    EvaluationShiftLead.employee_id == EvaluationAssignment.evaluator_employee_id,
+                    EvaluationShiftLead.department_id.in_(supervised_department_ids)
+                ).correlate(EvaluationAssignment).exists(),
                 Evaluation.status == EvaluationStatus.submitted,
             )
             .order_by(Evaluation.submitted_at.desc())

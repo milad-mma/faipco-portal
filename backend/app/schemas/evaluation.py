@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 class EmployeeBrief(BaseModel):
     """خلاصه یک پرسنل؛ درون خروجی‌های سرپرست/مدیر/سرشیفت استفاده می‌شود."""
 
+    site_id: int | None = None
     id: int
     personnel_code: str
     first_name: str

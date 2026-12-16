@@ -7,13 +7,30 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from types import SimpleNamespace
+from sqlalchemy import func, select, and_
+from app.models.evaluation_content import EvaluationPeriodMember as Member
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.employee import Department, Employee
 from app.models.evaluation_content import EvaluationPeriod
 from app.models.evaluation_process import Evaluation, EvaluationAnswer, EvaluationAssignment, EvaluationStatus
 from app.models.site import Site
+
+
+def _owner():
+    snapshot = select(Member.owner_site_id).where(
+        Member.period_id == EvaluationAssignment.period_id,
+        Member.employee_id == EvaluationAssignment.target_employee_id
+    ).correlate(EvaluationAssignment).scalar_subquery()
+    return func.coalesce(snapshot, Employee.site_id)
+
+
+def _dept(department_id):
+    if department_id < 0:
+        return and_(_owner() == -department_id, Employee.site_id != -department_id)
+    site = select(Department.site_id).where(Department.id == department_id).scalar_subquery()
+    return and_(Employee.department_id == department_id, _owner() == site)
 
 
 class EvaluationReportError(Exception):
@@ -54,7 +71,7 @@ class EvaluationReportsService:
             .join(EvaluationAssignment, EvaluationAssignment.id == Evaluation.assignment_id)
             .join(Employee, Employee.id == EvaluationAssignment.target_employee_id)
             .where(
-                Employee.department_id == department_id,
+                _dept(department_id),
                 EvaluationAssignment.period_id == period_id,
                 Evaluation.status == EvaluationStatus.submitted,
             )
@@ -77,11 +94,12 @@ class EvaluationReportsService:
                 Employee.personnel_code,
                 Evaluation.total_score,
                 Evaluation.id,
+                Employee.id,
             )
             .join(EvaluationAssignment, EvaluationAssignment.id == Evaluation.assignment_id)
             .join(Employee, Employee.id == EvaluationAssignment.target_employee_id)
             .where(
-                Employee.department_id == department_id,
+                _dept(department_id),
                 EvaluationAssignment.period_id == period_id,
                 Evaluation.status == EvaluationStatus.submitted,
             )
@@ -95,6 +113,7 @@ class EvaluationReportsService:
                 "personnel_code": r[2],
                 "score": r[3],
                 "evaluation_id": r[4],
+                "employee_id": r[5],
             }
             for r in result.all()
         ]
@@ -111,7 +130,7 @@ class EvaluationReportsService:
             .join(Employee, Employee.id == EvaluationAssignment.target_employee_id)
             .where(
                 Evaluation.id == evaluation_id,
-                Employee.site_id == site_id,
+                _owner() == site_id,
                 Evaluation.status == EvaluationStatus.submitted,
             )
         )
@@ -137,9 +156,13 @@ class EvaluationReportsService:
         """
         # جست‌وجوی پرسنل فقط در همین سایت
         employee_result = await self.db.execute(
-            select(Employee).where(Employee.site_id == site_id, Employee.personnel_code == personnel_code)
+            select(Employee).join(EvaluationAssignment, EvaluationAssignment.target_employee_id == Employee.id)
+            .where(_owner() == site_id, Employee.personnel_code == personnel_code).distinct().limit(2)
         )
-        employee = employee_result.scalar_one_or_none()
+        matches = employee_result.scalars().all()
+        if len(matches) > 1:
+            raise EvaluationReportError("کد پرسنلی در چند سایت تکراری است.")
+        employee = matches[0] if matches else None
         if employee is None:
             raise EvaluationReportError("پرسنل موردنظر در این سایت یافت نشد")
 
@@ -154,7 +177,9 @@ class EvaluationReportsService:
             )
             .join(EvaluationAssignment, EvaluationAssignment.period_id == EvaluationPeriod.id)
             .join(Evaluation, Evaluation.assignment_id == EvaluationAssignment.id)
+            .join(Employee, Employee.id == EvaluationAssignment.target_employee_id)
             .where(
+                _owner() == site_id,
                 EvaluationAssignment.target_employee_id == employee.id,
                 Evaluation.status == EvaluationStatus.submitted,
             )
@@ -204,7 +229,7 @@ class EvaluationReportsService:
             .join(Evaluation, Evaluation.assignment_id == EvaluationAssignment.id)
             .outerjoin(Department, Department.id == Employee.department_id)
             .where(
-                Employee.site_id == site_id,
+                _owner() == site_id,
                 EvaluationAssignment.period_id == period_id,
                 Evaluation.status == EvaluationStatus.submitted,
             )
@@ -269,7 +294,8 @@ class EvaluationReportsService:
             raise EvaluationReportError("دوره ارزیابی موردنظر یافت نشد")
 
         departments_result = await self.db.execute(select(Department).where(Department.site_id == site_id))
-        departments = departments_result.scalars().all()
+        departments = list(departments_result.scalars())
+        departments.append(SimpleNamespace(id=-site_id, name="ارزیابی بین‌سایتی"))
 
         # آمار و امتیاز پرسنل برای هر واحد سایت
         department_entries = []
@@ -293,7 +319,7 @@ class EvaluationReportsService:
             .join(EvaluationAssignment, EvaluationAssignment.id == Evaluation.assignment_id)
             .join(Employee, Employee.id == EvaluationAssignment.target_employee_id)
             .where(
-                Employee.site_id == site_id,
+                _owner() == site_id,
                 EvaluationAssignment.period_id == period_id,
                 Evaluation.status == EvaluationStatus.submitted,
             )
@@ -321,10 +347,10 @@ class EvaluationReportsService:
         scores_a = await self._department_employee_scores(department_id, period_id_a)
         scores_b = await self._department_employee_scores(department_id, period_id_b)
 
-        # ادغام دو فهرست بر اساس کد پرسنلی
-        merged: dict[str, dict] = {}
+        # ادغام با شناسه فرد تا کدهای یکسان دو سایت مخلوط نشوند
+        merged: dict[int, dict] = {}
         for row in scores_a:
-            merged[row["personnel_code"]] = {
+            merged[row["employee_id"]] = {
                 "first_name": row["first_name"],
                 "last_name": row["last_name"],
                 "personnel_code": row["personnel_code"],
@@ -335,7 +361,7 @@ class EvaluationReportsService:
             }
         for row in scores_b:
             entry = merged.setdefault(
-                row["personnel_code"],
+                row["employee_id"],
                 {
                     "first_name": row["first_name"],
                     "last_name": row["last_name"],
@@ -371,7 +397,7 @@ class EvaluationReportsService:
                 .join(EvaluationAssignment, EvaluationAssignment.id == Evaluation.assignment_id)
                 .join(Employee, Employee.id == EvaluationAssignment.target_employee_id)
                 .where(
-                    Employee.site_id == site_id,
+                    _owner() == site_id,
                     EvaluationAssignment.period_id == period_id,
                     Evaluation.status == EvaluationStatus.submitted,
                 )
@@ -383,7 +409,8 @@ class EvaluationReportsService:
         avg_b = await overall_average(period_id_b)
 
         departments_result = await self.db.execute(select(Department).where(Department.site_id == site_id))
-        departments = departments_result.scalars().all()
+        departments = list(departments_result.scalars())
+        departments.append(SimpleNamespace(id=-site_id, name="ارزیابی بین‌سایتی"))
 
         # آمار هر واحد در دو دوره؛ واحدی که در هیچ‌کدام ارزیابی ندارد حذف می‌شود
         department_entries = []

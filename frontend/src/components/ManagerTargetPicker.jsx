@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Box, Chip, Stack, Typography } from "@mui/material";
+import { Alert, Box, Chip, Stack, Typography } from "@mui/material";
 import { fetchManagerCandidates } from "../api/evaluationStructure";
 import { searchKey } from "../utils/searchText";
 import EmployeeSearchField from "./EmployeeSearchField";
@@ -20,16 +20,18 @@ export default function ManagerTargetPicker({
   onSelect,
   refreshKey = 0,
 }) {
+  const [failed, setFailed] = useState(false);
   const [candidates, setCandidates] = useState(null); // فهرست نامزدها از سرور؛ null = هنوز بارگذاری نشده
 
   // با تغییر سایت یا ساختار، فهرست نامزدها دوباره دریافت می‌شود (فهرست قبلی تا رسیدن پاسخ نمایش داده می‌ماند)
   useEffect(() => {
     let cancelled = false;
+    setFailed(false);
     fetchManagerCandidates(siteId)
       .then((data) => {
         if (!cancelled) setCandidates(data);
       })
-      .catch(() => {});
+      .catch(() => { if (!cancelled) setFailed(true); });
     return () => {
       cancelled = true;
     };
@@ -78,6 +80,7 @@ export default function ManagerTargetPicker({
     [availableCandidates],
   );
 
+  if (failed) return <Alert severity="warning">فهرست قابل دریافت نیست. مجوز مدیریت ساختار ارزیابی هر دو سایت را بررسی کنید.</Alert>;
   if (!candidates) return null;
 
   return (

@@ -298,22 +298,13 @@ class LoanService:
                 _resolve_manager_emp_no_sync, conn, mapping, int(employee.personnel_code), inactive
             )
             if emp_no is not None:
-                site_ids = await leave._same_source_site_ids(employee.site_id)
-                found = (
-                    await self.db.execute(
-                        select(Employee.id)
-                        .where(
-                            Employee.personnel_code == str(emp_no),
-                            Employee.site_id.in_(site_ids),
-                            Employee.is_active.is_(True),
-                            Employee.is_enabled.is_(True),
-                        )
-                        .order_by((Employee.site_id != employee.site_id).asc(), Employee.id)
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-                if found is not None:
-                    return found
+                from app.services.leave_request_service import unique_source_employee, LeaveRequestError
+                try:
+                    found = await unique_source_employee(self.db, employee.site_id, emp_no)
+                except LeaveRequestError:
+                    return None
+                if found is not None and found.is_enabled:
+                    return found.id
         except Exception:  # noqa: BLE001 - کاراوب در دسترس نیست/تنظیم نشده → تأییدکننده‌ی دستی
             logger.info("زنجیره‌ی مدیر کاراوب برای وام جواب نداد؛ تأییدکننده‌ی دستی واحد بررسی می‌شود", exc_info=True)
         # ۲) تأییدکننده‌ی دستی واحد (همان Fallback مرخصی)

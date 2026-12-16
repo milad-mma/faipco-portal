@@ -36,7 +36,7 @@ function Editor({ siteId, data, reload, dirty, setDirty }) {
   const forms = useMemo(()=>new Map(data.forms.map(f=>[f.id,f.title])),[data]);
   const rules = {...data.rules,...changes};
   const effective = e => rules[e.personal] ?? rules[e.key];
-  const missing = e => !e.exempt && !forms.has(effective(e));
+  const missing = e => !e.outgoing && !e.exempt && !forms.has(effective(e));
   const count = data.people.filter(missing).length;
   function change(keys,value) {
     const next = {...changes};
@@ -50,6 +50,7 @@ function Editor({ siteId, data, reload, dirty, setDirty }) {
   const departments = new Map();
   const groups = new Map();
   for (const e of data.people) {
+    if (e.incoming) continue;
     const key = e.key || "unknown-" + e.dept;
     if (!departments.has(e.dept)) departments.set(e.dept,{name:e.department,positions:[]});
     if (!groups.has(key)) {
@@ -59,7 +60,10 @@ function Editor({ siteId, data, reload, dirty, setDirty }) {
     }
     groups.get(key).people.push(e);
   }
+  for (const g of groups.values()) if (g.people.every(e=>e.outgoing)) g.rule=null;
   const filter = norm(search);
+  const incoming=data.people.filter(e=>e.incoming && (!onlyMissing || missing(e)) &&
+    (!personalOnly || rules[e.personal]) && norm([e.site,e.name,e.code,e.department,e.title].join(" ")).includes(filter));
   function matches(g,d) {
     return (!onlyMissing || g.people.some(missing)) &&
       (!personalOnly || g.people.some(e=>rules[e.personal])) &&
@@ -98,7 +102,17 @@ function Editor({ siteId, data, reload, dirty, setDirty }) {
       <Button onClick={()=>setSelected([])}>لغو</Button>
     </Stack>}
     <Box>
-      {![...departments.values()].some(d=>d.positions.some(g=>matches(g,d))) && <Alert severity="info">موردی پیدا نشد.</Alert>}
+      {!!incoming.length && <Box sx={{mb:2,p:2,border:1,borderColor:"divider",borderRadius:2}}>
+        <Typography variant="subtitle1" fontWeight={700}>ارزیابی بین‌سایتی</Typography>
+        {incoming.map(e=><Stack key={e.id} direction={{xs:"column",md:"row"}} alignItems="center" spacing={2} sx={{mt:2}}>
+          <Box sx={{width:"100%"}}>
+            <Typography>{e.name} ({e.code})</Typography>
+            <Typography variant="body2" color={missing(e)?"error":"text.secondary"}>{e.site} · {e.department} · {e.title}{e.exempt?" · معاف":missing(e)?" · بدون فرم":""}</Typography>
+          </Box>
+          <Picker forms={forms} label="فرم ارزیابی فرد" value={rules[e.personal]} change={v=>change([e.personal],v)}/>
+        </Stack>)}
+      </Box>}
+      {!incoming.length && ![...departments.values()].some(d=>d.positions.some(g=>matches(g,d))) && <Alert severity="info">موردی پیدا نشد.</Alert>}
       {[...departments].map(([id,d])=>{
         const visible=d.positions.filter(g=>matches(g,d));
         if (!visible.length) return null;
@@ -122,7 +136,7 @@ function Editor({ siteId, data, reload, dirty, setDirty }) {
                   {g.people.some(missing) && <Typography color="error" variant="caption">{fa(g.people.filter(missing).length)} نفر بدون فرم</Typography>}
                 </Box>
               </Stack>
-              {g.rule ? <Picker label="فرم سمت" forms={forms} value={rules[g.rule]} change={v=>change([g.rule],v)}/> :
+              {g.people.every(e=>e.outgoing) ? <Chip label="تخصیص در سایت دیگر"/> : g.rule ? <Picker label="فرم سمت" forms={forms} value={rules[g.rule]} change={v=>change([g.rule],v)}/> :
                 <Typography variant="body2">اطلاعات سازمانی ناقص است. از فرم شخصی استفاده کنید.</Typography>}
               <Button onClick={()=>setDetail(g.key)}>{fa(g.people.length)} نفر · فرم شخصی</Button>
             </Box>)}
@@ -151,8 +165,9 @@ function Editor({ siteId, data, reload, dirty, setDirty }) {
         <Alert severity="info">فرم شخصی تا زمان لغو بر فرم سمت اولویت دارد. برای لغو، «پیروی از فرم سمت» را انتخاب کنید. تغییرات را در فهرست اصلی ذخیره کنید.</Alert>
         {current.people.map(e=><Box key={e.id} sx={{py:1.5}}>
           <Typography fontWeight={700}>{e.name} · {e.code} {e.exempt && " · معاف"}</Typography>
+          {e.outgoing ? <Chip label={"تعیین فرم در "+e.owner_name}/> : <>
           <Typography color={missing(e)?"error":"text.secondary"} variant="body2" sx={{mb:1}}>فرم مؤثر · {forms.get(effective(e)) || "تعیین نشده"}</Typography>
-          <Picker forms={forms} personal label="فرم شخصی" value={rules[e.personal]} change={v=>change([e.personal],v)}/>
+          <Picker forms={forms} personal label="فرم شخصی" value={rules[e.personal]} change={v=>change([e.personal],v)}/></>}
         </Box>)}
       </DialogContent>
       <DialogActions><Button onClick={()=>setDetail(null)}>بازگشت به فهرست</Button></DialogActions>

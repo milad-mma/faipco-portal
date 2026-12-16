@@ -21,7 +21,7 @@ const SCOPES = [
 ];
 const scopeLabel = (v) => SCOPES.find((s) => s.value === v)?.label || v;
 
-export default function EvaluationExemptionsSection({ siteId, onError }) {
+export default function EvaluationExemptionsSection({ siteId, external = [], onError }) {
   const [rows, setRows] = useState([]);
   const [picked, setPicked] = useState(null);
   const [reason, setReason] = useState("");
@@ -132,6 +132,11 @@ export default function EvaluationExemptionsSection({ siteId, onError }) {
       </Stack>
       <Card variant="outlined" sx={{ p: 1.5 }}>
         <Stack spacing={1.5}>
+          <Typography variant="body2" color="text.secondary">معافیت فقط در همین سایت اعمال می‌شود. معافیت کامل در سایت محل کار، ارزیابی تیم فرد را هم متوقف می‌کند.</Typography>
+          {!picked && external.length>0 && <Box>
+            {external.filter(e=>!rows.some(r=>r.employee_id===e.id)).map(e=><Chip key={e.id}
+              label={`بین‌سایتی · ${e.first_name} ${e.last_name} (${e.personnel_code})`} onClick={()=>setPicked(e)}/>)}
+          </Box>}
           {picked ? (
             <Stack direction="row" spacing={1} alignItems="center">
               <Chip label={`${picked.first_name} ${picked.last_name} (${picked.personnel_code})`} onDelete={() => setPicked(null)} />

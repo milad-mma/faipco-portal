@@ -171,9 +171,12 @@ class EvaluationStructureService:
         manager = await self.db.get(EvaluationManager, manager_id)
         if manager is None:
             raise EvaluationStructureError("مدیر موردنظر یافت نشد")
-        target_employee = await self.db.get(Employee, target_employee_id)
-        if target_employee is None:
+        target_employee = await self.db.get(Employee, target_employee_id, with_for_update=True)
+        if target_employee is None or not target_employee.is_active:
             raise EvaluationStructureError("پرسنل هدف یافت نشد")
+        reviewer = await self.db.get(Employee, manager.employee_id)
+        if not reviewer or reviewer.site_id != manager.site_id or not reviewer.is_active or not reviewer.is_enabled:
+            raise EvaluationStructureError("مدیر انتخابی در این سایت فعال نیست")
         if target_employee_id == manager.employee_id:
             raise EvaluationStructureError("یک مدیر نمی‌تواند خودش را هدف بگیرد")
 
@@ -348,7 +351,7 @@ class EvaluationStructureService:
             - evaluated_by_name: نام مدیری که از قبل او را ارزیابی می‌کند (برای برچسب‌گذاری، نه پنهان‌کردن)
             - is_manager: آیا خودش مدیر ثبت‌شده است (تا در میان‌بر «سرپرستان بدون مدیر» پیشنهاد نشود)
         """
-        employees_result = await self.db.execute(select(Employee).where(Employee.site_id == site_id))
+        employees_result = await self.db.execute(select(Employee).where(Employee.site_id == site_id, Employee.is_active.is_(True)))
         employees = employees_result.scalars().all()
 
         # نگاشت پرسنل سرپرست → نام واحدش (فقط واحدهای این سایت)

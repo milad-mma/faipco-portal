@@ -13,7 +13,8 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.employee import Employee
-from app.models.evaluation import EvaluationExemption
+from app.models.evaluation import EvaluationExemption, EvaluationManager, EvaluationManagerAssignment
+from app.models.evaluation_content import EvaluationPeriodMember as Member
 from app.models.evaluation_content import EvaluationPeriod, EvaluationPeriodStatus
 from app.models.evaluation_process import EvaluationAssignment, EvaluationAssignmentStatus
 from app.models.user import User
@@ -28,14 +29,36 @@ class EvaluationExemptionError(Exception):
     """خطای قابل نمایش (فارسی)."""
 
 
+async def delegated_sites(db):
+    """Only explicit manager targets can move. Never infer ownership from a job title."""
+    rows = await db.execute(select(EvaluationManagerAssignment.target_employee_id, EvaluationManager.site_id)
+                            .join(EvaluationManager, EvaluationManager.id == EvaluationManagerAssignment.manager_id))
+    result = {}
+    for employee_id, site in rows:
+        if result.setdefault(employee_id, site) != site:
+            raise EvaluationExemptionError("یک فرد در چند سایت به مدیر تخصیص داده شده است.")
+    return result
+
+
+async def scoped_exemptions(db):
+    return {(r.site_id, r.employee_id): r.scope for r in await db.execute(
+        select(EvaluationExemption.site_id, EvaluationExemption.employee_id, EvaluationExemption.scope))}
+
+
 async def exemption_sets(db: AsyncSession) -> tuple[set[int], set[int]]:
     """(کسانی که ارزیابی نمی‌شوند = همه‌ی معاف‌ها، کسانی که ارزیاب هم نیستند = معافیت کامل)."""
-    rows = (await db.execute(select(EvaluationExemption.employee_id, EvaluationExemption.scope))).all()
+    rows = (await db.execute(select(EvaluationExemption.employee_id, EvaluationExemption.scope).join(Employee, Employee.id == EvaluationExemption.employee_id).where(Employee.site_id == EvaluationExemption.site_id))).all()
     return {eid for eid, _ in rows}, {eid for eid, scope in rows if scope == SCOPE_FULL}
 
 
-def _pending_filter(employee_id: int, scope: str):
+def _pending_filter(employee_id: int, scope: str, site_id: int):
     open_periods = select(EvaluationPeriod.id).where(EvaluationPeriod.status.in_(OPEN_PERIOD_STATUSES))
+    owner = select(Member.owner_site_id).where(
+        Member.period_id == EvaluationAssignment.period_id,
+        Member.employee_id == EvaluationAssignment.target_employee_id).correlate(EvaluationAssignment).scalar_subquery()
+    legacy_site = select(EvaluationPeriod.site_id).where(
+        EvaluationPeriod.id == EvaluationAssignment.period_id).correlate(EvaluationAssignment).scalar_subquery()
+    home = select(Employee.site_id).where(Employee.id == EvaluationAssignment.target_employee_id).correlate(EvaluationAssignment).scalar_subquery()
     who = (
         or_(
             EvaluationAssignment.target_employee_id == employee_id,
@@ -47,13 +70,14 @@ def _pending_filter(employee_id: int, scope: str):
     return (
         EvaluationAssignment.status == EvaluationAssignmentStatus.pending,
         EvaluationAssignment.period_id.in_(open_periods),
+        func.coalesce(owner, legacy_site, home) == site_id,
         who,
     )
 
 
-async def pending_count(db: AsyncSession, employee_id: int, scope: str) -> int:
+async def pending_count(db: AsyncSession, employee_id: int, scope: str, site_id: int) -> int:
     return (
-        await db.execute(select(func.count(EvaluationAssignment.id)).where(*_pending_filter(employee_id, scope)))
+        await db.execute(select(func.count(EvaluationAssignment.id)).where(*_pending_filter(employee_id, scope, site_id)))
     ).scalar_one()
 
 
@@ -70,8 +94,11 @@ async def list_exemptions(db: AsyncSession, site_id: int) -> list[dict]:
             .order_by(Employee.last_name, Employee.first_name)
         )
     ).all()
+    delegated = await delegated_sites(db)
     out = []
     for ex, emp in rows:
+        if emp.site_id != site_id and delegated.get(emp.id) != site_id:
+            continue
         out.append(
             {
                 "employee_id": emp.id,
@@ -79,7 +106,7 @@ async def list_exemptions(db: AsyncSession, site_id: int) -> list[dict]:
                 "reason": ex.reason,
                 "scope": ex.scope,
                 "created_at": ex.created_at,
-                "pending_count": await pending_count(db, emp.id, ex.scope),
+                "pending_count": await pending_count(db, emp.id, ex.scope, site_id),
             }
         )
     return out
@@ -92,10 +119,10 @@ async def add_exemption(
     if scope not in SCOPES:
         raise EvaluationExemptionError("نوع معافیت نامعتبر است")
     emp = await db.get(Employee, employee_id)
-    if emp is None or emp.site_id != site_id:
+    if emp is None or (emp.site_id != site_id and (await delegated_sites(db)).get(employee_id) != site_id):
         raise EvaluationExemptionError("پرسنل انتخاب‌شده از این سایت نیست")
     row = (
-        await db.execute(select(EvaluationExemption).where(EvaluationExemption.employee_id == employee_id))
+        await db.execute(select(EvaluationExemption).where(EvaluationExemption.employee_id == employee_id, EvaluationExemption.site_id == site_id))
     ).scalar_one_or_none()
     if row is None:
         row = EvaluationExemption(site_id=site_id, employee_id=employee_id, created_by_user_id=user.id)
@@ -108,7 +135,7 @@ async def add_exemption(
         "employee": _label(emp),
         "reason": row.reason,
         "scope": row.scope,
-        "pending_count": await pending_count(db, emp.id, row.scope),
+        "pending_count": await pending_count(db, emp.id, row.scope, site_id),
     }
 
 
@@ -133,10 +160,11 @@ async def remove_pending(db: AsyncSession, site_id: int, employee_id: int) -> in
             )
         )
     ).scalar_one_or_none()
-    if scope is None:
+    emp = await db.get(Employee, employee_id)
+    if scope is None or not emp or (emp.site_id != site_id and (await delegated_sites(db)).get(employee_id) != site_id):
         raise EvaluationExemptionError("این پرسنل در فهرست معاف از ارزیابی نیست")
     ids = (
-        await db.execute(select(EvaluationAssignment.id).where(*_pending_filter(employee_id, scope)))
+        await db.execute(select(EvaluationAssignment.id).where(*_pending_filter(employee_id, scope, site_id)).with_for_update())
     ).scalars().all()
     for aid in ids:
         assignment = await db.get(EvaluationAssignment, aid)

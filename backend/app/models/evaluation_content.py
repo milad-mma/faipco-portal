@@ -189,6 +189,7 @@ class EvaluationFormRule(Base):
 class EvaluationPeriodMember(Base):
     """The original target and form, including employees awaiting an evaluator."""
     __tablename__ = "evaluation_period_members"
+    owner_site_id: Mapped[int | None] = mapped_column(ForeignKey("sites.id", ondelete="RESTRICT"))
     period_id: Mapped[int] = mapped_column(ForeignKey("evaluation_periods.id", ondelete="CASCADE"), primary_key=True)
     employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True)
     form_id: Mapped[int] = mapped_column(ForeignKey("evaluation_forms.id", ondelete="RESTRICT"))

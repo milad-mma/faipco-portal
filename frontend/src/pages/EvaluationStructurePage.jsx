@@ -3,7 +3,7 @@
  * شامل مدیران (با فهرست صریح ارزیابی‌شوندگان)، سرپرست هر واحد، سرشیفت‌های واحد و تخصیص پرسنل به سرشیفت‌ها.
  * این انتساب‌ها مستقل از نقش‌ها و مجوزهای عمومی سیستم هستند.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Accordion,
   AccordionDetails,
@@ -29,6 +29,7 @@ import HelpOutlineOutlinedIcon from "@mui/icons-material/HelpOutlineOutlined";
 import SupervisorAccountOutlinedIcon from "@mui/icons-material/SupervisorAccountOutlined";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
+import { apiClient } from "../api/client";
 import { fetchSites } from "../api/sites";
 import { fetchEmployees } from "../api/employees";
 import EmployeePicker from "../components/EmployeePicker";
@@ -51,10 +52,10 @@ import {
 import EvaluationExemptionsSection from "../components/EvaluationExemptionsSection";
 
 // Chip نام و کد پرسنلی یک فرد با دکمه‌ی حذف (onRemove)
-function PersonChip({ employee, onRemove }) {
+function PersonChip({ origin, employee, onRemove }) {
   return (
     <Chip
-      label={`${employee.first_name} ${employee.last_name} (${employee.personnel_code})`}
+      label={`${employee.first_name} ${employee.last_name} (${employee.personnel_code})${origin ? " · "+origin : ""}`}
       onDelete={onRemove}
       sx={{ mb: 0.5 }}
     />
@@ -65,7 +66,9 @@ function PersonChip({ employee, onRemove }) {
  * کارت Accordion یک مدیر: عنوان قابل‌ویرایش، تعداد و فهرست افراد تحت ارزیابی، افزودن/حذف فرد و حذف مدیر.
  * ورودی: siteId، manager، onChanged (بارگذاری مجدد ساختار) و onError.
  */
-function ManagerCard({ siteId, manager, onChanged, onError, refreshKey }) {
+function ManagerCard({ sites, siteId, manager, onChanged, onError, refreshKey }) {
+  const [source, setSource] = useState(siteId);
+  const [suggestions, setSuggestions] = useState(null);
   const targetEmployeeIds = manager.assignments.map((a) => a.target_employee.id);  // شناسه‌ی افراد فعلی تحت ارزیابی، برای حذف از گزینه‌های انتخابگر
 
   // عنوان مدیر را ذخیره می‌کند
@@ -146,6 +149,7 @@ function ManagerCard({ siteId, manager, onChanged, onError, refreshKey }) {
             manager.assignments.map((a) => (
               <PersonChip
                 key={a.target_employee.id}
+                origin={a.target_employee.site_id !== siteId && sites.find(s=>s.id===a.target_employee.site_id)?.name}
                 employee={a.target_employee}
                 onRemove={() => handleRemoveTarget(a.target_employee.id)}
               />
@@ -153,8 +157,29 @@ function ManagerCard({ siteId, manager, onChanged, onError, refreshKey }) {
           )}
         </Stack>
         {/* انتخابگر افزودن فرد از کل پرسنل سایت */}
+        {sites.length > 1 && <Stack spacing={1.5} sx={{my:2}}>
+          <TextField select size="small" label="سایت محل کار ارزیابی‌شونده" value={source}
+            onChange={event=>{ setSource(event.target.value); setSuggestions(null); }}>
+            {sites.map(s=><MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>)}
+          </TextField>
+          {source !== siteId && <>
+            <Alert severity="info">با انتخاب فرد، فرم و معافیت او برای دوره‌های جدید در همین سایت تعیین می‌شود. نقش او در ارزیابی تیم خودش حفظ می‌شود.</Alert>
+            <Button onClick={async ()=>{
+              try {
+                const {data}=await apiClient.get(`/performance/managers/${manager.id}/suggestions/${source}`);
+                setSuggestions({source,data});
+              } catch { onError("دریافت پیشنهاد کاراوب ممکن نشد. دسترسی هر دو سایت را بررسی کنید."); }
+            }}>پیشنهاد مدیران از کاراوب</Button>
+            {suggestions?.source===source && <Box>
+              {!suggestions.data.length && <Typography variant="body2">مدیر مرتبطی پیدا نشد یا اطلاعات کاراوب در دسترس نیست. از جست‌وجوی دستی استفاده کنید.</Typography>}
+              {suggestions.data.map(e=><Chip key={e.id} disabled={targetEmployeeIds.includes(e.id)}
+                label={`افزودن ${e.first_name} ${e.last_name} (${e.personnel_code})`} onClick={()=>handleAddTarget(e)}/>)}
+            </Box>}
+          </>}
+        </Stack>}
         <ManagerTargetPicker
-          siteId={siteId}
+          key={source}
+          siteId={source}
           managerEmployeeId={manager.employee.id}
           excludeIds={targetEmployeeIds}
           onSelect={handleAddTarget}
@@ -477,11 +502,15 @@ export default function EvaluationStructurePage() {
 
   // ساختار ارزیابی سایت انتخاب‌شده را از سرور می‌گیرد (Ajax؛ بعد از هر افزودن/حذف هم صدا زده می‌شود و
   // کارت‌ها، شمارنده‌ها، انتخابگرها و جدول سرشیفت‌ها بدون رفرش صفحه به‌روز می‌شوند؛ Accordionهای باز بسته نمی‌شوند)
+  const selectedSite = useRef(null);
+  const request = useRef(0);
   function loadStructure() {
-    if (!siteId) return;
+    if (!siteId || selectedSite.current !== siteId) return;
+    const sequence = ++request.current;
     setError("");
     fetchEvaluationSiteStructure(siteId)
       .then((data) => {
+        if (sequence !== request.current || selectedSite.current !== siteId) return;
         setStructure(data);
         setRefreshKey((k) => k + 1);
       })
@@ -489,7 +518,11 @@ export default function EvaluationStructurePage() {
   }
 
   // بارگذاری مجدد ساختار با تغییر سایت
-  useEffect(loadStructure, [siteId]);
+  useEffect(() => {
+    selectedSite.current = siteId;
+    loadStructure();
+    return () => { selectedSite.current = null; };
+  }, [siteId]);
 
   // نگاشت «پرسنل ← نام مدیرش» از روی فهرست مدیران؛ برای نمایش «زیر نظر مدیر» در کارت واحدها
   const managerOf = useMemo(() => {
@@ -621,7 +654,7 @@ export default function EvaluationStructurePage() {
         </Alert>
       )}
 
-      {structure && (
+      {structure && structure.site_id === siteId && (
         <Stack spacing={3}>
           {/* بخش مدیران: کارت هر مدیر و فرم افزودن مدیر */}
           <Box>
@@ -637,6 +670,7 @@ export default function EvaluationStructurePage() {
                 <ManagerCard
                   key={manager.id}
                   siteId={siteId}
+                  sites={sites}
                   manager={manager}
                   onChanged={loadStructure}
                   onError={setError}
@@ -671,7 +705,9 @@ export default function EvaluationStructurePage() {
           </Box>
 
           {/* معاف از ارزیابی (Migration 110) */}
-          <EvaluationExemptionsSection siteId={siteId} onError={setError} />
+          <EvaluationExemptionsSection key={siteId} siteId={siteId}
+            external={structure.managers.flatMap(m=>m.assignments.map(a=>a.target_employee))
+              .filter(e=>e.site_id && e.site_id!==siteId)} onError={setError} />
         </Stack>
       )}
     </Box>
