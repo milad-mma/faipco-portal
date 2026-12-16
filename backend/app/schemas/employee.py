@@ -70,6 +70,7 @@ class BirthdayEmployeeOut(BaseModel):
     id: int
     first_name: str
     last_name: str
+    site_id: int | None = None
     site_name: str | None = None
     department_name: str | None = None
     # ری‌اکشن‌های تبریک همیشه برگردانده می‌شوند؛ فهرست تبریک‌گویندگان برای همه قابل‌مشاهده است

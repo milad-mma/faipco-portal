@@ -1,8 +1,9 @@
-import { sharedGet } from "./client";
+import { apiClient } from "./client";
 
-// GET /dashboard/site-stats؛ خروجی: آمار کارت‌های داشبورد به تفکیک سایت
-// [{site_id, site_name, employees_active, departments_total, departments_without_supervisor, sync_today, notices_week, portal_disabled}]
-export async function fetchDashboardSiteStats() {
-  const { data } = await sharedGet("/dashboard/site-stats");
-  return data;
+export async function fetchDashboardSiteStats(signal) {
+  return (await apiClient.get("/dashboard/site-stats", {signal, background:true})).data;
+}
+
+export async function fetchOperations(signal) {
+  return (await apiClient.get("/dashboard/operations", {signal, background:true})).data;
 }

@@ -117,6 +117,14 @@ app.add_middleware(
 
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)  # همه endpointهای v1 زیر /api/v1
 
+_DASHBOARD_READS = {
+    settings.API_V1_PREFIX + suffix for suffix in (
+        "/system/server-stats/live", "/system/server-stats", "/system/usage-stats",
+        "/dashboard/site-stats", "/dashboard/operations",
+    )
+}
+
+
 @app.middleware("http")
 async def request_context_middleware(request: Request, call_next):
     """
@@ -124,15 +132,16 @@ async def request_context_middleware(request: Request, call_next):
 
     - User-Agent و هدر X-Client-App درخواست را برای لایه‌ی سرویس (ContextVar) در دسترس می‌گذارد.
     - برای نمودار «میزان استفاده از پرتال» در پنل Admin — یک شمارنده ساعتی (نه لاگ
-      تک‌تک درخواست‌ها). فقط درخواست‌های واقعاً احرازهویت‌شده (هدر Authorization دارند)
+      تک‌تک درخواست‌ها). فقط درخواست‌های دارای هدر Authorization
       به مسیرهای API شمارش می‌شوند؛ نه health-check خودِ Nginx/Monitoring، نه فایل‌های
       استاتیک. شمارش فقط یک افزایش در حافظه‌ی Worker است (بدون Session/کوئری) و با Job
       دوره‌ای Scheduler و در shutdown به دیتابیس flush می‌شود، پس هیچ تأخیری به پاسخ
       کاربر اضافه نمی‌کند.
     """
+    monitoring = request.url.path in _DASHBOARD_READS
     # فقط درخواست‌های API دارای هدر Authorization شمارش می‌شوند
     if (request.url.path.startswith(settings.API_V1_PREFIX) and "authorization" in request.headers
-            and request.url.path != settings.API_V1_PREFIX + "/system/server-stats/live"):
+            and not monitoring):
         record_usage()
 
     sid_token = current_session_sid.set(None)
@@ -169,9 +178,7 @@ async def request_context_middleware(request: Request, call_next):
         elapsed = time.perf_counter() - started
         if status_code == 200:
             elapsed -= getattr(request.state, "inbox_wait_seconds", 0.0)
-        if path.startswith(settings.API_V1_PREFIX + "/") and not path.startswith(
-            settings.API_V1_PREFIX + "/system/server-stats"
-        ):
+        if path.startswith(settings.API_V1_PREFIX + "/") and not monitoring:
             portal_metrics.request(elapsed, status_code)
         if (
             elapsed >= error_log_service.SLOW_REQUEST_SECONDS

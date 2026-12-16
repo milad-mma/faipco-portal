@@ -1,3 +1,4 @@
+import ReportHelp from "./ReportHelp";
 import { ResourceDials, TechnicalReport } from "./ResourceOverview";
 import { useEffect, useMemo, useState } from "react";
 import { Card, CircularProgress, Stack, Chip, Typography, useMediaQuery } from "@mui/material";
@@ -9,11 +10,14 @@ import PillTabs from "./PillTabs";
 
 // زمان ISO را به «روز ماه شمسی، ساعت hh:mm» تبدیل می‌کند
 function formatDateTimeFa(isoString) {
-  const d = new Date(isoString);
-  const { jd, jm } = gregorianToJalali(d);
-  const time = d.toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
-  return `${jd} ${JALALI_MONTH_NAMES[jm - 1]}، ساعت ${time}`;
+  return new Date(isoString).toLocaleString("fa-IR", {
+    timeZone:"Asia/Tehran", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit",
+  });
 }
+
+const tehranHour = new Intl.DateTimeFormat("sv-SE", {
+  timeZone:"Asia/Tehran", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", hourCycle:"h23",
+});
 
 // نمونه‌ها را در بازه‌ی hoursBack ساعت اخیر به دسته‌های ساعتی تقسیم و میانگین metricKey هر ساعت را برمی‌گرداند.
 // خروجی: [{label (ساعت), value (میانگین با یک رقم اعشار)}] مرتب بر اساس زمان
@@ -23,7 +27,7 @@ function aggregateHourly(rawData, metricKey, hoursBack) {
   rawData.forEach((row) => {
     const t = new Date(row.recorded_at).getTime();
     if (t < cutoff) return;
-    const bucketKey = Math.floor((t - new Date(t).getTimezoneOffset() * 60000) / 3600000);
+    const bucketKey = tehranHour.format(t);
     if (!buckets.has(bucketKey)) buckets.set(bucketKey, { sum: 0, count: 0, timestamp: t });
     const bucket = buckets.get(bucketKey);
     bucket.sum += row[metricKey];
@@ -33,7 +37,7 @@ function aggregateHourly(rawData, metricKey, hoursBack) {
     .sort(([a], [b]) => (a > b ? 1 : -1))
     .map(([_, bucket]) => {
       const d = new Date(bucket.timestamp);
-      const label = d.toLocaleTimeString("fa-IR", { hour: "2-digit" });
+      const label = d.toLocaleTimeString("fa-IR", { hour: "2-digit", timeZone:"Asia/Tehran" });
       return { label, value: Math.round((bucket.sum / bucket.count) * 10) / 10 };
     });
 }
@@ -46,7 +50,7 @@ function aggregateDaily(rawData, metricKey, daysBack) {
   rawData.forEach((row) => {
     const t = new Date(row.recorded_at).getTime();
     if (t < cutoff) return;
-    const { jy, jm, jd } = gregorianToJalali(new Date(row.recorded_at));
+    const { jy, jm, jd } = gregorianToJalali(new Date(new Date(t).toLocaleDateString("sv-SE",{timeZone:"Asia/Tehran"})+"T12:00:00"));
     const key = `${jy}-${jm}-${jd}`;
     if (!buckets.has(key)) buckets.set(key, { sum: 0, count: 0, jm, jd, sortKey: t });
     const bucket = buckets.get(key);
@@ -166,7 +170,7 @@ export default function ServerStatsCard() {
 
   const latest = live?.sample;
   const recent = live?.recent;
-  const clock = iso => new Date(iso).toLocaleTimeString("fa-IR", { hour12: false });
+  const clock = iso => new Date(iso).toLocaleTimeString("fa-IR", { hour12: false, timeZone:"Asia/Tehran" });
   const fa = n => n.toLocaleString("fa-IR", { maximumFractionDigits: 1 });
   const period = recent?.seconds >= 300 ? "۵ دقیقه" : fa(recent?.seconds ?? 0) + " ثانیه";
   const updated = latest ? clock(latest.recorded_at) : "";
@@ -195,7 +199,7 @@ export default function ServerStatsCard() {
       <Stack direction="row" flexWrap="wrap" gap={1} alignItems="center" sx={{ mb: 2 }}>
         <DnsOutlinedIcon fontSize="small" color="primary" />
         <Typography variant="subtitle1" fontWeight={700}>
-          منابع سرور
+          منابع سرور <ReportHelp text="مصرف کل سرور برای همهٔ سایت‌ها، هر ۵ ثانیه."/>
         </Typography>
 
         <Chip size="small" variant="outlined" color={offline ? "warning" : latest ? "success" : "default"}
@@ -227,6 +231,7 @@ export default function ServerStatsCard() {
           <Typography variant="caption" color="text.secondary" gutterBottom display="block">
             {timeTab === "live" ? "پردازنده و حافظه · نمونه‌های ۵ ثانیه‌ای" :
               `روند مصرف پردازنده و حافظه · میانگین ${timeTab === "24h" ? "ساعتی" : "روزانه"}`}
+            <ReportHelp text="خط قرمز مرز ۸۰٪ است. یک جهش کوتاه لزوماً مشکل نیست."/>
           </Typography>
           <UsageLineChart
             key={timeTab}
@@ -241,8 +246,8 @@ export default function ServerStatsCard() {
             threshold={{ value: 80, label: "۸۰٪" }}
           />
           {peaks && <Typography variant="caption" color="text.secondary" display="block">
-            اوج نمونه‌های ۷ روز اخیر · پردازنده {fa(peaks.cpu.cpu_percent)}٪ ({formatDateTimeFa(peaks.cpu.recorded_at)}) · حافظه {fa(peaks.ram.ram_percent)}٪ ({formatDateTimeFa(peaks.ram.recorded_at)})<br/>
-            {diskTrend(rawData)}
+            اوج نمونه‌های ۷ روز اخیر <ReportHelp text="بالاترین میانگین ثبت‌شده، نه اوج لحظه‌ای."/> · پردازنده {fa(peaks.cpu.cpu_percent)}٪ ({formatDateTimeFa(peaks.cpu.recorded_at)}) · حافظه {fa(peaks.ram.ram_percent)}٪ ({formatDateTimeFa(peaks.ram.recorded_at)})<br/>
+            {diskTrend(rawData)} <ReportHelp text="تخمین بر اساس تغییر فضای مصرف‌شده در روزهای اخیر."/>
           </Typography>}
       </>
       {latest && <TechnicalReport live={live} />}

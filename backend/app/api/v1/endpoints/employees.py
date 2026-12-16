@@ -417,6 +417,7 @@ async def list_birthdays_today(
 
     return [
         BirthdayEmployeeOut(
+            site_id=e.site_id,
             id=e.id,
             first_name=e.first_name,
             last_name=e.last_name,

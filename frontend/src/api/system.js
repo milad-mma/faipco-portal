@@ -91,8 +91,8 @@ export async function fetchAppVersion() {
 }
 
 // GET /system/usage-stats؛ خروجی: تعداد درخواست‌ها به تفکیک تاریخ و ساعت
-export async function fetchUsageStats() {
-  const { data } = await apiClient.get("/system/usage-stats");
+export async function fetchUsageStats(signal) {
+  const { data } = await apiClient.get("/system/usage-stats", {signal, background:true});
   return data; // [{ date, hour, request_count }]
 }
 

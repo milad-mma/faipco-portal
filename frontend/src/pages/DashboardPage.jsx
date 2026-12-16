@@ -1,315 +1,137 @@
-/**
- * داشبورد مدیریتی: کارت‌های آماری (پرسنل فعال، سایت‌های فعال، واحدها و سرپرست،
- * وضعیت همگام‌سازی امروز، اطلاعیه‌های هفته، پرسنل بدون دسترسی پرتال) **به تفکیک سایت**:
- * بالای کارت‌ها انتخاب سایت («همه‌ی سایت‌ها» یا یک سایت). در حالت «همه»، هر کارت جمع کل را با یک خط تفکیک
- * («صفادشت ۲۱۰ · دفتر مرکزی ۴۵») نشان می‌دهد؛ با انتخاب سایت فقط آمار همان سایت. داده از GET /dashboard/site-stats.
- * فهرست متولدین امروز (با همان فیلتر سایت) و برای Admin کارت‌های آمار استفاده و وضعیت سرور.
- */
-import { useEffect, useMemo, useState } from "react";
-import { Avatar, Box, Card, Chip, Grid, Skeleton, Stack, Typography } from "@mui/material";
-import { useTheme } from "@mui/material/styles";
-import GroupOutlinedIcon from "@mui/icons-material/GroupOutlined";
-import ApartmentOutlinedIcon from "@mui/icons-material/ApartmentOutlined";
-import CampaignOutlinedIcon from "@mui/icons-material/CampaignOutlined";
-import CorporateFareOutlinedIcon from "@mui/icons-material/CorporateFareOutlined";
-import SyncOutlinedIcon from "@mui/icons-material/SyncOutlined";
-import PersonOffOutlinedIcon from "@mui/icons-material/PersonOffOutlined";
-import CakeOutlinedIcon from "@mui/icons-material/CakeOutlined";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { Alert, Box, Card, Chip, Stack, Typography, Skeleton, Button } from "@mui/material";
 import { fetchTodayBirthdays } from "../api/employees";
-import { fetchDashboardSiteStats } from "../api/dashboard";
+import { fetchDashboardSiteStats, fetchOperations } from "../api/dashboard";
 import { useAuth } from "../context/AuthContext";
 import UsageStatsCard from "../components/UsageStatsCard";
 import ServerStatsCard from "../components/ServerStatsCard";
+import ReportHelp from "../components/ReportHelp";
+import useAdminReport from "../components/useAdminReport";
+import PillTabs from "../components/PillTabs";
 
-const faNum = (n) => Number(n || 0).toLocaleString("fa-IR");
-const SYNC_LABELS = { success: "موفق", failed: "ناموفق", partial: "نیمه‌موفق", running: "در حال اجرا", not_run: "اجرا نشده" };
+const fa = n => n.toLocaleString("fa-IR");
+const time = (iso, date=false) => new Date(iso).toLocaleString("fa-IR", {
+  timeZone:"Asia/Tehran", hour:"2-digit", minute:"2-digit",
+  ...(date ? {day:"numeric",month:"short"} : {}),
+});
+const labels = { success:"موفق", failed:"ناموفق", partial:"ناقص", running:"در حال اجرا", not_run:"اجرا نشده" };
+const panels = [{key:"server",label:"منابع سرور"},{key:"usage",label:"ترافیک پرتال"},{key:"sites",label:"جزئیات سایت‌ها"},{key:"birthdays",label:"متولدین امروز"}];
 
-/**
- * کارت یک شاخص آماری.
- * ورودی: آیکون، عنوان، مقدار (null = اسکلتون در حال بارگذاری)، رنگ، متن/رنگ برچسب کمکی اختیاری و
- * breakdown: خط تفکیک سایت‌ها («صفادشت ۲۱۰ · دفتر مرکزی ۴۵») در حالت «همه‌ی سایت‌ها».
- */
-function StatCard({ icon, label, value, color, helperText, helperColor, breakdown }) {
-  return (
-    <Card variant="outlined" sx={{ p: 3, borderRadius: 3, height: "100%" }}>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-        <Box
-          sx={{
-            width: 48,
-            height: 48,
-            borderRadius: 2.5,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: `${color}1A`,  // همان رنگ با شفافیت حدود ۱۰٪ (آلفای هگز 1A)
-            color: color,
-            flexShrink: 0,
-          }}
-        >
-          {icon}
-        </Box>
-        <Box sx={{ minWidth: 0 }}>
-          <Typography variant="h5" fontWeight={700}>
-            {value === null ? <Skeleton width={40} /> : value}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {label}
-          </Typography>
-        </Box>
-      </Box>
-      {helperText && (
-        <Chip
-          size="small"
-          label={helperText}
-          color={helperColor || "default"}
-          variant="outlined"
-          sx={{ mt: 1.5 }}
-        />
-      )}
-      {breakdown && breakdown.length > 1 && (
-        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 1.5 }}>
-          {breakdown.map((b) => (
-            <Chip
-              key={b.label}
-              size="small"
-              variant="outlined"
-              color={b.color || "default"}
-              label={`${b.label}: ${b.value}`}
-              sx={{ height: 22, fontSize: 11 }}
-            />
-          ))}
-        </Stack>
-      )}
-    </Card>
-  );
+function Metric({title, tip, value, note, color="text.primary", to}) {
+  return <Card variant="outlined" sx={{p:{xs:1.2,sm:2},borderRadius:3}}>
+    <Typography variant="body2" color="text.secondary">{title} <ReportHelp text={tip}/></Typography>
+    <Typography variant="h5" fontWeight={800} color={color} my={.5}>
+      {value ?? <Skeleton width={62}/>}
+    </Typography>
+    {to ? <Typography component={Link} to={to} variant="caption" color="primary.main">{note} ‹</Typography>
+      : <Typography variant="caption" color="text.secondary">{note}</Typography>}
+  </Card>;
 }
 
-// کامپوننت صفحه؛ آمارها را یک‌بار هنگام ورود از سرور می‌گیرد و کارت‌ها را رندر می‌کند
+function Birthdays({site}) {
+  const [people,setPeople] = useState(null);
+  const [failed,setFailed] = useState(false);
+  useEffect(()=>{
+    let active=true;
+    fetchTodayBirthdays().then(data=>{if(active)setPeople(data);}).catch(()=>{if(active)setFailed(true);});
+    return ()=>{active=false;};
+  },[]);
+  const list = people?.filter(e=>site==="all" || e.site_id===site);
+  return <Card variant="outlined" sx={{p:2}}>
+    <b>متولدین امروز</b> <ReportHelp text="تولدهای امروز در سایت‌های مجاز شما."/>
+    {failed ? <Alert severity="warning">دریافت تولدها انجام نشد.</Alert> : !list ? <Skeleton/> : !list.length ?
+      <Typography>امروز در این محدوده تولدی ثبت نشده است.</Typography> :
+      list.map(e=><Box key={e.id} py={1}>{e.first_name} {e.last_name} · {[e.department_name,e.site_name].filter(Boolean).join("، ")}</Box>)}
+  </Card>;
+}
+
+function Sites({rows,admin,activity}) {
+  return <Stack spacing={1}>
+    {rows.map(s=><Card key={s.site_id} variant="outlined" sx={{p:2}}>
+      <Typography fontWeight={700} mb={1}>{s.site_name}</Typography>
+      <Stack direction="row" gap={1.5} flexWrap="wrap">
+        {[
+          ["پرسنل فعال",s.employees_active,"پرسنلی که هنوز در شرکت فعال‌اند."],
+          ["بدون دسترسی",s.portal_disabled,"پرسنل فعالی که دسترسی پرتالشان بسته است."],
+          ["واحدها",s.departments_total,"تعداد واحدهای سازمانی این سایت."],
+          ["بدون سرپرست",s.departments_without_supervisor,"هنوز کسی برای سرپرستی این واحدها تعیین نشده."],
+          ["اطلاعیهٔ هفتگی",s.notices_week,"اطلاعیه‌های ۷ روز اخیر برای این سایت، بدون هدف‌گیری نقش."],
+          ["همگام‌سازی",labels[s.sync_today],"آخرین اجرای امروز کاراوب به وقت تهران."],
+          ...(admin && activity ? [["آنلاین",activity[s.site_id]?.online||0,"افراد متصل به پرتال، بدون تکرار."],["امروز",activity[s.site_id]?.today||0,"افراد متصل از نیمه‌شب تهران، بدون تکرار."]] : []),
+        ].filter(([,v])=>v!=null).map(([k,v,t])=><Box key={k} fontSize={13}>{k} <b>{fa(v)}</b><ReportHelp text={t}/></Box>)}
+      </Stack>
+    </Card>)}
+  </Stack>;
+}
+
 export default function DashboardPage() {
-  const { user } = useAuth();
-  const theme = useTheme();
-  const [siteStats, setSiteStats] = useState(null); // آمار هر سایت (null = در حال بارگذاری)
-  const [selectedSite, setSelectedSite] = useState("all"); // "all" یا site_id
-  const [birthdays, setBirthdays] = useState([]); // پرسنلی که امروز تولدشان است
-
-  // بارگذاری آمارهای داشبورد هنگام نمایش صفحه
-  useEffect(() => {
-    fetchDashboardSiteStats()
-      .then(setSiteStats)
-      .catch(() => setSiteStats([]));
-    fetchTodayBirthdays().then(setBirthdays);
-  }, []);
-
-  // سایت‌های انتخاب‌شده (همه یا یکی) و جمع شاخص‌ها روی آن‌ها
-  const shown = useMemo(() => {
-    if (!siteStats) return null;
-    return selectedSite === "all" ? siteStats : siteStats.filter((s) => s.site_id === selectedSite);
-  }, [siteStats, selectedSite]);
-  const sum = (key) => (shown ? shown.reduce((acc, s) => acc + (s[key] || 0), 0) : null);
-  // خط تفکیک سایت‌ها زیر هر کارت؛ فقط در حالت «همه» و وقتی بیش از یک سایت هست
-  const breakdown = (key, format = faNum, colorOf) =>
-    selectedSite === "all" && shown
-      ? shown.map((s) => ({ label: s.site_name, value: format(s[key], s), color: colorOf?.(s) }))
-      : null;
-
-  const employeeCount = sum("employees_active");
-  const portalDisabledCount = sum("portal_disabled");
-  const activeSiteCount = siteStats ? siteStats.length : null;
-  const departmentStats = shown
-    ? { total: sum("departments_total"), withoutSupervisor: sum("departments_without_supervisor") }
-    : null;
-  // همگام‌سازی: فقط سایت‌هایی که کاربر مجوز دیدنشان را دارد (sync_today غیر null)
-  const syncSites = shown ? shown.filter((s) => s.sync_today !== null) : null;
-  const syncSummary = syncSites
-    ? {
-        total_sites: syncSites.length,
-        success_today: syncSites.filter((s) => s.sync_today === "success").length,
-        failed_today: syncSites.filter((s) => s.sync_today === "failed" || s.sync_today === "partial").length,
-        not_run_today: syncSites.filter((s) => s.sync_today === "not_run").length,
-      }
-    : null;
-  const noticeSites = shown ? shown.filter((s) => s.notices_week !== null) : null;
-  const weeklyNoticeCount = noticeSites ? noticeSites.reduce((acc, s) => acc + s.notices_week, 0) : null;
-  const selectedSiteName = selectedSite === "all" ? null : siteStats?.find((s) => s.site_id === selectedSite)?.site_name;
-  const shownBirthdays =
-    selectedSite === "all" ? birthdays : birthdays.filter((emp) => emp.site_name === selectedSiteName);
-
-  return (
-    <Box>
-      <Typography variant="h5" fontWeight={700} sx={{ mb: 0.5 }}>
-        خوش آمدید، {user?.username}
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 4 }}>
-        نمای کلی وضعیت پرتال سازمانی
-      </Typography>
-
-      {/* انتخاب سایت: کارت‌ها برای همه‌ی سایت‌ها (با خط تفکیک) یا فقط یک سایت */}
-      {siteStats && siteStats.length > 1 && (
-        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 2.5 }}>
-          <Chip
-            label="همه‌ی سایت‌ها"
-            color={selectedSite === "all" ? "primary" : "default"}
-            variant={selectedSite === "all" ? "filled" : "outlined"}
-            onClick={() => setSelectedSite("all")}
-          />
-          {siteStats.map((s) => (
-            <Chip
-              key={s.site_id}
-              icon={<ApartmentOutlinedIcon />}
-              label={s.site_name}
-              color={selectedSite === s.site_id ? "primary" : "default"}
-              variant={selectedSite === s.site_id ? "filled" : "outlined"}
-              onClick={() => setSelectedSite(s.site_id)}
-            />
-          ))}
-        </Stack>
-      )}
-
-      {/* شبکه کارت‌های آماری */}
-      <Grid container spacing={2.5} sx={{ mb: 4 }}>
-        <Grid item xs={12} sm={6} md={4}>
-          <StatCard
-            icon={<GroupOutlinedIcon />}
-            label="پرسنل فعال"
-            value={employeeCount === null ? null : faNum(employeeCount)}
-            color={theme.palette.primary.main}
-            breakdown={breakdown("employees_active")}
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={4}>
-          {selectedSite === "all" ? (
-            <StatCard icon={<ApartmentOutlinedIcon />} label="سایت‌های فعال" value={activeSiteCount} color={theme.palette.primary.light} />
-          ) : (
-            <StatCard
-              icon={<ApartmentOutlinedIcon />}
-              label="سایت انتخاب‌شده"
-              value={selectedSiteName || "—"}
-              color={theme.palette.primary.light}
-              helperText="برای دیدن همه، «همه‌ی سایت‌ها» را بزنید"
-            />
-          )}
-        </Grid>
-        <Grid item xs={12} sm={6} md={4}>
-          {/* واحدها؛ برچسب کمکی تعداد واحدهای بدون سرپرست را هشدار می‌دهد */}
-          <StatCard
-            icon={<CorporateFareOutlinedIcon />}
-            label="واحدهای سازمانی"
-            value={departmentStats === null ? null : faNum(departmentStats.total)}
-            color="#3A6EA5"
-            breakdown={breakdown(
-              "departments_total",
-              (v, s) => (s.departments_without_supervisor ? `${faNum(v)} (${faNum(s.departments_without_supervisor)} بی‌سرپرست)` : faNum(v)),
-              (s) => (s.departments_without_supervisor ? "warning" : "default"),
-            )}
-            helperText={
-              departmentStats && departmentStats.withoutSupervisor > 0
-                ? `${departmentStats.withoutSupervisor} واحد بدون سرپرست`
-                : departmentStats
-                  ? "همه واحدها سرپرست دارند"
-                  : undefined
-            }
-            helperColor={departmentStats && departmentStats.withoutSupervisor > 0 ? "warning" : "success"}
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={4}>
-          {/* همگام‌سازی امروز: تعداد سایت‌های موفق از کل؛ برچسب کمکی ناموفق/اجرانشده را نشان می‌دهد */}
-          <StatCard
-            icon={<SyncOutlinedIcon />}
-            label="همگام‌سازی امروز"
-            value={syncSummary === null ? null : `${faNum(syncSummary.success_today)}/${faNum(syncSummary.total_sites)}`}
-            color="#2F855A"
-            breakdown={
-              selectedSite === "all" && syncSites
-                ? syncSites.map((s) => ({
-                    label: s.site_name,
-                    value: SYNC_LABELS[s.sync_today] || s.sync_today,
-                    color: s.sync_today === "success" ? "success" : s.sync_today === "not_run" ? "default" : "error",
-                  }))
-                : null
-            }
-            helperText={
-              syncSummary && syncSummary.failed_today > 0
-                ? `${syncSummary.failed_today} سایت ناموفق`
-                : syncSummary && syncSummary.not_run_today > 0
-                  ? `${syncSummary.not_run_today} سایت هنوز اجرا نشده`
-                  : syncSummary
-                    ? "همه موفق"
-                    : undefined
-            }
-            helperColor={syncSummary && syncSummary.failed_today > 0 ? "error" : "success"}
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={4}>
-          <StatCard
-            icon={<CampaignOutlinedIcon />}
-            label={selectedSite === "all" ? "اطلاعیه‌های کل سیستم (۷ روز اخیر)" : "اطلاعیه‌های این سایت (۷ روز اخیر)"}
-            value={weeklyNoticeCount === null ? null : faNum(weeklyNoticeCount)}
-            color="#C97A2B"
-            breakdown={
-              selectedSite === "all" && noticeSites
-                ? noticeSites.map((s) => ({ label: s.site_name, value: faNum(s.notices_week) }))
-                : null
-            }
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={4}>
-          <StatCard
-            icon={<PersonOffOutlinedIcon />}
-            label="پرسنل بدون دسترسی پرتال"
-            value={portalDisabledCount === null ? null : faNum(portalDisabledCount)}
-            color="#B23A48"
-            breakdown={breakdown("portal_disabled", faNum, (s) => (s.portal_disabled ? "error" : "default"))}
-          />
-        </Grid>
-      </Grid>
-
-      {/* کارت متولدین امروز */}
-      <Card variant="outlined" sx={{ p: 3, borderRadius: 3, mb: user?.is_superuser ? 3 : 0 }}>
-        <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 2 }}>
-          🎂 متولدین روز جاری
-        </Typography>
-        {shownBirthdays.length === 0 && (
-          <Typography variant="body2" color="text.secondary">
-            {selectedSite === "all" ? "امروز تولد هیچ‌کدام از پرسنل نیست." : "امروز تولد هیچ‌کدام از پرسنل این سایت نیست."}
-          </Typography>
-        )}
-        <Stack spacing={0}>
-          {shownBirthdays.map((emp) => (
-            <Box
-              key={emp.id}
-              sx={{
-                py: 1.5,
-                display: "flex",
-                alignItems: "center",
-                gap: 2,
-                borderBottom: "1px solid",
-                borderColor: "divider",
-                "&:last-of-type": { borderBottom: "none" },
-              }}
-            >
-              <Avatar sx={{ bgcolor: "secondary.main", color: "secondary.contrastText" }}>
-                <CakeOutlinedIcon />
-              </Avatar>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography variant="body1" fontWeight={600}>
-                  {emp.first_name} {emp.last_name}
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {[emp.department_name, emp.site_name].filter(Boolean).join(" — ") || "—"}
-                </Typography>
-              </Box>
-            </Box>
-          ))}
-        </Stack>
-      </Card>
-
-      {/* فقط Admin — چون خودِ Endpoint هم فقط با مجوز system.backup پاسخ می‌دهد */}
-      {user?.is_superuser && (
-        <Stack spacing={3}>
-          <UsageStatsCard />
-          <ServerStatsCard />
-        </Stack>
-      )}
-    </Box>
-  );
+  const {user}=useAuth();
+  const admin=Boolean(user?.is_superuser);
+  const [site,select]=useState("all");
+  const [tab,setTab]=useState("server");
+  const stats=useAdminReport(fetchDashboardSiteStats);
+  const ops=useAdminReport(fetchOperations,admin);
+  const data=ops.data;
+  const sites=stats.data;
+  const rows=sites?.filter(s=>site==="all"||s.site_id===site) || [];
+  const activity=data && Object.fromEntries(data.sites.map(s=>[s.site_id,s]));
+  const total=(key,online=false)=> !rows.length || (online&&!data) ? "—" :
+    fa(rows.reduce((n,s)=>n+((online?activity[s.site_id]:s)?.[key]||0),0));
+  const synced=rows.filter(s=>s.sync_today!=null);
+  const bad=synced.filter(s=>["failed","partial"].includes(s.sync_today));
+  const without=rows.reduce((n,s)=>n+s.departments_without_supervisor,0);
+  const last=data?.last_run_success;
+  const notice=rows.find(s=>s.notices_week!=null);
+  return <Stack spacing={2}>
+    <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+      <Typography variant="h5" fontWeight={800}>داشبورد مدیریت</Typography>
+      {stats.at && <Typography variant="caption" color="text.secondary">آمار سایت‌ها · {time(stats.at)} تهران <ReportHelp text="خلاصه هر دقیقه تازه می‌شود."/></Typography>}
+    </Stack>
+    {stats.failed && <Alert severity="warning">آمار سایت‌ها به‌روز نشد. تلاش دوباره خودکار است.</Alert>}
+    {admin && ops.failed && <Alert severity="warning">گزارش اتصال، خطا و بکاپ به‌روز نشد. {data && "آخرین دریافت "+time(data.at)}</Alert>}
+    {sites?.length>1 && <Stack direction="row" flexWrap="wrap" gap={1}>
+      {[{site_id:"all",site_name:"همهٔ سایت‌ها"},...sites].map(s=><Chip key={s.site_id} label={s.site_name}
+        color={site===s.site_id?"primary":"default"} onClick={()=>select(s.site_id)}/>)}
+    </Stack>}
+    {!sites && !stats.failed && <Skeleton height={110}/>}
+    {sites && !rows.length && <Alert severity="info">سایتی در این محدوده در دسترس نیست.</Alert>}
+    {!!rows.length && <>
+      <Box sx={{display:"grid",gridTemplateColumns:{xs:"repeat(2,1fr)",md:"repeat(4,1fr)"},gap:1.3}}>
+        <Metric title="پرسنل فعال" value={total("employees_active")} note={total("portal_disabled")+" دسترسی بسته"} tip="پرسنل شاغل، حتی اگر دسترسی پرتالشان بسته باشد."/>
+        {admin && <>
+          <Metric title="آنلاین در پرتال" value={total("online",true)} note="نفر در آخرین بررسی" color="success.main" tip="پرتال باز است و در ۳ دقیقهٔ اخیر از دستگاه خبر داریم."/>
+          <Metric title="متصل‌شده‌های امروز" value={total("today",true)} note="نفر بدون تکرار" tip="از نیمه‌شب تهران پرتال را باز داشته‌اند، حتی با چند دستگاه فقط یک بار."/>
+        </>}
+        {!!synced.length && <Metric title="همگام‌سازی امروز" tip="آخرین اجرای موفق امروز در چند سایت ثبت شده؟"
+          value={fa(synced.filter(s=>s.sync_today==="success").length)+" از "+fa(synced.length)}
+          color={bad.length?"error.main":"text.primary"} note={synced.map(s=>s.site_name+" · "+labels[s.sync_today]).join("، ")}/>}
+        {!admin && <Metric title="واحدها" tip="تعداد واحدهای سازمانی در سایت‌های انتخابی." value={total("departments_total")} note={fa(without)+" بدون سرپرست"}/>}
+        {!admin && notice && <Metric title="اطلاعیه‌های هفته" tip="هر اطلاعیهٔ مشترک فقط یک بار حساب می‌شود." value={fa(site==="all"?notice.notices_unique:notice.notices_week)} note="۷ روز گذشته"/>}
+      </Box>
+      {(!!bad.length||!!without) && <Alert severity="warning">
+        {bad.length>0 && <>همگام‌سازی ناقص یا ناموفق در {bad.map(s=>s.site_name).join("، ")}. {user.can_view_sync && <Button component={Link} to="/sync" size="small">بررسی</Button>} </>}
+        {without>0 && <>{fa(without)} واحد بدون سرپرست <ReportHelp text="هنوز برای این واحدها سرپرست تعیین نشده است."/></>}
+      </Alert>}
+    </>}
+    {admin && <>
+      <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+        <Typography fontWeight={700}>وضعیت کل پرتال</Typography>
+        <ReportHelp text="بکاپ، خطا، ترافیک و منابع مربوط به همهٔ سایت‌ها هستند."/>
+        {data && <>
+          <Chip component={Link} to="/backup" clickable variant="outlined" color={last===false?"error":last?"success":"default"}
+            label={"آخرین بکاپ · "+(last==null?"بدون نتیجه":last?"موفق":"ناموفق")+(data.last_run_at?" · "+time(data.last_run_at,true):"")}/>
+          <ReportHelp text="نتیجهٔ آخرین بکاپ ثبت‌شده، حتی پس از راه‌اندازی دوباره."/>
+          {!data.schedule_enabled && <Chip color="warning" label="بکاپ خودکار خاموش"/>}
+          <Chip component={Link} to="/error-logs" clickable variant="outlined" color={data.errors?"error":"default"} label={fa(data.errors)+" خطای باز سرور امروز"}/>
+          <ReportHelp text="خطاهای رفع‌نشده‌ای که امروز رخ داده‌اند. موارد تکراری یک بار شمرده می‌شوند."/>
+        </>}
+      </Stack>
+      <PillTabs tabs={panels} value={tab} onChange={setTab} sx={{gridTemplateColumns:{xs:"repeat(2,1fr)",sm:"repeat(4,1fr)"},borderRadius:3}}/>
+      {tab==="server" && <ServerStatsCard/>}
+      {tab==="usage" && <UsageStatsCard/>}
+    </>}
+    {(!admin||tab==="sites") && <Sites rows={rows} admin={admin} activity={activity}/>}
+    {(!admin||tab==="birthdays") && <Birthdays site={site}/>}
+  </Stack>;
 }
