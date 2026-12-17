@@ -36,6 +36,9 @@ async def restrict_business_audience(db, job):
     if len(parts) != 5 or parts[0] != "dispatch":
         return ids
     _, module, object_id, event_id, kind = parts
+    if module == "evaluation" and kind == "catchup":
+        from app.services.evaluation_alerts import retry_audience
+        return await retry_audience(db, job, ids)
     if module == "login_security":
         return await _granted(db, ids, ("system.login_security",), any_site=True, superuser=True)
     if module == "careers":
@@ -150,6 +153,9 @@ async def restrict_delivery_audience(db, job, ids, now):
             if valid:
                 allowed.add(user_id)
         return allowed
+    if module == "evaluation" and kind == "catchup":
+        from app.services.evaluation_alerts import retry_audience
+        return await retry_audience(db, job, ids)
     if module == "evaluation":
         from datetime import timedelta
         from app.models.evaluation_content import EvaluationPeriod, EvaluationPeriodStatus

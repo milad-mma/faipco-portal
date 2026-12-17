@@ -38,6 +38,7 @@ from app.models.evaluation_process import (
     EvaluationStatus,
 )
 from app.models.site import Site
+from app.services.evaluation_alerts import remember
 from app.services.push_dispatch import business_event_key, enqueue_event_push
 
 logger = logging.getLogger(__name__)
@@ -396,7 +397,7 @@ class EvaluationProcessService:
 
         # تعداد انتساب‌های pending هر ارزیاب در دوره‌های واجد شرایط
         result = await self.db.execute(
-            select(EvaluationAssignment.evaluator_employee_id, func.count(EvaluationAssignment.id))
+            select(EvaluationAssignment.evaluator_employee_id, EvaluationAssignment.period_id, func.count(EvaluationAssignment.id))
             .join(EvaluationPeriod, EvaluationPeriod.id == EvaluationAssignment.period_id)
             .where(
                 EvaluationAssignment.status == EvaluationAssignmentStatus.pending,
@@ -406,9 +407,12 @@ class EvaluationProcessService:
                 EvaluationPeriod.end_date > now,
                 EvaluationPeriod.end_date <= deadline_limit,
             )
-            .group_by(EvaluationAssignment.evaluator_employee_id)
+            .group_by(EvaluationAssignment.evaluator_employee_id, EvaluationAssignment.period_id)
         )
-        pending_by_evaluator = {row[0]: row[1] for row in result.all()}
+        pending_by_evaluator, periods = {}, {}
+        for eid, pid, count in result:
+            pending_by_evaluator[eid] = pending_by_evaluator.get(eid, 0) + count
+            periods.setdefault(eid, []).append(pid)
         if not pending_by_evaluator:
             return {"notified_evaluators": 0, "pending_total": 0}
 
@@ -418,16 +422,26 @@ class EvaluationProcessService:
         )
         notified = 0
         reminder_text = await notification_templates.get_text(None, "evaluation.reminder")  # یک بار، نه برای هر نفر
-        for user_id, employee_id in users_result.all():
+        from zoneinfo import ZoneInfo
+        day = now.astimezone(ZoneInfo("Asia/Tehran")).date().isoformat()
+        accounts = users_result.all()
+        # The portal creates accounts on first login. Preserve those reminders too.
+        without_account = pending_by_evaluator.keys() - {eid for _, eid in accounts}
+        if without_account:
+            await remember(self.db, business_event_key("evaluation", "first-login", day, "reminder"),
+                           "reminder", [(None, eid) for eid in without_account],
+                           periods_by_employee=periods)
+            await self.db.commit()
+        for user_id, employee_id in accounts:
             count = pending_by_evaluator.get(employee_id, 0)
             if count <= 0:
                 continue
             try:
-                from zoneinfo import ZoneInfo
-                day = now.astimezone(ZoneInfo("Asia/Tehran")).date().isoformat()
+                key = business_event_key("evaluation", user_id, day, "reminder")
+                await remember(self.db, key, "reminder", [(user_id, employee_id)], period_ids=periods[employee_id])
                 await enqueue_event_push(self.db, {user_id}, "/my-performance?tab=personnel",
                     notification_templates.fill(reminder_text, count=count),
-                    event_key=business_event_key("evaluation", user_id, day, "reminder"),
+                    event_key=key,
                     lifetime=timedelta(hours=12))
                 await self.db.commit()
                 notified += 1
@@ -441,9 +455,12 @@ class EvaluationProcessService:
         """Queue the result in the same transaction as this submission."""
         result = await self.db.execute(select(User.id).where(User.employee_id == evaluation.assignment.target_employee_id))
         ids = set(result.scalars().all())
+        key = business_event_key("evaluation", evaluation.id, int(evaluation.submitted_at.timestamp()*1000000), "result")
+        await remember(self.db, key, "result", [(uid, evaluation.assignment.target_employee_id) for uid in (ids or {None})],
+                       evaluation_id=evaluation.id, period_id=evaluation.assignment.period_id)
         await enqueue_event_push(self.db, ids, "/my-performance",
             await notification_templates.render(self.db, None, "evaluation.result"),
-            event_key=business_event_key("evaluation", evaluation.id, int(evaluation.submitted_at.timestamp()*1000000), "result"))
+            event_key=key)
 
     def _answer_has_content(self, question: EvaluationQuestion, answer: EvaluationAnswer | None) -> bool:
         """

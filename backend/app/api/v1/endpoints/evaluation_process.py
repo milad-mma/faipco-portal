@@ -291,3 +291,21 @@ async def get_my_dashboard_summary(
             average_score=None, latest_score=None, results_count=0, pending_to_evaluate_count=0
         )
     return await EvaluationProcessService(db).get_dashboard_summary(current_user.employee_id)
+
+
+@router.post("/alerts/sync")
+async def sync_alerts(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """اعلان‌های نرسیدهٔ همین حساب را هنگام ورود بررسی و در صورت نیاز دوباره صف‌بندی می‌کند."""
+    from app.services.evaluation_alerts import sync
+    _require_employee(user)
+    return await sync(db, user)
+
+
+@router.post("/alerts/{alert_id}/seen", status_code=204)
+async def acknowledge_alert(alert_id: int, db: AsyncSession = Depends(get_db),
+                            user: User = Depends(get_current_user)):
+    from sqlalchemy import delete
+    from app.services.evaluation_alerts import Alert, account_scope
+    _require_employee(user)
+    await db.execute(delete(Alert).where(Alert.id == alert_id, *account_scope(user)))
+    await db.commit()

@@ -67,4 +67,13 @@ async def record_receipt(db, token, opened):
         AndroidNotification.subscription_id == sid, AndroidNotification.session_id == session_id,
         AndroidNotification.state == "web_showing").values(state="web_seen", lease_until=None))
     await db.commit()
+    # Do not let optional inbox cleanup undo a verified device receipt.
+    if key.startswith(("dispatch:evaluation:", "dispatch:notice:")):
+        try:
+            from app.services.evaluation_alerts import received
+            await received(db, uid, key)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            logger.warning("Evaluation inbox cleanup deferred", exc_info=True)
     return True

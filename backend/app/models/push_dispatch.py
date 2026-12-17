@@ -1,6 +1,6 @@
 """Durable dispatch metadata. No endpoint URLs, credentials or receipt content."""
 from datetime import datetime
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.session import Base
 
@@ -72,3 +72,26 @@ class AndroidNotification(Base):
     state: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EvaluationAlert(Base):
+    """Undelivered evaluation events only. No answers, scores or message content."""
+    __tablename__ = "evaluation_alerts"
+    __table_args__ = (
+        UniqueConstraint("source_key", "user_id", name="uq_evaluation_alert_recipient"),
+        Index("ix_evaluation_alert_account", "employee_id", "user_id"),
+        Index("uq_evaluation_unclaimed", "source_key", "employee_id", unique=True,
+              postgresql_where=text("user_id IS NULL"), sqlite_where=text("user_id IS NULL")),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"))
+    origin: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(16))
+    source_key: Mapped[str] = mapped_column(String(100))
+    retry_key: Mapped[str | None] = mapped_column(String(100), unique=True)
+    notice_id: Mapped[int | None] = mapped_column(ForeignKey("notices.id", ondelete="CASCADE"))
+    evaluation_id: Mapped[int | None] = mapped_column(ForeignKey("evaluations.id", ondelete="CASCADE"))
+    period_id: Mapped[int | None] = mapped_column(ForeignKey("evaluation_periods.id", ondelete="CASCADE"))
+    period_ids: Mapped[list | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -8,7 +8,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from app.db.session import Base
-from app.models.push_dispatch import PushDispatchJob
+from app.models.push_dispatch import PushDispatchJob, EvaluationAlert
+from app.models.notice_read import NoticeRead
+from app.models.evaluation_process import Evaluation
+from app.models.push_dispatch import PushDispatchDelivery
 from app.models.system_setting import SystemSetting
 from app.services import evaluation_start_notice as start
 
@@ -20,7 +23,7 @@ async def db():
     pytest.importorskip("aiosqlite")
     engine = create_async_engine("sqlite+aiosqlite://")
     models = [start.User, start.Employee, start.Period, start.Assignment, start.Notice,
-              start.NoticeTarget, SystemSetting, PushDispatchJob]
+              start.NoticeTarget, SystemSetting, PushDispatchJob, EvaluationAlert, Evaluation, NoticeRead, PushDispatchDelivery]
     async with engine.begin() as conn:
         await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=[m.__table__ for m in models]))
     async with async_sessionmaker(engine, expire_on_commit=False)() as session:
@@ -30,6 +33,8 @@ async def db():
         for i in range(1, 7):
             session.add(start.Employee(id=i, site_id=1, personnel_code=str(i), first_name="الف",
                                        last_name="ب", is_enabled=i != 6))
+        session.add_all(start.User(id=i+10, username=f"user{i}", employee_id=i, password_hash="dummy")
+                        for i in range(1,7))
         for reviewer, person, form in [(1,3,1), (1,4,1), (1,4,2), (2,4,1), (5,4,1), (6,3,1)]:
             session.add(start.Assignment(period_id=1, evaluator_employee_id=reviewer,
                                          target_employee_id=person, form_id=form))
@@ -47,6 +52,7 @@ async def test_release_time_and_distinct_recipients(db):
     rows = dict((await db.execute(select(start.NoticeTarget.target_id, start.Notice.body)
                                   .join(start.Notice, start.NoticeTarget.notice_id == start.Notice.id))).all())
     assert set(rows) == {1, 2, 5}
+    assert set(await db.scalars(select(EvaluationAlert.user_id))) == {11,12,15}
     assert "۲ نفر" in rows[1] and "۱ نفر" in rows[2] and rows[2] == rows[5]
     assert "۱۴۰۵/۰۱/۰۲ ساعت ۰۰:۱۵" in rows[1] and "۱۴۰۵/۰۱/۰۴" in rows[1]
     assert "فقط یک بار" in rows[1] and start.LINK in rows[1]

@@ -1,5 +1,5 @@
 {
-  "count": 597,
+  "count": 599,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -464,6 +464,8 @@
     "POST /api/v1/notices/{notice_id}/read",
     "POST /api/v1/notices/{notice_id}/resend-push",
     "POST /api/v1/notices/{notice_id}/unarchive",
+    "POST /api/v1/performance/alerts/sync",
+    "POST /api/v1/performance/alerts/{alert_id}/seen",
     "POST /api/v1/performance/assignments/{assignment_id}/start",
     "POST /api/v1/performance/departments/{department_id}/shift-leads",
     "POST /api/v1/performance/evaluations/{evaluation_id}/reopen",

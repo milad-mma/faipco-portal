@@ -13,6 +13,7 @@ from app.models.notice import Notice, NoticePriority, NoticeStatus, NoticeTarget
 from app.models.user import User
 from app.services import notification_templates as templates
 from app.services.push_dispatch import enqueue_notice_push
+from app.services.evaluation_alerts import remember
 
 PERSONNEL_URL = "/my-performance?tab=personnel"
 LINK = f"[رفتن به ارزیابی پرسنل من]({PERSONNEL_URL})"
@@ -47,6 +48,10 @@ async def _publish(db, period, now):
     texts = {item["key"]: item["text"] for item in await templates.list_templates(db, "evaluation", None)}
     values = dict(period=period.title, start=local_date(period.start_date), end=local_date(period.end_date))
     # Equal counts have identical content. Only individual employee targets grant access.
+    accounts = defaultdict(list)
+    for uid, eid in await db.execute(select(User.id, User.employee_id).where(
+            User.employee_id.in_([eid for group in groups.values() for eid in group]))):
+        accounts[eid].append(uid)
     for count, recipients in groups.items():
         fields = {**values, "count": str(count).translate(DIGITS)}
         notice = Notice(
@@ -63,6 +68,9 @@ async def _publish(db, period, now):
         await enqueue_notice_push(
             db, notice, deadline=period.end_date.replace(tzinfo=period.end_date.tzinfo or timezone.utc)
         )
+        await remember(db, f"dispatch:notice:{notice.id}:publish", "start",
+                       [(uid, eid) for eid in recipients for uid in (accounts[eid] or [None])],
+                       notice_id=notice.id, period_id=period.id)
     period.start_notice_pending = False
     return sum(map(len, groups.values()))
 

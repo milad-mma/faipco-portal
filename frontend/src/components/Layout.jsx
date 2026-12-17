@@ -6,6 +6,7 @@
  * صفحه‌ی جاری از طریق <Outlet /> رندر می‌شود؛ دیالوگ تغییر رمز، اطلاعیه‌ی پاپ‌آپ و Snackbar پیام‌ها هم اینجا هستند.
  */
 import { Suspense, useEffect, useMemo, useState } from "react";
+import EvaluationAlerts from "./EvaluationAlerts";
 import CreditFooter from "./CreditFooter";
 import { Link as RouterLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -583,6 +584,7 @@ export default function Layout() {
         </Box>
         {/* قفل مرورگر اندروید (فقط از اپ) و قفل دسترسی‌های اپ؛ تمام‌صفحه روی همه‌چیز */}
         <MobileAppGate user={user} />
+        {user?.employee_id && <EvaluationAlerts key={user.id + "-" + user.employee_id} />}
         {/* صفحه‌ها تنبل بارگذاری می‌شوند؛ تا آماده شدن chunk صفحه، منو و نوار بالا سر جایشان می‌مانند */}
         <Suspense
           fallback={
