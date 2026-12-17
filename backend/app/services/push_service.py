@@ -28,6 +28,7 @@ logger = logging.getLogger("faipco.push")
 settings = get_settings()
 
 
+ANDROID_LINK_GRACE = timedelta(seconds=8)
 MAX_TTL_SECONDS = 7 * 24 * 3600
 MAX_PAYLOAD_BYTES = 3500  # leave room for Web Push encryption overhead
 
@@ -95,17 +96,22 @@ def eligible_subscriptions(user_ids: set[int], *, all_transports=False):
     from app.models.mobile_device import MobileDevice
     from app.models.system_setting import SystemSetting
     native = aliased(PushSubscription)
+    app_enabled = select(SystemSetting.key).where(
+        SystemSetting.key == "mobile_app_feature_enabled", SystemSetting.value == "true").exists()
     ready = (select(native.id).join(MobileDevice, native.native_device_id == MobileDevice.id)
              .where(native.session_id == UserSession.id, native.user_id == UserSession.user_id,
                     MobileDevice.user_id == UserSession.user_id, MobileDevice.session_sid == UserSession.sid,
                     MobileDevice.revoked_at.is_(None), MobileDevice.perm_notifications.is_(True),
-                    select(SystemSetting.key).where(SystemSetting.key == "mobile_app_feature_enabled",
-                                                    SystemSetting.value == "true").exists())
+                    native.client_ready.is_(True), MobileDevice.app_version_code >= 10007, app_enabled)
              .correlate(UserSession))
     if all_transports:
         return stmt
+    # Only a new login inside the Android app needs time to link its native token.
+    # A standalone browser on an Android phone remains a normal Web Push client.
+    web_ready = or_(UserSession.client_app.is_(None), UserSession.client_app != "android",
+                    UserSession.created_at <= datetime.now(timezone.utc) - ANDROID_LINK_GRACE, ~app_enabled)
     return stmt.where(or_(
-        and_(PushSubscription.native_device_id.is_(None), ~ready.exists()),
+        and_(PushSubscription.native_device_id.is_(None), ~ready.exists(), web_ready),
         PushSubscription.id == ready.order_by(native.id.desc()).limit(1).scalar_subquery()))
 
 

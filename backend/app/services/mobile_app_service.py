@@ -411,15 +411,18 @@ def is_healthy(issues: list[str]) -> bool:
     return not any(i in BLOCKING_ISSUES for i in issues)
 
 
-async def update_device_status(db: AsyncSession, device: MobileDevice, payload: DeviceStatusIn, ip: str | None) -> dict:
+async def update_device_status(db: AsyncSession, device: MobileDevice, payload: DeviceStatusIn,
+                               ip: str | None, *, background_tasks=None) -> dict:
     """گزارش وضعیت اپ را ذخیره می‌کند؛ خروجی: سالم بودن، مشکلات و اطلاعات نسخه‌ی جدید."""
     device.perm_coarse_location = payload.coarse_location
     device.keep_permissions = payload.keep_permissions
-    if device.session_sid and payload.notifications and (payload.app_version_code or 0) >= 10007:
+    wake_native = False
+    if device.session_sid and payload.notifications and (payload.app_version_code or device.app_version_code or 0) >= 10007:
         from app.services.android_delivery import register_transport
         session_id = await active_device_session(db, device)
         if session_id:
-            await register_transport(db, device, session_id)
+            registered = await register_transport(db, device, session_id)
+            wake_native = registered or not device.perm_notifications
     device.perm_fine_location = payload.fine_location
     device.perm_background_location = payload.background_location
     device.perm_notifications = payload.notifications
@@ -439,7 +442,12 @@ async def update_device_status(db: AsyncSession, device: MobileDevice, payload: 
         device.sdk_int = payload.sdk_int
     device.status_reported_at = _now()
     device.last_ip = (ip or "")[:64] or None
+    uid = device.user_id
     await db.commit()
+    if wake_native and background_tasks is not None:
+        # The device and permission must be committed before waking the queue.
+        from app.services.push_dispatch import drain_ready_jobs
+        background_tasks.add_task(drain_ready_jobs, uid, [], [])
     cfg = await get_mobile_settings(db)
     issues = device_issues(device, cfg, bool(await configured_sites(db)))
     latest = await latest_release_info(db)

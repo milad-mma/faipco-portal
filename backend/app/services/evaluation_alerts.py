@@ -134,8 +134,8 @@ async def sync(db, user):
         alert.user_id = user.id
         key = alert.retry_key or alert.source_key
         job = jobs.get(key)
-        # A live job is already woken by /push/subscribe. Acceptance without a
-        # receipt gets the in-app fallback, not another potentially duplicate push.
+        # Provider acceptance can mean "queued in Android inbox". Keep
+        # authorization until receipt, but never schedule a duplicate push.
         if key in accepted or (job and job.status == "pending" and
                 (job.user_ids is None or user.id in job.user_ids) and
                 job.deadline_at.replace(tzinfo=job.deadline_at.tzinfo or timezone.utc) > now):

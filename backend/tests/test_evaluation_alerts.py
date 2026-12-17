@@ -171,3 +171,22 @@ async def test_closed_reminder_is_labeled_as_history(db):
     alert=await db.scalar(select(inbox.Alert).where(inbox.Alert.kind=="reminder"))
     task=await db.scalar(select(inbox.Job).where(inbox.Job.key==alert.retry_key))
     assert "نیازی به اقدام نیست" in task.body
+
+
+@pytest.mark.asyncio
+async def test_prior_login_uses_standard_dispatch_only(db):
+    from sqlalchemy import update
+    await db.execute(update(start.User).values(last_login_at=NOW - timedelta(days=1)))
+    await start.publish_due(db, NOW)
+    assert not await db.scalar(select(inbox.Alert))
+    assert list(await db.scalars(select(inbox.Job.url))) == ["/notices"] * 2
+
+
+@pytest.mark.asyncio
+async def test_silent_endpoint_requeues_without_banner(db):
+    from app.api.v1.endpoints.evaluation_process import sync_alerts
+    user, row, job = await opening(db)
+    job.status = "expired"
+    await db.commit()
+    assert await sync_alerts(db, user) == []
+    assert row.retry_key

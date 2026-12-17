@@ -418,7 +418,7 @@ class EvaluationProcessService:
 
         # حساب‌های کاربری ارزیاب‌ها و ارسال یک اعلان برای هر کدام (خطای هر ارسال فقط لاگ می‌شود)
         users_result = await self.db.execute(
-            select(User.id, User.employee_id).where(User.employee_id.in_(pending_by_evaluator.keys()))
+            select(User.id, User.employee_id, User.last_login_at).where(User.employee_id.in_(pending_by_evaluator.keys()))
         )
         notified = 0
         reminder_text = await notification_templates.get_text(None, "evaluation.reminder")  # یک بار، نه برای هر نفر
@@ -426,19 +426,20 @@ class EvaluationProcessService:
         day = now.astimezone(ZoneInfo("Asia/Tehran")).date().isoformat()
         accounts = users_result.all()
         # The portal creates accounts on first login. Preserve those reminders too.
-        without_account = pending_by_evaluator.keys() - {eid for _, eid in accounts}
+        without_account = pending_by_evaluator.keys() - {eid for _, eid, _ in accounts}
         if without_account:
             await remember(self.db, business_event_key("evaluation", "first-login", day, "reminder"),
                            "reminder", [(None, eid) for eid in without_account],
                            periods_by_employee=periods)
             await self.db.commit()
-        for user_id, employee_id in accounts:
+        for user_id, employee_id, last_login in accounts:
             count = pending_by_evaluator.get(employee_id, 0)
             if count <= 0:
                 continue
             try:
                 key = business_event_key("evaluation", user_id, day, "reminder")
-                await remember(self.db, key, "reminder", [(user_id, employee_id)], period_ids=periods[employee_id])
+                if last_login is None:
+                    await remember(self.db, key, "reminder", [(user_id, employee_id)], period_ids=periods[employee_id])
                 await enqueue_event_push(self.db, {user_id}, "/my-performance?tab=personnel",
                     notification_templates.fill(reminder_text, count=count),
                     event_key=key,
@@ -453,10 +454,11 @@ class EvaluationProcessService:
 
     async def _notify_target_of_submitted_evaluation(self, evaluation) -> None:
         """Queue the result in the same transaction as this submission."""
-        result = await self.db.execute(select(User.id).where(User.employee_id == evaluation.assignment.target_employee_id))
-        ids = set(result.scalars().all())
+        target = evaluation.assignment.target_employee_id
+        accounts = (await self.db.execute(select(User.id, User.last_login_at).where(User.employee_id == target))).all()
+        ids = {uid for uid, _ in accounts}
         key = business_event_key("evaluation", evaluation.id, int(evaluation.submitted_at.timestamp()*1000000), "result")
-        await remember(self.db, key, "result", [(uid, evaluation.assignment.target_employee_id) for uid in (ids or {None})],
+        await remember(self.db, key, "result", [(uid, target) for uid, login in (accounts or [(None, None)]) if login is None],
                        evaluation_id=evaluation.id, period_id=evaluation.assignment.period_id)
         await enqueue_event_push(self.db, ids, "/my-performance",
             await notification_templates.render(self.db, None, "evaluation.result"),

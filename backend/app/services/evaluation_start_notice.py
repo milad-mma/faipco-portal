@@ -49,9 +49,9 @@ async def _publish(db, period, now):
     values = dict(period=period.title, start=local_date(period.start_date), end=local_date(period.end_date))
     # Equal counts have identical content. Only individual employee targets grant access.
     accounts = defaultdict(list)
-    for uid, eid in await db.execute(select(User.id, User.employee_id).where(
+    for uid, eid, last_login in await db.execute(select(User.id, User.employee_id, User.last_login_at).where(
             User.employee_id.in_([eid for group in groups.values() for eid in group]))):
-        accounts[eid].append(uid)
+        accounts[eid].append((uid, last_login))
     for count, recipients in groups.items():
         fields = {**values, "count": str(count).translate(DIGITS)}
         notice = Notice(
@@ -69,7 +69,8 @@ async def _publish(db, period, now):
             db, notice, deadline=period.end_date.replace(tzinfo=period.end_date.tzinfo or timezone.utc)
         )
         await remember(db, f"dispatch:notice:{notice.id}:publish", "start",
-                       [(uid, eid) for eid in recipients for uid in (accounts[eid] or [None])],
+                       [(uid, eid) for eid in recipients
+                        for uid, last_login in (accounts[eid] or [(None, None)]) if last_login is None],
                        notice_id=notice.id, period_id=period.id)
     period.start_notice_pending = False
     return sum(map(len, groups.values()))

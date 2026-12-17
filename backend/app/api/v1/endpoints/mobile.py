@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -94,6 +94,7 @@ async def register_device(payload: DeviceRegisterIn, request: Request, db: Async
 async def device_status(
     payload: DeviceStatusIn,
     request: Request,
+    background_tasks: BackgroundTasks,
     x_device_token: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
@@ -102,7 +103,7 @@ async def device_status(
         device = await svc.get_device_by_token(db, x_device_token, lock_status=True)
     except svc.DeviceAuthError as exc:
         raise HTTPException(401, detail=str(exc)) from exc
-    return await svc.update_device_status(db, device, payload, get_client_ip(request))
+    return await svc.update_device_status(db, device, payload, get_client_ip(request), background_tasks=background_tasks)
 
 
 @router.get("/widget/summary")

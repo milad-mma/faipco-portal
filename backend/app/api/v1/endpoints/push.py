@@ -10,9 +10,21 @@ from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.push import PushSubscriptionIn, UnsubscribeIn
-from app.services.push_service import PushService
+from app.services.push_service import PushService, ANDROID_LINK_GRACE
 from app.models.user_session import UserSession
 from sqlalchemy import select
+
+async def wake_android_web_backup(user_id, created_at):
+    # Re-check when auto-link grace ends. The queue is still scoped to the
+    # current live bindings and skips accepted/pending account deliveries.
+    import asyncio
+    from datetime import datetime, timezone
+    from app.services.push_dispatch import drain_ready_jobs
+    delay = (created_at + ANDROID_LINK_GRACE - datetime.now(timezone.utc)).total_seconds()
+    if delay > 0:
+        await asyncio.sleep(min(delay, ANDROID_LINK_GRACE.total_seconds()))
+    await drain_ready_jobs(user_id, [], [])
+
 
 router = APIRouter()
 settings = get_settings()
@@ -54,6 +66,8 @@ async def subscribe(
             # Fast path only. Durable records and their due times were committed
             # already; a worker exit here never loses an event.
             background_tasks.add_task(drain_ready_jobs, current_user.id, job_ids, oa_keys)
+            if session.client_app == "android":
+                background_tasks.add_task(wake_android_web_backup, current_user.id, session.created_at)
     else:
         await service.save_subscription(current_user.id, payload, session_id=session.id)
 

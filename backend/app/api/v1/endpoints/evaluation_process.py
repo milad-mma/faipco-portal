@@ -298,7 +298,8 @@ async def sync_alerts(db: AsyncSession = Depends(get_db), user: User = Depends(g
     """اعلان‌های نرسیدهٔ همین حساب را هنگام ورود بررسی و در صورت نیاز دوباره صف‌بندی می‌کند."""
     from app.services.evaluation_alerts import sync
     _require_employee(user)
-    return await sync(db, user)
+    await sync(db, user)
+    return []  # Older cached clients must not render an inbox either.
 
 
 @router.post("/alerts/{alert_id}/seen", status_code=204)
