@@ -50,7 +50,8 @@ async def test_release_time_and_distinct_recipients(db):
     assert "۲ نفر" in rows[1] and "۱ نفر" in rows[2] and rows[2] == rows[5]
     assert "۱۴۰۵/۰۱/۰۲ ساعت ۰۰:۱۵" in rows[1] and "۱۴۰۵/۰۱/۰۴" in rows[1]
     assert "فقط یک بار" in rows[1] and start.LINK in rows[1]
-    assert list(await db.scalars(select(PushDispatchJob.url))) == [start.PERSONNEL_URL]*2
+    assert all("](/my-performance?tab=personnel)" in body for body in rows.values())
+    assert list(await db.scalars(select(PushDispatchJob.url))) == ["/notices"] * 2
 
 
 @pytest.mark.asyncio

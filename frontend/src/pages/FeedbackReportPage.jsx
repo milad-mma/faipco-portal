@@ -35,6 +35,7 @@ import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ForumOutlinedIcon from "@mui/icons-material/ForumOutlined";
 import PillTabs from "../components/PillTabs";
 import AnonymousName from "../components/AnonymousName";
+import { maskFeedbackSender } from "../utils/feedbackIdentity";
 import FeedbackThread, {
   FEEDBACK_STATUS_COLORS,
   FEEDBACK_STATUS_LABELS,
@@ -85,7 +86,7 @@ export default function FeedbackReportPage() {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         {user?.is_superuser
           ? "همه پیام‌های سازمان — فرستنده همیشه قابل‌مشاهده است."
-          : "پیام‌های سایت(های) تحت مدیریت شما — پیام‌های ناشناس بدون فرستنده نمایش داده می‌شوند."}
+          : "پیام‌های سایت‌های تحت مدیریت شما"}
       </Typography>
 
       {/* تب‌ها فقط برای Admin (کاربر عادی فقط فهرست پیام‌ها را می‌بیند) */}
@@ -235,9 +236,9 @@ function FeedbackMessagesList({ canDelete }) {
   const senderOptions = useMemo(() => {
     if (!allMessages) return [];
     const map = new Map();
-    // فرستنده‌ای که پیامش را ناشناس فرستاده در این فهرست نمی‌آید تا نامش بی‌کلیک دیده نشود
+    // فقط نام‌های قابل نمایش بدون کلیک وارد فیلتر می‌شوند.
     for (const m of allMessages) {
-      if (m.sender_id && !m.is_anonymous_requested) map.set(m.sender_id, m.sender_name);
+      if (m.sender_id && m.sender_name && !maskFeedbackSender(m)) map.set(m.sender_id, m.sender_name);
     }
     return Array.from(map.entries());
   }, [allMessages]);
@@ -440,9 +441,7 @@ function FeedbackMessagesList({ canDelete }) {
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {/* نام واقعیِ فرستنده‌ای که درخواست ناشناس داشته (برای Admin، یا پیام حاوی الفاظ نامناسب) درجا
-                      نمایش داده نمی‌شود: «ناشناس» و فقط با کلیک عمدی آشکار می‌شود */}
-                    {m.sender_name && m.is_anonymous_requested ? (
+                    {m.sender_name && maskFeedbackSender(m) ? (
                       <AnonymousName name={m.sender_name} />
                     ) : (
                       m.sender_name || "ناشناس"
@@ -663,7 +662,7 @@ function FeedbackThreadDialog({ id, onClose, onUpdated }) {
                   sx={{ mb: 0.5 }}
                 >
                   <Typography variant="caption" fontWeight={700}>
-                    {m.sender_name && m.is_anonymous_requested ? (
+                    {m.sender_name && maskFeedbackSender(m) ? (
                       <AnonymousName name={m.sender_name} />
                     ) : (
                       m.sender_name || "ناشناس"
@@ -688,13 +687,12 @@ function FeedbackThreadDialog({ id, onClose, onUpdated }) {
               </Box>
               {m.can_reply && (
                 <Typography variant="caption" color="text.secondary">
-                  پاسخ شما با نام خودتان برای فرستنده نمایش داده می‌شود. هویت
-                  فرستنده‌ی ناشناس برای شما پنهان می‌ماند؛ از او نخواهید خودش را
-                  معرفی کند.
+                  پاسخ شما با نام خودتان برای فرستنده نمایش داده می‌شود.
+                  {maskFeedbackSender(m) && " از فرستندهٔ ناشناس نخواهید خودش را معرفی کند."}
                 </Typography>
               )}
               <FeedbackThread
-                hideSenderName={Boolean(m.is_anonymous_requested)}
+                hideSenderName={maskFeedbackSender(m)}
                 replies={thread.replies}
                 canReply={m.can_reply}
                 closed={closed}
@@ -845,7 +843,7 @@ function ProhibitedWordsManager() {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         اگر متن یک پیام حاوی هرکدام از این کلمات/عبارات باشد، آن پیام حتی اگر
         «ناشناس» ارسال شده باشد، هویت فرستنده‌اش برای دارنده مجوز مشاهده هم
-        آشکار می‌شود{revealEnabled === false ? " (فعلاً خاموش است)" : ""}.
+        بدون کلیک نمایش داده می‌شود{revealEnabled === false ? " (فعلاً خاموش است)" : ""}.
       </Typography>
 
       {error && (
