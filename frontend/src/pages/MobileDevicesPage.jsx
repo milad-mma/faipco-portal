@@ -1,3 +1,4 @@
+import { ReleaseNotesField } from "../components/AndroidReleaseNotes";
 import RetentionSettings from "../components/RetentionSettings";
 /**
  * پنل «اپ اندروید» (docs/android-app.md):
@@ -1055,15 +1056,9 @@ function SettingsTab() {
               inputProps={{ dir: "ltr" }}
             />
           </Stack>
-          <TextField
-            size="small"
-            label="تغییرات این نسخه (اختیاری)"
+          <ReleaseNotesField
             value={upload.notes}
-            onChange={(e) =>
-              setUpload((u) => ({ ...u, notes: e.target.value }))
-            }
-            multiline
-            minRows={2}
+            onChange={notes => setUpload(u => ({ ...u, notes }))}
           />
           {progress !== null && (
             <LinearProgress variant="determinate" value={progress} />
@@ -1125,7 +1120,7 @@ function SettingsTab() {
                     {fa(Math.round((r.file_size / 1048576) * 10) / 10)} MB
                   </TableCell>
                   <TableCell>{faDateTime(r.uploaded_at)}</TableCell>
-                  <TableCell sx={{ maxWidth: 240 }}>{r.notes || "—"}</TableCell>
+                  <TableCell sx={{ maxWidth: 240, whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{r.notes || "—"}</TableCell>
                   <TableCell>
                     <Button
                       size="small"

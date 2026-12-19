@@ -1,3 +1,4 @@
+import AndroidReleaseNotes from "../components/AndroidReleaseNotes";
 import { useEffect, useState } from "react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
@@ -56,6 +57,7 @@ export default function PublicAppDownloadPage() {
             نسخه‌ی {release.version_name}
             {sizeMb ? ` — ${sizeMb} مگابایت` : ""}
           </Typography>
+          <AndroidReleaseNotes notes={release.notes} />
           <Box>
             <Typography fontWeight={800} sx={{ mb: 1 }}>
               مراحل نصب
@@ -68,13 +70,6 @@ export default function PublicAppDownloadPage() {
               ))}
             </Stack>
           </Box>
-          {release.notes && (
-            <Alert severity="success" icon={false}>
-              <Typography variant="body2" sx={{ whiteSpace: "pre-line" }}>
-                {release.notes}
-              </Typography>
-            </Alert>
-          )}
         </Stack>
       )}
     </AuthPageShell>

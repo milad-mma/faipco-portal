@@ -1,3 +1,4 @@
+import AndroidReleaseNotes from "./AndroidReleaseNotes";
 /**
  * قفل‌های اپ اندروید (در Layout، فقط وقتی قابلیت اپ اندروید روشن است؛ docs/android-app.md):
  *
@@ -132,18 +133,7 @@ export default function MobileAppGate({ user }) {
   if (!active) return null;
 
   if (updateMode && (mandatory || !alreadyDismissed)) return (
-    <Dialog open onClose={dismiss} disableEscapeKeyDown={mandatory} fullWidth maxWidth="xs">
-      <DialogTitle>نسخهٔ جدید اپلیکیشن منتشر شد</DialogTitle>
-      <DialogContent>
-        <Typography>{mandatory
-          ? "برای ادامه استفاده از خدمات، لازم است اپلیکیشن را از طریق لینک زیر به آخرین نسخه به‌روزرسانی کنید."
-          : "لطفاً از طریق لینک زیر برنامه را به‌روزرسانی کنید."}</Typography>
-      </DialogContent>
-      <DialogActions>
-        <Button href={APK_DOWNLOAD_PATH} variant="contained">دریافت نسخهٔ {latest.version_name}</Button>
-        {!mandatory && <Button onClick={dismiss}>بعداً</Button>}
-      </DialogActions>
-    </Dialog>
+    <AndroidUpdateDialog latest={latest} mandatory={mandatory} dismiss={dismiss} />
   );
   if (browserLocked) {
     return (
@@ -208,4 +198,22 @@ export default function MobileAppGate({ user }) {
   }
 
   return null;
+}
+
+export function AndroidUpdateDialog({ latest, mandatory, dismiss }) {
+  return (
+    <Dialog open onClose={dismiss} disableEscapeKeyDown={mandatory} fullWidth maxWidth="xs">
+      <DialogTitle>نسخهٔ جدید اپلیکیشن منتشر شد</DialogTitle>
+      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 1.5, "& > *": { flexShrink: 0 } }}>
+        <Typography>{mandatory
+          ? "برای ادامه استفاده از خدمات، لازم است اپلیکیشن را از طریق لینک زیر به آخرین نسخه به‌روزرسانی کنید."
+          : "لطفاً از طریق لینک زیر برنامه را به‌روزرسانی کنید."}</Typography>
+        <AndroidReleaseNotes notes={latest.notes} />
+      </DialogContent>
+      <DialogActions>
+        <Button href={APK_DOWNLOAD_PATH} variant="contained">دریافت نسخهٔ <bdi dir="ltr" style={{ marginInlineStart: 5 }}>{latest.version_name}</bdi></Button>
+        {!mandatory && <Button onClick={dismiss}>بعداً</Button>}
+      </DialogActions>
+    </Dialog>
+  );
 }
