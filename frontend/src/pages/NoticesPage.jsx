@@ -1,3 +1,4 @@
+import NoticeContent from "../components/NoticeContent";
 /**
  * صفحه اطلاعیه‌های پرسنل با سه تب: «دریافتی»، «ارسالی» (فقط برای دارندگان مجوز ارسال) و «آرشیو».
  * هر اطلاعیه یک کارت بازشونده است (علامت‌گذاری خوانده‌شده، دانلود فیش حقوقی/کارکرد، آرشیو).
@@ -21,13 +22,9 @@ import {
   Typography,
 } from "@mui/material";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
-import AccessGateDialog from "../components/AccessGateDialog";
 import MailOutlineIcon from "@mui/icons-material/MailOutline";
 import DraftsOutlinedIcon from "@mui/icons-material/DraftsOutlined";
-import PictureAsPdfOutlinedIcon from "@mui/icons-material/PictureAsPdfOutlined";
 import AttachFileOutlinedIcon from "@mui/icons-material/AttachFileOutlined";
-import NoticeAttachments from "../components/NoticeAttachments";
-import LinkifiedText from "../components/LinkifiedText";
 import InboxOutlinedIcon from "@mui/icons-material/InboxOutlined";
 import SendOutlinedIcon from "@mui/icons-material/SendOutlined";
 import ArchiveOutlinedIcon from "@mui/icons-material/ArchiveOutlined";
@@ -35,15 +32,12 @@ import UnarchiveOutlinedIcon from "@mui/icons-material/UnarchiveOutlined";
 import {
   archiveNotice,
   fetchAvailableTargets,
-  fetchMyAttendanceCardBlob,
   fetchMyNotices,
-  fetchMyPayrollReceiptBlob,
   fetchSentByMe,
   markNoticeRead,
   unarchiveNotice,
 } from "../api/notices";
 import NoticeReportTable from "../components/NoticeReportTable";
-import { openReceiptBrowserPrint } from "../services/receiptBrowserPrint";
 
 // برچسب و رنگ نشان اولویت هر اطلاعیه
 const PRIORITY_LABELS = {
@@ -67,96 +61,6 @@ const TABS = [
   { key: "sent", label: "ارسالی", icon: <SendOutlinedIcon fontSize="small" /> },
   { key: "archive", label: "آرشیو", icon: <ArchiveOutlinedIcon fontSize="small" /> },
 ];
-
-/**
- * یک Blob را با نام فایل داده‌شده دانلود می‌کند (لینک موقت با خصیصه download).
- * این روش به‌جای window.open استفاده می‌شود چون در PWA نصب‌شده (Standalone) تب جدیدی
- * برای نمایش PDF وجود ندارد؛ فایل مستقیماً در پوشه Download دستگاه ذخیره می‌شود.
- * URL موقت پس از ۶۰ ثانیه آزاد می‌شود.
- */
-function triggerBlobDownload(blob, filename) {
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  try {
-    // Browser extensions/download managers can take over the link and even throw
-    // after receiving the file. This does not indicate an API/PDF failure.
-    link.click();
-  } catch (error) {
-    console.warn("Receipt download handed to browser or download manager:", error?.name || "unknown");
-  } finally {
-    document.body.removeChild(link);
-    setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
-  }
-}
-
-// فیش حقوقی کاربر برای یک اطلاعیه را دانلود می‌کند.
-// ورودی: شناسه اطلاعیه، setter پیام خطا و تابعی برای باز کردن دیالوگ پیش‌نیاز دسترسی (در پاسخ ۴۰۳)
-async function downloadPayrollReceipt(noticeId, setDownloadError, onGateBlocked) {
-  setDownloadError("");
-  try {
-    const blob = await fetchMyPayrollReceiptBlob(noticeId);
-    triggerBlobDownload(blob, `فیش-حقوقی-${noticeId}.pdf`);
-  } catch (err) {
-    // ۴۰۳ یعنی پیش‌نیاز دسترسی انجام نشده؛ به‌جای پیام خطای عمومی، دیالوگ راهنما باز می‌شود
-    if (err.response?.status === 403) {
-      // پیام سرور پاس داده می‌شود؛ اگر سرور دلیلی نداد null (نه رشته خالی) فرستاده می‌شود
-      // تا دیالوگ متن عمومی و بدون عدد نشان دهد
-      onGateBlocked?.(err.response?.data?.detail || null);
-      return;
-    }
-    setDownloadError(
-      err.response?.status === 404
-        ? "فیشی برای شما در این اطلاعیه یافت نشد."
-        : !err.response
-          ? "وضعیت دانلود در مرورگر مشخص نیست. اگر دانلودمنیجر فایل را دریافت کرده، نیازی به اقدام نیست؛ در غیر این صورت دوباره تلاش کنید."
-          : "دانلود فیش با خطا مواجه شد."
-    );
-  }
-}
-
-// فیش کارکرد کاربر برای یک اطلاعیه را دانلود می‌کند؛ ورودی‌ها و رفتار خطا مانند downloadPayrollReceipt
-async function downloadAttendanceCard(noticeId, setDownloadError, onGateBlocked) {
-  setDownloadError("");
-  try {
-    const blob = await fetchMyAttendanceCardBlob(noticeId);
-    triggerBlobDownload(blob, `فیش-کارکرد-${noticeId}.pdf`);
-  } catch (err) {
-    // ۴۰۳ یعنی پیش‌نیاز دسترسی انجام نشده؛ به‌جای پیام خطای عمومی، دیالوگ راهنما باز می‌شود
-    if (err.response?.status === 403) {
-      // پیام سرور پاس داده می‌شود؛ اگر سرور دلیلی نداد null (نه رشته خالی) فرستاده می‌شود
-      // تا دیالوگ متن عمومی و بدون عدد نشان دهد
-      onGateBlocked?.(err.response?.data?.detail || null);
-      return;
-    }
-    setDownloadError(
-      err.response?.status === 404
-        ? "فیشی برای شما در این اطلاعیه یافت نشد."
-        : !err.response
-          ? "وضعیت دانلود در مرورگر مشخص نیست. اگر دانلودمنیجر فایل را دریافت کرده، نیازی به اقدام نیست؛ در غیر این صورت دوباره تلاش کنید."
-          : "دانلود فیش با خطا مواجه شد."
-    );
-  }
-}
-
-// Method 1: same browser print/save approach as office automation.
-async function browserPrintReceipt(noticeId, kind, setDownloadError, onGateBlocked) {
-  setDownloadError("");
-  try {
-    await openReceiptBrowserPrint(noticeId, kind);
-  } catch (err) {
-    if (err.response?.status === 403) {
-      onGateBlocked?.(err.response?.data?.detail || null);
-      return;
-    }
-    setDownloadError(err.message === "POPUP_BLOCKED"
-      ? "مرورگر پنجره پیش‌نمایش را مسدود کرده است. اجازه باز شدن پنجره را بدهید یا از روش جایگزین استفاده کنید."
-      : err.response?.status === 404 ? "فیشی برای شما در این اطلاعیه یافت نشد."
-      : "آماده‌سازی پیش‌نمایش چاپ با خطا مواجه شد. می‌توانید از دانلود جایگزین استفاده کنید.");
-  }
-}
 
 // نشان گرد اولویت اطلاعیه؛ ورودی: priority (low/normal/high/urgent، پیش‌فرض normal)
 function PriorityBadge({ priority }) {
@@ -188,24 +92,13 @@ function PriorityBadge({ priority }) {
  * ورودی: notice، onOpened (پس از اولین باز شدنِ اطلاعیه خوانده‌نشده)، onArchiveChange (پس از آرشیو/بازگردانی)
  * و isArchiveView. شامل متن، دکمه دانلود فیش، اطلاعات فرستنده و دکمه آرشیو است.
  */
-const ReceivedNoticeCard = memo(function ReceivedNoticeCard({ notice, onOpened, onArchiveChange, isArchiveView }) {
+const ReceivedNoticeCard = memo(function ReceivedNoticeCard({ notice, onOpened, onArchiveChange, isArchiveView, onUnreadClose, onUnreadOpen }) {
   const [expanded, setExpanded] = useState(false);
-  const [downloadError, setDownloadError] = useState("");
+  const expandedNow = useRef(false);
+  const readPending = useRef(false);
+  const [readError, setReadError] = useState(false);
   const [archiveBusy, setArchiveBusy] = useState(false);  // درخواست آرشیو/بازگردانی در جریان است
-  // وضعیت دیالوگ پیش‌نیاز دسترسی: پیام ۴۰۳ خود سرور نگه داشته می‌شود تا دیالوگ همان دلیل
-  // و تعداد واقعی را نشان دهد. «باز بودن» از «متن پیام» جداست، چون null در gateMessage
-  // یعنی «سرور متنی نداد» و دیالوگ باید در این حالت هم باز شود.
-  const [gateOpen, setGateOpen] = useState(false);
-  const [gateMessage, setGateMessage] = useState(null);
-
-  // دیالوگ پیش‌نیاز دسترسی را با پیام سرور (یا null برای متن عمومی) باز می‌کند
-  function openGate(message) {
-    setGateMessage(message || null);
-    setGateOpen(true);
-  }
   const isUnread = !notice.is_read;
-  const isPayroll = notice.notice_type === "payroll";
-  const isAttendanceCard = notice.notice_type === "attendance_card";
   const typeMeta = NOTICE_TYPE_META[notice.notice_type];  // برای اطلاعیه‌های عادی undefined است
 
   // باز/بسته کردن کارت؛ اولین باز شدن اطلاعیه خوانده‌نشده آن را در سرور «خوانده‌شده» ثبت می‌کند.
@@ -214,12 +107,16 @@ const ReceivedNoticeCard = memo(function ReceivedNoticeCard({ notice, onOpened, 
   function handleToggle() {
     const opening = !expanded;
     setExpanded(opening);
-    if (opening && isUnread) {
-      const noticeId = notice.id;
-      setTimeout(() => {
-        markNoticeRead(noticeId).catch(() => {});
-        onOpened?.(noticeId);
-      }, 350);
+    expandedNow.current = opening;
+    if (opening) onUnreadOpen?.(notice.id);
+    if (!opening && !readPending.current) onUnreadClose?.(notice.id, !isUnread);
+    if (opening && isUnread && !readPending.current) {
+      readPending.current = true;
+      setReadError(false);
+      markNoticeRead(notice.id).then(() => {
+        onOpened?.(notice.id);
+        if (!expandedNow.current) onUnreadClose?.(notice.id, true);
+      }).catch(() => { setReadError(true); if (!expandedNow.current) onUnreadClose?.(notice.id, false); }).finally(() => { readPending.current = false; });
     }
   }
 
@@ -241,6 +138,7 @@ const ReceivedNoticeCard = memo(function ReceivedNoticeCard({ notice, onOpened, 
 
   return (
     <Card variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
+      {readError && <Alert severity="warning">ثبت مطالعه انجام نشد. برای تلاش دوباره کارت را ببندید و باز کنید.</Alert>}
       <Box
         onClick={handleToggle}
         sx={{
@@ -316,87 +214,7 @@ const ReceivedNoticeCard = memo(function ReceivedNoticeCard({ notice, onOpened, 
       {/* unmountOnExit: متن (با لینک‌ها) و پیوست‌ها فقط وقتی کارت باز است رندر می‌شوند، نه برای همه‌ی کارت‌های بسته */}
       <Collapse in={expanded} unmountOnExit>
         <Box sx={{ px: 2, pb: 2 }}>
-          {notice.body && (
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{
-                mb: isPayroll || isAttendanceCard ? 1.5 : 0,
-                whiteSpace: "pre-line",
-                wordBreak: "break-word",
-              }}
-            >
-              <LinkifiedText text={notice.body} />
-            </Typography>
-          )}
-          {/* پیوست‌های تصویر/PDF؛ فقط لینک، فایل با کلیک گرفته می‌شود */}
-          <NoticeAttachments items={notice.attachment_items} />
-          {/* دانلود فیش حقوقی (اگر برای این کاربر فیشی در اطلاعیه وجود دارد) */}
-          {isPayroll && (
-            <>
-              {notice.has_my_payroll_receipt ? (
-                <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-                <Button size="small" variant="contained" onClick={(e) => {
-                  e.stopPropagation();
-                  browserPrintReceipt(notice.id, "payroll", setDownloadError, openGate);
-                }}>چاپ / ذخیره PDF (مرورگر)</Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  startIcon={<PictureAsPdfOutlinedIcon />}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    downloadPayrollReceipt(notice.id, setDownloadError, openGate);
-                  }}
-                >
-                  دانلود PDF (روش جایگزین)
-                </Button>
-                </Stack>
-              ) : (
-                <Typography variant="caption" color="text.secondary">
-                  فیشی برای شما در این اطلاعیه یافت نشد.
-                </Typography>
-              )}
-              {downloadError && (
-                <Alert severity="error" sx={{ mt: 1 }}>
-                  {downloadError}
-                </Alert>
-              )}
-            </>
-          )}
-          {/* دانلود فیش کارکرد (اگر برای این کاربر کارتی در اطلاعیه وجود دارد) */}
-          {isAttendanceCard && (
-            <>
-              {notice.has_my_attendance_card ? (
-                <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-                <Button size="small" variant="contained" onClick={(e) => {
-                  e.stopPropagation();
-                  browserPrintReceipt(notice.id, "attendance", setDownloadError, openGate);
-                }}>چاپ / ذخیره PDF (مرورگر)</Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  startIcon={<PictureAsPdfOutlinedIcon />}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    downloadAttendanceCard(notice.id, setDownloadError, openGate);
-                  }}
-                >
-                  دانلود PDF (روش جایگزین)
-                </Button>
-                </Stack>
-              ) : (
-                <Typography variant="caption" color="text.secondary">
-                  کارتی برای شما در این اطلاعیه یافت نشد.
-                </Typography>
-              )}
-              {downloadError && (
-                <Alert severity="error" sx={{ mt: 1 }}>
-                  {downloadError}
-                </Alert>
-              )}
-            </>
-          )}
+          <NoticeContent notice={notice} />
           <Stack
             spacing={1}
             sx={{ mt: 1.5, pt: 1.5, borderTop: "1px solid", borderColor: "divider" }}
@@ -430,13 +248,6 @@ const ReceivedNoticeCard = memo(function ReceivedNoticeCard({ notice, onOpened, 
         </Box>
       </Collapse>
 
-      {/* دیالوگ پیش‌نیاز دسترسی: وقتی سرور برای دانلود فیش ۴۰۳ می‌دهد باز می‌شود و
-          راه رفع را نشان می‌دهد. */}
-      <AccessGateDialog
-        open={gateOpen}
-        message={gateMessage}
-        onClose={() => setGateOpen(false)}
-      />
     </Card>
   );
 });
@@ -446,14 +257,20 @@ function noop() {}
 
 // کامپوننت اصلی صفحه؛ تب فعال، فهرست‌های دریافتی/آرشیو و صفحه‌بندی آن‌ها را مدیریت می‌کند
 export default function NoticesPage() {
-  const { user } = useAuth();
   const [searchParams] = useSearchParams();
+  const type = searchParams.get("type");
+  const unreadOnly = !type && searchParams.get("unread") === "1";
+  return <NoticeList key={JSON.stringify([type, unreadOnly])} typeFilter={type} unreadOnly={unreadOnly} />;
+}
+
+function NoticeList({ typeFilter, unreadOnly }) {
+  const { user } = useAuth();
+  const requestId = useRef(0);
   // اگر با ?type=payroll یا ?type=attendance_card باز شود (از دکمه‌های
   // «فیش حقوقی»/«فیش کارکرد» در داشبورد شخصی)، فقط همان نوع فیلتر می‌شود
   // و تب‌های ارسالی/آرشیو مخفی می‌شوند — چون در آن حالت این یک نمای
   // اختصاصی («فقط فیش‌های من») است، نه صفحه کامل اطلاعیه‌ها.
-  const typeFilter = searchParams.get("type");
-  const isFilteredView = typeFilter === "payroll" || typeFilter === "attendance_card";
+  const isFilteredView = unreadOnly || typeFilter === "payroll" || typeFilter === "attendance_card";
 
   const [tab, setTab] = useState("received");
   const [notices, setNotices] = useState(null);
@@ -469,8 +286,15 @@ export default function NoticesPage() {
 
   // یک صفحه از اطلاعیه‌های دریافتی (با فیلتر نوع در نمای اختصاصی) را بارگذاری می‌کند
   function loadNotices(page = noticesPage) {
-    fetchMyNotices({ page, pageSize: NOTICES_PAGE_SIZE, noticeType: typeFilter || undefined })
+    const serial = ++requestId.current;
+    fetchMyNotices({ page, pageSize: NOTICES_PAGE_SIZE, noticeType: typeFilter || undefined,
+      unreadOnly, archived: unreadOnly ? "all" : undefined })
       .then((data) => {
+        if (serial !== requestId.current) return;
+        if (unreadOnly && page > 1 && data?.items?.length === 0) {
+          const last = Math.max(1, Math.ceil((data.total || 0) / NOTICES_PAGE_SIZE));
+          if (last < page) { setNoticesPage(last); loadNotices(last); return; }
+        }
         if (!Array.isArray(data?.items)) {
           setListError("ساختار پاسخ اطلاعیه‌ها معتبر نیست. صفحه را دوباره بارگذاری کنید.");
           setNotices([]);
@@ -482,6 +306,7 @@ export default function NoticesPage() {
         setNoticesTotal(Number.isFinite(data.total) ? data.total : data.items.length);
       })
       .catch(() => {
+        if (serial !== requestId.current) return;
         setListError("دریافت اطلاعیه‌ها با خطا مواجه شد.");
         setNotices([]);
       });
@@ -532,6 +357,7 @@ export default function NoticesPage() {
     if (!("serviceWorker" in navigator)) return;
     function handleMessage(event) {
       if (event.data?.type === "faipco-notice-push") {
+        if (unreadOnly && reading.current.size) { reloadAfterReading.current = true; return; }
         setNoticesPage(1);
         loadNotices(1);
         if (tab === "sent") setSentReloadKey((k) => k + 1);
@@ -572,6 +398,7 @@ export default function NoticesPage() {
   // به‌جای تغییر محلی state، هر دو فهرست «دریافتی» و «آرشیو» از سرور دوباره خوانده می‌شوند
   // (ابتدا فهرست تب فعال) تا با جابه‌جایی بین تب‌ها هر دو به‌روز باشند.
   function handleArchiveChange() {
+    if (unreadOnly) { reading.current.clear(); loadNotices(noticesPage); return; }
     if (tab === "archive") {
       loadArchived(archivedPage);
       loadNotices(noticesPage);
@@ -586,7 +413,21 @@ export default function NoticesPage() {
   archiveChangeRef.current = handleArchiveChange;
   const stableArchiveChange = useCallback((id) => archiveChangeRef.current(id), []);
 
-  const pageTitle = isFilteredView ? NOTICE_TYPE_META[typeFilter].label : "اطلاعیه‌ها";  // در نمای اختصاصی، عنوان نوع فیش
+  const reading = useRef(new Set());
+  const reloadAfterReading = useRef(false);
+  const openUnread = useCallback((id) => { reading.current.add(id); }, []);
+  const closeUnread = useCallback((id, read) => {
+    if (!reading.current.delete(id)) return;
+    if (read) {
+      reloadAfterReading.current = true;
+      setNotices((items) => items?.filter((item) => item.id !== id));
+    }
+    if (!reading.current.size && reloadAfterReading.current) {
+      reloadAfterReading.current = false;
+      loadNotices(noticesPage);
+    }
+  }, [noticesPage]);
+  const pageTitle = unreadOnly ? "اطلاعیه‌های خوانده‌نشده" : isFilteredView ? NOTICE_TYPE_META[typeFilter].label : "اطلاعیه‌ها";  // در نمای اختصاصی، عنوان نوع فیش
 
   return (
     <Box sx={{ maxWidth: { xs: "100%", md: 1100 }, mx: "auto" }}>
@@ -597,6 +438,7 @@ export default function NoticesPage() {
         <Typography variant="h5" fontWeight={800}>
           {pageTitle}
         </Typography>
+        {unreadOnly && <Button component={RouterLink} to="/notices">همه اطلاعیه‌ها</Button>}
         {canCreateAnything && !isFilteredView && (
           <Button
             variant="contained"
@@ -663,7 +505,7 @@ export default function NoticesPage() {
               {notices.length === 0 && (
                 <Card variant="outlined" sx={{ p: 4, borderRadius: 2, textAlign: "center" }}>
                   <Typography variant="body2" color="text.secondary">
-                    {isFilteredView
+                    {unreadOnly ? "همه اطلاعیه‌ها را خوانده‌اید." : isFilteredView
                       ? "اطلاعیه‌ای از این نوع برای شما ثبت نشده است."
                       : "در حال حاضر اطلاعیه‌ای برای شما ثبت نشده است."}
                   </Typography>
@@ -674,6 +516,8 @@ export default function NoticesPage() {
                   key={notice.id}
                   notice={notice}
                   onOpened={handleMarkedRead}
+                  onUnreadOpen={unreadOnly ? openUnread : undefined}
+                  onUnreadClose={unreadOnly ? closeUnread : undefined}
                   onArchiveChange={stableArchiveChange}
                 />
               ))}
@@ -685,6 +529,8 @@ export default function NoticesPage() {
                 count={Math.ceil(noticesTotal / NOTICES_PAGE_SIZE)}
                 page={noticesPage}
                 onChange={(_, value) => {
+                  reading.current.clear();
+                  reloadAfterReading.current = false;
                   setNoticesPage(value);
                   loadNotices(value);
                 }}

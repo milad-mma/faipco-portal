@@ -1,3 +1,4 @@
+import { Link as RouterLink } from "react-router-dom";
 /**
  * داشبورد شخصی پرسنل (برخلاف DashboardPage.jsx که آمار سراسری مخصوص Admin است).
  * شامل: کارت پروفایل (با عکس پرسنلی)، تردد امروز از «گزارش تردد ماهانه»، شمارنده اطلاعیه‌های
@@ -450,7 +451,7 @@ export default function PersonalDashboardPage() {
         {/* کارت شمارنده اطلاعیه‌های خوانده‌نشده؛ کلیک به صفحه اطلاعیه‌ها می‌رود */}
         <Card
           variant="outlined"
-          onClick={() => navigate("/notices")}
+          onClick={() => navigate("/notices?unread=1")}
           sx={{
             flex: 1,
             borderRadius: 2,
@@ -679,7 +680,7 @@ export default function PersonalDashboardPage() {
                 sx={{ fontSize: 10, height: 20, cursor: "pointer" }}
               />
             </Stack>
-            {/* فهرست اطلاعیه‌های اخیر: دسکتاپ ۱۰ و موبایل ۵ مورد؛ کلیک روی هر مورد به صفحه اطلاعیه‌ها می‌رود */}
+            {/* فهرست اطلاعیه‌های اخیر: دسکتاپ ۱۰ و موبایل ۵ مورد؛ کلیک روی هر مورد همان اطلاعیه را باز می‌کند */}
             {recentNotices === null ? (
               <Typography variant="caption" color="text.secondary">
                 در حال بارگذاری...
@@ -706,8 +707,9 @@ export default function PersonalDashboardPage() {
                       justifyContent="space-between"
                       alignItems="center"
                       spacing={1}
-                      onClick={() => navigate("/notices")}
-                      sx={{ cursor: "pointer" }}
+                      component={RouterLink}
+                      to={`/notices/${n.id}`}
+                      sx={{ cursor: "pointer", color: "inherit", textDecoration: "none", "&:hover": { color: "primary.main" } }}
                     >
                       <Stack
                         direction="row"

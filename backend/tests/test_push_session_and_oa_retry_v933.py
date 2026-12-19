@@ -296,7 +296,7 @@ async def test_notice_dispatch_insert_is_idempotent_and_does_not_commit():
     assert "ON CONFLICT (key) DO NOTHING" in str(statements[0])
     assert statements[0].params["key"] == statements[1].params["key"] == "dispatch:notice:269:publish"
     assert statements[0].params["next_attempt_at"] == notice.publish_at
-    assert statements[0].params["url"] == "/notices?type=payroll"
+    assert statements[0].params["url"] == "/notices/269"
     await dispatch.enqueue_notice_push(Db(), notice, user_ids={22}, resend=True)
     assert statements[2].params["key"] != statements[0].params["key"]
     assert statements[2].params["user_ids"] == [22]

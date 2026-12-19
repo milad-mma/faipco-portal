@@ -26,7 +26,7 @@ export default function AccessGateNotice({ status, feature }) {
         <Button
           color="inherit"
           size="small"
-          onClick={() => navigate(isNotices ? "/notices" : "/my-performance?tab=1")}
+          onClick={() => navigate(isNotices ? "/notices?unread=1" : "/my-performance?tab=1")}
         >
           {isNotices ? "مشاهده اطلاعیه‌ها" : "انجام ارزیابی‌ها"}
         </Button>

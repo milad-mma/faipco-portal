@@ -15,7 +15,7 @@ from app.models.push_dispatch import EvaluationAlert as Alert, PushDispatchJob a
 from app.models.user import User
 from app.services.push_dispatch import dispatch_origin, enqueue_event_push, utcnow
 
-ROUTES = {"start": "/notices", "result": "/my-performance", "reminder": "/my-performance?tab=personnel"}
+ROUTES = {"result": "/my-performance", "reminder": "/my-performance?tab=personnel"}
 LABELS = {"start": "اطلاعیهٔ شروع ارزیابی عملکرد", "result": "نتیجهٔ ارزیابی عملکرد",
           "reminder": "یادآوری ارزیابی پرسنل"}
 
@@ -83,7 +83,7 @@ async def valid_items(db, user, alerts, now):
         items[a.id] = dict(id=a.id, title=LABELS[a.kind], created_at=a.created_at, historical=historical,
                            period="، ".join(periods[p].title for p in sorted(ids & periods.keys())
                                            if a.kind == "result" or p in assigned),
-                           url=ROUTES[a.kind])
+                           url=f"/notices/{a.notice_id}" if a.kind == "start" else ROUTES[a.kind])
     return items
 
 
@@ -147,6 +147,6 @@ async def sync(db, user):
         body = f"پیام قبلی · {LABELS[alert.kind]} · {day}"
         if items[alert.id]["historical"]:
             body += " · نیازی به اقدام نیست"
-        await enqueue_event_push(db, {user.id}, ROUTES[alert.kind], body, event_key=alert.retry_key)
+        await enqueue_event_push(db, {user.id}, items[alert.id]["url"], body, event_key=alert.retry_key)
     await db.commit()
     return list(items.values())

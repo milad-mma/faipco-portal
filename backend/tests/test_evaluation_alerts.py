@@ -25,11 +25,11 @@ async def test_expired_opening_login_retry_is_personal_and_idempotent(db):
     job.status = "expired"
     await db.commit()
     entries = await inbox.sync(db, user)
-    assert len(entries) == 1 and entries[0]["url"] == "/notices"
+    assert len(entries) == 1 and entries[0]["url"] == f"/notices/{row.notice_id}"
     key = row.retry_key
     assert key and key != job.key
     retry = await db.scalar(select(inbox.Job).where(inbox.Job.key == key))
-    assert retry.user_ids == [11]
+    assert retry.user_ids == [11] and retry.url == entries[0]["url"]
     assert await restrict_delivery_audience(db, retry, {11,12}, inbox.utcnow()) == {11}
     await inbox.sync(db,user)
     assert row.retry_key == key
@@ -87,7 +87,7 @@ async def test_reminders_after_login_and_account_isolation(db,monkeypatch):
         task = await db.scalar(select(inbox.Job).where(inbox.Job.key==event.source_key))
         task.status = "expired"
     await db.commit()
-    assert {e["url"] for e in await inbox.sync(db,user)} == {"/notices","/my-performance?tab=personnel"}
+    assert {e["url"] for e in await inbox.sync(db,user)} == {f"/notices/{next(a.notice_id for a in pending if a.kind == 'start')}","/my-performance?tab=personnel"}
     user.employee_id=3
     await db.commit()
     assert not await inbox.sync(db,user)
@@ -145,7 +145,7 @@ async def test_first_login_after_opening_reminder_and_result(db, monkeypatch):
     await db.commit()
     entries=await inbox.sync(db,first)
     assert len(entries)==3 and all(a.user_id==first.id and a.retry_key for a in rows)
-    assert {e["url"] for e in entries} == set(inbox.ROUTES.values())
+    assert {e["url"] for e in entries} == {f"/notices/{next(a.notice_id for a in rows if a.kind == 'start')}", "/my-performance", "/my-performance?tab=personnel"}
     assert len(await inbox.sync(db,first))==3
     assert await db.scalar(select(func.count(inbox.Job.id)).where(inbox.Job.key.like("%:catchup"))) == 3
 
@@ -179,7 +179,8 @@ async def test_prior_login_uses_standard_dispatch_only(db):
     await db.execute(update(start.User).values(last_login_at=NOW - timedelta(days=1)))
     await start.publish_due(db, NOW)
     assert not await db.scalar(select(inbox.Alert))
-    assert list(await db.scalars(select(inbox.Job.url))) == ["/notices"] * 2
+    jobs = list(await db.scalars(select(inbox.Job)))
+    assert len(jobs) == 2 and all(job.url == f"/notices/{job.notice_id}" for job in jobs)
 
 
 @pytest.mark.asyncio

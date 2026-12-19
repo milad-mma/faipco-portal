@@ -184,7 +184,7 @@ async def enqueue_notice_push(db, notice: Notice, *, user_ids: set[int] | None =
     kind = getattr(notice.notice_type, "value", notice.notice_type) or "normal"
     priority = getattr(notice.priority, "value", notice.priority) or "normal"
     key = f"dispatch:notice:{notice.id}:{uuid4().hex if resend else 'publish'}"
-    url = f"/notices?type={kind}" if kind in ("payroll", "attendance_card") else "/notices"
+    url = f"/notices/{notice.id}"
     stmt = insert(PushDispatchJob).values(
         key=key, origin=dispatch_origin(), notice_id=notice.id,
         user_ids=sorted(user_ids) if user_ids is not None else None,

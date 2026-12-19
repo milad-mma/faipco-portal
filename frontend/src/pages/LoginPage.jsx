@@ -96,6 +96,8 @@ export default function LoginPage() {
   // client.js پس از باطل شدن نشست این دستگاه (ورود دستگاه جدید، خروج از راه دور، تغییر رمز) با
   // ?reason=signed_out به اینجا می‌فرستد تا کاربر بداند چرا دوباره باید وارد شود
   const [searchParams] = useSearchParams();
+  const notice = searchParams.get("notice");
+  const destination = /^[1-9]\d{0,9}$/.test(notice || "") ? "/notices/" + notice : "/";
   const signedOutRemotely = searchParams.get("reason") === "signed_out";
 
   const [username, setUsername] = useState(
@@ -160,9 +162,9 @@ export default function LoginPage() {
     // که با توکن موجود خودکار دوباره تأیید می‌شود؛ AuthContext)، بدون نیاز به ورود
     // مجدد همان لحظه به صفحه اصلی هدایت می‌شود.
     if (user) {
-      navigate("/", { replace: true });
+      navigate(destination, { replace: true });
     }
-  }, [user, navigate]);
+  }, [user, navigate, destination]);
 
   useEffect(() => {
     // دریافت شماره نسخه برنامه؛ خطا (مثلاً در دسترس نبودن Backend) بی‌صدا نادیده گرفته
@@ -240,7 +242,7 @@ export default function LoginPage() {
         enablePushNotifications().catch(() => {});
       }
 
-      navigate("/", { replace: true });
+      navigate(destination, { replace: true });
     } catch (err) {
       // اگر IP کاربر خارج از رنج‌های مجاز باشد (۴۰۳)، به‌جای هشدار معمولی
       // بالای فرم، یک Dialog جدا و پررنگ نشان می‌دهیم — چون این خطا با بقیه

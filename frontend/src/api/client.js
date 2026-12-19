@@ -243,7 +243,8 @@ apiClient.interceptors.response.use(
           setDevicePushEnabled(false).catch(() => {})).catch(() => {});
         localStorage.removeItem("access_token");
         localStorage.removeItem("refresh_token");
-        window.location.href = "/login?reason=signed_out";
+        const noticeId = /^\/notices\/([1-9]\d{0,9})\/?$/.exec(window.location.pathname)?.[1];
+        window.location.href = "/login?reason=signed_out" + (noticeId ? "&notice=" + noticeId : "");
       }
       return Promise.reject(refreshError);
     } finally {

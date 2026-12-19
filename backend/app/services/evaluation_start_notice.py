@@ -64,7 +64,7 @@ async def _publish(db, period, now):
         await db.flush()
         db.add_all(NoticeTarget(notice_id=notice.id, target_type=NoticeTargetType.employee, target_id=eid)
                    for eid in recipients)
-        # Open the notice inbox like other notices. The evaluation link belongs in the body.
+        # Open this specific notice. The evaluation link belongs in the body.
         await enqueue_notice_push(
             db, notice, deadline=period.end_date.replace(tzinfo=period.end_date.tzinfo or timezone.utc)
         )

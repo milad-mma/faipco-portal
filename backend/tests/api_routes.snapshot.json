@@ -1,5 +1,5 @@
 {
-  "count": 599,
+  "count": 600,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -244,6 +244,7 @@
     "GET /api/v1/notices/sent-by-me",
     "GET /api/v1/notices/site-report",
     "GET /api/v1/notices/stats-summary",
+    "GET /api/v1/notices/{notice_id:int}",
     "GET /api/v1/notices/{notice_id}/attendance-card/mine",
     "GET /api/v1/notices/{notice_id}/attendance-card/mine/print-data",
     "GET /api/v1/notices/{notice_id}/payroll/mine",

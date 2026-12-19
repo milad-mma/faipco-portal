@@ -32,7 +32,9 @@ from datetime import datetime, timezone
 import asyncio
 import logging
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, literal
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, undefer
 
@@ -78,14 +80,6 @@ class NoticePermissionError(Exception):
 
 # فیش حقوقی و فیش کارکرد در «اطلاعیه‌ها» نمی‌آیند؛ هرکدام صفحه‌ی کارت خودش را در داشبورد پرسنل دارد
 RECEIPT_NOTICE_TYPES = (NoticeType.payroll, NoticeType.attendance_card)
-
-
-def notice_push_url(notice_type) -> str:
-    """مقصد کلیک روی اعلان: فیش حقوقی/کارکرد ← صفحه‌ی کارت خودش؛ بقیه ← اطلاعیه‌ها."""
-    value = getattr(notice_type, "value", notice_type)
-    if value in ("payroll", "attendance_card"):
-        return f"/notices?type={value}"
-    return "/notices"
 
 
 async def send_publish_notifications(notice_id: int) -> None:
@@ -422,8 +416,9 @@ class NoticeService:
                 base_filters = (*base_filters, Notice.id.not_in(archived_subquery))
 
         # تعداد کل و تعداد خوانده‌نشده با همان فیلترها
-        count_stmt = select(func.count()).select_from(Notice).where(*base_filters)
-        total = (await self.db.execute(count_stmt)).scalar_one()
+        if not unread_only:
+            count_stmt = select(func.count()).select_from(Notice).where(*base_filters)
+            total = (await self.db.execute(count_stmt)).scalar_one()
 
         read_subquery = select(NoticeRead.notice_id).where(NoticeRead.user_id == user.id)
         unread_stmt = (
@@ -440,7 +435,7 @@ class NoticeService:
             select(Notice)
             .options(selectinload(Notice.targets))
             .where(*base_filters)
-            .order_by(Notice.created_at.desc())
+            .order_by(Notice.created_at.desc(), Notice.id.desc())
             .limit(page_size)
             .offset((page - 1) * page_size)
         )
@@ -716,7 +711,8 @@ class NoticeService:
 
     # ---------- ثبت مشاهده ----------
 
-    async def _reaches_user(self, notice_id: int, user: User) -> bool:
+    @staticmethod
+    def _recipient_filters(notice_id: int, user: User):
         """
         آیا این اطلاعیه (منتشرشده، حذف‌نشده، در بازه‌ی اعتبار) به این کاربر می‌رسد؟ — همان قواعد مخاطب list_for_user
         (همه / سایت / واحد / خودِ پرسنل / نقش + «بعد از پیوستن پرسنل»)، ولی در یک کوئری با Subquery به‌جای خواندن
@@ -748,6 +744,10 @@ class NoticeService:
             # پرسنل اطلاعیه‌های پیش از ورودش را نمی‌بیند (بدون رکورد Employee: بدون این محدودیت، مثل list_for_user)
             filters.append(or_(joined_at.is_(None), func.coalesce(Notice.publish_at, Notice.created_at) >= joined_at))
         filters.append(Notice.id.in_(select(NoticeTarget.notice_id).where(or_(*target_conditions))))
+        return filters
+
+    async def _reaches_user(self, notice_id: int, user: User) -> bool:
+        filters = self._recipient_filters(notice_id, user)
         result = await self.db.execute(select(Notice.id).where(*filters).limit(1))
         return result.scalar_one_or_none() is not None
 
@@ -925,20 +925,55 @@ class NoticeService:
             return None
         return attachment
 
+    async def received_notice(self, notice_id: int, user: User) -> NoticeOut | None:
+        """One recipient-scoped query, without recipient lists, counts or file payloads."""
+        from app.models.attendance_card_receipt import AttendanceCardReceipt
+        sender = aliased(Employee)
+        def mine(model):
+            return select(model.id).where(model.notice_id == Notice.id, model.user_id == user.id).exists()
+
+        def receipt(model, kind):
+            if user.employee_id is None:
+                return literal(False)
+            return and_(Notice.notice_type == kind, select(model.id).where(
+                model.notice_id == Notice.id, model.employee_id == user.employee_id).exists())
+
+        att = NoticeAttachment
+        stmt = (select(Notice, User.username, sender.first_name, sender.last_name, Department.name,
+                       mine(NoticeRead), mine(NoticeArchive),
+                       receipt(PayrollReceipt, NoticeType.payroll),
+                       receipt(AttendanceCardReceipt, NoticeType.attendance_card),
+                       att.id, att.file_name, att.content_type, att.size_bytes)
+                .select_from(Notice)
+                .outerjoin(User, User.id == Notice.sender_id)
+                .outerjoin(sender, sender.id == User.employee_id)
+                .outerjoin(Department, Department.id == sender.department_id)
+                .outerjoin(att, att.notice_id == Notice.id)
+                .where(*self._recipient_filters(notice_id, user))
+                .order_by(att.id))
+        rows = (await self.db.execute(stmt)).all()
+        if not rows:
+            return None
+        n, username, first, last, dept, read, archived, payroll, attendance = rows[0][:9]
+        files = [NoticeAttachmentOut(id=r[9], file_name=r[10], content_type=r[11], size_bytes=r[12])
+                 for r in rows if r[9] is not None]
+        return NoticeOut(id=n.id, sender_id=n.sender_id,
+                         sender_name=" ".join(filter(None, (first, last))) or username or "—",
+                         sender_department_name=dept, title=n.title, body=n.body, priority=n.priority,
+                         status=n.status, notice_type=n.notice_type, publish_at=n.publish_at,
+                         expire_at=n.expire_at, created_at=n.created_at, targets=[],
+                         is_read=read, is_archived=archived, has_my_payroll_receipt=payroll,
+                         has_my_attendance_card=attendance, attachment_items=files)
+
     async def mark_as_read(self, notice_id: int, user: User) -> bool:
-        """
-        اولین بار که کاربر یک اطلاعیه را باز می‌کند، ثبت می‌شود (اجرای دوباره بی‌اثر است).
-        فقط برای اطلاعیه‌ای که واقعاً به این کاربر می‌رسد؛ خروجی False = اطلاعیه ناموجود یا خارج از مخاطبان او
-        (Endpoint آن را 404 می‌کند تا وجود اطلاعیه‌های دیگران هم لو نرود).
-        """
-        if not await self._reaches_user(notice_id, user):
-            return False
-        result = await self.db.execute(
-            select(NoticeRead).where(NoticeRead.notice_id == notice_id, NoticeRead.user_id == user.id)
-        )
-        if result.scalar_one_or_none() is not None:
-            return True  # از قبل ثبت شده — زمان اولین مشاهده حفظ می‌شود
-        self.db.add(NoticeRead(notice_id=notice_id, user_id=user.id))
+        """Recheck visibility at write time. Keep the first read even with concurrent tabs."""
+        visible = select(Notice.id, literal(user.id)).where(*self._recipient_filters(notice_id, user))
+        stmt = (pg_insert(NoticeRead.__table__).from_select(["notice_id", "user_id"], visible)
+                .on_conflict_do_nothing(index_elements=["notice_id", "user_id"])
+                .returning(NoticeRead.id))
+        created = await self.db.scalar(stmt)
+        if created is None:
+            return await self._reaches_user(notice_id, user)
         await self.db.commit()
         return True
 

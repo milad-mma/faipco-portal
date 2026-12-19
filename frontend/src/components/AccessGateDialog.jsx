@@ -72,7 +72,7 @@ export default function AccessGateDialog({ open, gate, count, message, byPeriod,
             onClose();
             // صفحه‌ی ارزیابی تب را با کلید آن (personnel) می‌خواند، نه با شماره؛
             // این آدرس کاربر را مستقیم به تب «پرسنل من» می‌برد.
-            navigate(isLocationApp ? "/mobile-app" : isNotices ? "/notices" : "/my-performance?tab=personnel");
+            navigate(isLocationApp ? "/mobile-app" : isNotices ? "/notices?unread=1" : "/my-performance?tab=personnel");
           }}
         >
           {isLocationApp ? "نصب و فعال‌سازی اپ" : isNotices ? "مشاهده اطلاعیه‌ها" : "انجام ارزیابی‌ها"}

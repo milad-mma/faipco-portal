@@ -143,6 +143,7 @@ async def my_notices(
     page_size: int = 10,
     notice_type: NoticeType | None = None,
     archived: str = "exclude",
+    unread_only: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -157,7 +158,7 @@ async def my_notices(
     نباید از آنجا محوش کند).
     """
     items, total, unread_total = await NoticeService(db).list_for_user(
-        current_user, page=page, page_size=page_size, notice_type=notice_type, archived=archived
+        current_user, page=page, page_size=page_size, notice_type=notice_type, archived=archived, unread_only=unread_only
     )
     return NoticePageOut(items=items, total=total, unread_total=unread_total)
 
@@ -807,3 +808,14 @@ async def get_my_attendance_card_print_data(
         media_type="application/json; charset=utf-8",
         headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
     )
+
+
+@router.get("/{notice_id:int}", response_model=NoticeOut)
+async def received_notice(notice_id: int, db: AsyncSession = Depends(get_db),
+                          current_user: User = Depends(get_current_user)):
+    """اطلاعیهٔ شخصی کاربر جاری، بدون ثبت مطالعه هنگام دریافت."""
+    if 0 < notice_id <= 2147483647:
+        item = await NoticeService(db).received_notice(notice_id, current_user)
+        if item is not None:
+            return item
+    raise HTTPException(status_code=404, detail="این اطلاعیه دیگر در دسترس نیست.")

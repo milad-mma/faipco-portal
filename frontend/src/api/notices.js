@@ -6,11 +6,11 @@
 import { apiClient } from "./client";
 
 // GET /notices/me با صفحه‌بندی و فیلتر نوع/آرشیو؛ خروجی: { items, total, unread_total }
-export async function fetchMyNotices({ page = 1, pageSize = 10, noticeType, archived } = {}) {
+export async function fetchMyNotices({ page = 1, pageSize = 10, noticeType, archived, unreadOnly = false } = {}) {
   // archived: "exclude" (پیش‌فرض، صندوق ورودی عادی) | "only" (تب آرشیو) |
   // "all" (بدون فیلتر آرشیو — ویجت «اطلاعیه‌های اخیر» داشبورد)
   const { data } = await apiClient.get("/notices/me", {
-    params: { page, page_size: pageSize, notice_type: noticeType ?? undefined, archived: archived ?? undefined },
+    params: { page, page_size: pageSize, notice_type: noticeType ?? undefined, archived: archived ?? undefined, unread_only: unreadOnly || undefined },
   });
   return data; // { items, total, unread_total }
 }
@@ -180,5 +180,13 @@ export async function fetchMyReceiptUnread() {
 // GET /notices/attendance-card/sample؛ فایل نمونه‌ی فیش کارکرد (فقط با مجوز ارسال فیش کارکرد)
 export async function downloadAttendanceCardSample() {
   const { data } = await apiClient.get("/notices/attendance-card/sample", { responseType: "blob" });
+  return data;
+}
+
+export async function fetchReceivedNotice(id, signal) {
+  const { data } = await apiClient.get(`/notices/${id}`, { signal });
+  if (String(data?.id) !== id || typeof data?.title !== "string" || typeof data?.body !== "string") {
+    throw new Error("Invalid notice response");
+  }
   return data;
 }

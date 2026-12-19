@@ -36,6 +36,7 @@ const DepartmentsPage = lazyPage(() => import("./pages/DepartmentsPage"));
 const SitesPage = lazyPage(() => import("./pages/SitesPage"));
 const SiteSettingsPage = lazyPage(() => import("./pages/SiteSettingsPage"));
 const SyncPage = lazyPage(() => import("./pages/SyncPage"));
+const NoticeDetailPage = lazyPage(() => import("./pages/NoticeDetailPage"));
 const NoticesPage = lazyPage(() => import("./pages/NoticesPage"));
 const MyVehiclesPage = lazyPage(() => import("./pages/MyVehiclesPage"));
 const InsurancePage = lazyPage(() => import("./pages/InsurancePage"));
@@ -411,6 +412,7 @@ export default function App() {
 
             {/* صفحات شخصی و عمومی برای همه‌ی کاربران واردشده؛ زیرصفحه‌های مدیریتی آن‌ها با مجوز جداگانه */}
             <Route path="/notices" element={<NoticesPage />} />
+            <Route path="/notices/:noticeId" element={<NoticeDetailPage />} />
             <Route path="/notices/new" element={<NewNoticePage />} />
             <Route path="/my-dashboard" element={<PersonalDashboardPage />} />
             <Route path="/profile" element={<ProfilePage />} />
