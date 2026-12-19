@@ -101,7 +101,7 @@ async def test_partial_successes_are_not_resent(monkeypatch):
         "employee_id": 203, "site_id": 1, "text_key": "oa.test", "url": "/automation/letters/23"
     })
 
-    async def bindings(db, ids):
+    async def bindings(db, ids, **kwargs):
         return {str(i): 100 + i for i in range(1, 6)}
 
     monkeypatch.setattr(oa, "_snapshot_bindings", bindings)

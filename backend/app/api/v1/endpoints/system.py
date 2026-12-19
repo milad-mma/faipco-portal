@@ -151,7 +151,7 @@ async def release_websocket(websocket: WebSocket):
         return
 
     await websocket.accept(subprotocol="faipco-release")
-    queue = release_bus.subscribe()
+    queue = release_bus.subscribe(user_id)
     try:
         # A missed NOTIFY while Android was backgrounded is recovered here.
         current = deployed_build()

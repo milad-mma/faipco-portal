@@ -100,3 +100,18 @@ async def confirm_receipt(payload: ClientReceipt, db: AsyncSession = Depends(get
         raise HTTPException(409, "ردیف ارسال برای این رسید پیدا نشد") from exc
     if not recorded:
         raise HTTPException(400, "رسید نامعتبر یا منقضی است")
+
+
+class LocalInboxRequest(UnsubscribeIn):
+    cursor: int = Field(default=0, ge=0, le=2147483647)
+    office_cursor: int = Field(default=0, ge=0, le=2147483647)
+
+
+@router.post("/local-inbox")
+async def local_inbox(payload: LocalInboxRequest, request: Request,
+                      current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from fastapi.responses import JSONResponse
+    from app.services.local_push import pending_web
+    result = await pending_web(db, current_user, getattr(request.state, "session_sid", None),
+                               payload.endpoint, payload.cursor, payload.office_cursor)
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})

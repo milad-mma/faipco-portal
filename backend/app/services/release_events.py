@@ -1,6 +1,6 @@
 """Small, process-safe deployment event bus for the portal's PWA.
 
-Only deployment version IDs are broadcast, never private HR data.  Each uvicorn
+Only deployment version IDs are broadcast. Targeted inbox signals contain no HR data.  Each uvicorn
 worker keeps ONE PostgreSQL LISTEN connection, not one database connection per
 browser.  A reconnecting browser immediately receives the latest published
 version from the live dist/version.json (recovering missed notifications).
@@ -46,17 +46,20 @@ def postgres_dsn() -> str:
 
 class ReleaseBus:
     def __init__(self):
+        self._owners = {}
         self._subscribers: set[asyncio.Queue[dict[str, str]]] = set()
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
 
-    def subscribe(self) -> asyncio.Queue[dict[str, str]]:
-        queue: asyncio.Queue[dict[str, str]] = asyncio.Queue(maxsize=2)
+    def subscribe(self, user_id=None) -> asyncio.Queue[dict[str, str]]:
+        queue: asyncio.Queue[dict[str, str]] = asyncio.Queue(maxsize=4)
         self._subscribers.add(queue)
+        self._owners[queue] = user_id
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue[dict[str, str]]) -> None:
         self._subscribers.discard(queue)
+        self._owners.pop(queue, None)
 
     def _enqueue(self, event: dict[str, str]) -> None:
         for queue in tuple(self._subscribers):
@@ -78,7 +81,12 @@ class ReleaseBus:
             self._enqueue({"type": "portal.cache_refresh", "stamp": stamp})
 
     def _on_notification(self, _connection, _pid, channel, payload: str) -> None:
-        if channel == ANDROID_CHANNEL and payload.isdecimal():
+        if channel == "faipco_web_pending":
+            users = {int(x) for x in payload.split(",") if x.isdecimal() and len(x) <= 12}
+            for queue, uid in tuple(self._owners.items()):
+                if uid in users and not queue.full():
+                    queue.put_nowait({"type": "portal.push_pending"})
+        elif channel == ANDROID_CHANNEL and payload.isdecimal():
             for waiter in android_waiters.get(int(payload), ()):
                 waiter.set()
         elif channel == CHANNEL:
@@ -96,6 +104,7 @@ class ReleaseBus:
                 connection.add_termination_listener(lambda _conn: terminated.set())
                 await connection.add_listener(CHANNEL, self._on_notification)
                 await connection.add_listener(ANDROID_CHANNEL, self._on_notification)
+                await connection.add_listener("faipco_web_pending", self._on_notification)
                 await connection.add_listener(CACHE_CHANNEL, self._on_notification)
                 # Replay the live deployment to clients who connected while
                 # this worker's LISTEN connection was temporarily down.

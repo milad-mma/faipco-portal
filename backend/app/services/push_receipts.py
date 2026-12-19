@@ -24,9 +24,11 @@ def signature(value):
                     hashlib.sha256).hexdigest()
 
 
-def issue_receipt(key, sub):
+def issue_receipt(key, sub, *, local=False):
     expires = int(time()) + 60 * 86400
     value = f"{expires}.{sub.id}.{sub.session_id}.{sub.user_id}.{key}"
+    if local:
+        value = "local:" + value
     return f"{signature(value)}.{value}"
 
 
@@ -73,13 +75,18 @@ async def record_receipt(db, token, opened, *, native=None):
     mac, _, value = token.partition(".")
     if not mac.isascii() or not hmac.compare_digest(signature(value), mac):
         return False
-    expires, sub, session, user, key = value.split(".", 4)
+    local = value.startswith("local:")
+    if local and native is not None:
+        return False
+    expires, sub, session, user, key = value.removeprefix("local:").split(".", 4)
     if int(expires) < time():
         return False
     sid, session_id, uid = int(sub), int(session), int(user)
     if native is not None and native.user_id != uid:
         return False
     route, label = await receipt_identity(db, key, sid, session_id, uid, native)
+    if local:
+        route = "local"
     if key.startswith("dispatch:"):
         row = PushDispatchDelivery
         fields = {"received_at": func.coalesce(row.received_at, row.opened_at, func.now()),
@@ -113,6 +120,15 @@ async def record_receipt(db, token, opened, *, native=None):
         AndroidNotification.subscription_id == sid, AndroidNotification.session_id == session_id,
         AndroidNotification.state == "web_showing").values(state="web_seen", lease_until=None))
     await db.commit()
+    if not key.startswith("dispatch:"):
+        # The receipt is already durable. Busy events are reconciled by the
+        # owning worker or the periodic sweep, without blocking the phone.
+        try:
+            from app.services.oa_receipts import reconcile_ready
+            await reconcile_ready(db, event_id)
+        except Exception:
+            await db.rollback()
+            logger.warning("OA receipt reconciliation deferred for event=%s", event_id, exc_info=True)
     # Do not let optional inbox cleanup undo a verified device receipt.
     if key.startswith(("dispatch:evaluation:", "dispatch:notice:")):
         try:

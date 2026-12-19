@@ -16,6 +16,7 @@ import Status, { states } from "../components/NotificationStatus";
 const sources = { dispatch: "صف عمومی پرتال", office: "اتوماسیون اداری" };
 const date = value => value ? new Date(value).toLocaleString("fa-IR") : "—";
 const reasons = {
+  provider_backoff: "ارتباط سرویس پوش برقرار نیست. تلاش بعدی زمان‌بندی شد.",
   unaccepted_targets_or_devices: "ارسال به بعضی مخاطبان یا دستگاه‌ها تأیید نشد",
   recipient_or_notice_changed: "مخاطب یا اطلاعیه دیگر شرایط ارسال را ندارد",
   awaiting_eligible_devices: "در انتظار دستگاه واجد شرایط",
@@ -73,7 +74,8 @@ function DeviceReceipt({ device }) {
 function overallStatus(event, data) {
   const status = data?.job_status ?? event.status;
   const single = data?.target_count === 1 || (event.user_id != null && !event.multiple_users);
-  if (status === "accepted" && single && event.source === "dispatch" &&
+  const accepted = event.source === "office" ? status === "sent" : status === "accepted";
+  if (accepted && single &&
       (event.received_count || event.opened_count || data?.items?.some(d => d.received_at || d.opened_at))) {
     return "device_received";
   }
@@ -111,7 +113,7 @@ function Detail({ event, close, code, mobile }) {
           {(offset > 0 || data.has_more) && <Pages offset={offset} more={data.has_more} move={move} />}
         </> : <Alert severity="info">فهرست حساب‌های مقصد برای این ارسال ثبت نشده است.</Alert>)}
         {data && !unconfirmed && <>
-          {data.target_count != null && <Typography>تعداد مخاطبان: {data.target_count} · بدون دستگاه: {data.no_device_count}</Typography>}
+          {data.target_count != null && <Typography>تعداد مخاطبان: {data.target_count}{data.no_device_count != null && ` · بدون دستگاه: ${data.no_device_count}`}</Typography>}
           {data.single_user_id != null && <Typography>شناسهٔ کاربر مقصد: {data.single_user_id} · کد پرسنلی: {data.personnel_code ?? "—"}</Typography>}
           {data.single_user_id == null && data.employee_id != null && <Typography>شناسهٔ پرسنل: {data.employee_id} · کد پرسنلی: {data.personnel_code ?? "—"}</Typography>}
           {code && data.single_user_id == null && data.matched_user_ids?.map(uid =>

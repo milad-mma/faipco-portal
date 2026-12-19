@@ -67,6 +67,8 @@ function fixture({ enabled = true, marker = 'session-A', fault = null, imageHook
     return work;
   }
   return {
+    local(payload) { return dispatch("message", { source: {type:"window", url:"https://portal.test/notices"},
+      data:{type:"FAIPCO_LOCAL_PUSH",payload:{title:"internal",session_marker:"session-A",...payload}} }); },
     click() { return dispatch("notificationclick", { notification: shown[0] }); },
     retry() { return dispatch("sync", { tag: "faipco-receipts" }); },
     shown, messages, stores, get closes() { return closes; },
@@ -176,4 +178,42 @@ test('a different account cannot follow an old notification', async () => {
   await f.session(true,"B");
   await f.click();
   assert.ok(!f.messages.some(m => m.opened));
+});
+
+for (const key of ["dispatch:notice:379:test", "referral:15:40:", "dispatch:advance:12:8:created"]) {
+  test("local and provider deliveries share one display claim " + key, async () => {
+    for (const [first,second] of [["local","push"],["push","local"],["local","local"]]) {
+      const f=fixture();
+      const data={notification_key:key,receipt_token:"receipt"};
+      await f[first](data);
+      await f[second](data);
+      assert.equal(f.shown.length,1);
+      assert.equal(f.messages.length,1);
+    }
+  });
+}
+test("internal notification is dropped after a session change", async () => {
+  const f=fixture();
+  await f.local({notification_key:"dispatch:notice:10:event",session_marker:"previous",receipt_token:"receipt"});
+  assert.equal(f.shown.length,0);
+});
+
+test("simultaneous provider and local push have one claim and one receipt", async () => {
+  const receipts=[];
+  const f=fixture({receiptHook: item => {receipts.push(item);return 204;}});
+  const data={notification_key:"dispatch:notice:99:race",receipt_token:"shared"};
+  await Promise.all([f.local(data),f.push(data)]);
+  assert.equal(f.shown.length,1);
+  assert.equal(receipts.filter(x=>x.action==="received").length,1);
+});
+
+test("a failed internal display releases its claim for the provider", async () => {
+  let fail = true;
+  const f=fixture({showHook:async()=>{if(fail) throw new Error("display refused");}});
+  const data={notification_key:"referral:99:7:",receipt_token:"shared"};
+  await f.local(data).catch(()=>{});
+  fail=false;
+  await f.push(data);
+  assert.equal(f.shown.length,1);
+  assert.equal(f.messages.length,1);
 });

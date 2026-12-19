@@ -20,6 +20,7 @@ from app.models.office_automation import (OaApprovalStep, OaLetter, OaLetterAcce
 from app.models.push_subscription import PushSubscription
 from app.models.user import User
 from app.services import notification_templates
+from app.services.oa_receipts import reconcile_office
 from app.services.push_service import PushService, eligible_subscriptions, bindings_are_ready
 from app.services.push_dispatch import (
     PUSH_TRANSPORT_LOCK, RETRY_WINDOW, DEVICE_WAIT_INTERVAL, DEVICE_REGISTRATION_GRACE,
@@ -65,10 +66,26 @@ async def _current_recipient(db, payload):
     return ids, payload["text_key"], payload.get("values", {})
 
 
-async def _snapshot_bindings(db, user_ids):
+async def _snapshot_bindings(db, user_ids, *, event, text_key, values):
+    from app.models.employee import Employee
+    from app.models.user_session import UserSession
+    from app.services.local_push import wake_browsers
+    from app.services.push_dispatch import stage_native_messages
     stmt = eligible_subscriptions(user_ids).with_only_columns(
-        PushSubscription.id, PushSubscription.session_id, maintain_column_froms=True)
-    return {str(sid): session_id for sid, session_id in (await db.execute(stmt)).all()}
+        PushSubscription.id, PushSubscription.session_id, PushSubscription.user_id,
+        PushSubscription.client_ready, PushSubscription.native_device_id, UserSession.sid,
+        Employee.first_name, Employee.last_name, maintain_column_froms=True)
+    rows = (await db.execute(stmt)).all()
+    p = event.payload
+    seen = set(p.get("_delivery", {}).get("seen_bindings", []))
+    fresh = [r for r in rows if f"{r[0]}:{r[1]}" not in seen]
+    await wake_browsers(db, (r[2] for r in fresh if r[4] is None))
+    devices = [r for r in fresh if r[4] is not None]
+    if devices:
+        body = await notification_templates.render(db, p["site_id"], text_key, **values)
+        await stage_native_messages(db, devices, key=event.key, deadline=event.created_at+RETRY_WINDOW,
+                                    url=p["url"], priority=p.get("priority","normal"), kind="normal", body=body)
+    return {str(r[0]): r[1] for r in rows}
 
 
 async def _deliver_one(db, event: OaNotificationOutbox) -> tuple[str, str | None]:
@@ -88,7 +105,7 @@ async def _deliver_one(db, event: OaNotificationOutbox) -> tuple[str, str | None
         return "skipped", "recipient_or_letter_changed"
     tracking = p.get("_delivery")
     if tracking is None:
-        bindings = await _snapshot_bindings(db, user_ids)
+        bindings = await _snapshot_bindings(db, user_ids, event=event, text_key=text_key, values=values)
         event.payload = {**p, "_delivery": {"remaining": sorted(map(int, bindings)),
             "bindings": bindings, "sent": [], "stale": [], "failed": [],
             "recipient_user_ids": sorted(user_ids),
@@ -115,7 +132,7 @@ async def _deliver_one(db, event: OaNotificationOutbox) -> tuple[str, str | None
     if recoverable and not remaining and not sent:
         # Rebind only an event with no previous provider acceptance for this
         # employee. Never retry an already attempted subscription/session pair.
-        current = await _snapshot_bindings(db, user_ids)
+        current = await _snapshot_bindings(db, user_ids, event=event, text_key=text_key, values=values)
         seen = set(tracking["seen_bindings"])
         new = {sid: session_id for sid, session_id in current.items()
                if f"{sid}:{session_id}" not in seen}
@@ -132,6 +149,7 @@ async def _deliver_one(db, event: OaNotificationOutbox) -> tuple[str, str | None
     body = await notification_templates.render(db, p["site_id"], text_key, **values)
     batch = set(sorted(remaining)[:20])
     retry_after = 0
+    deferred = set()
     if batch:
         async with AsyncSessionLocal() as push_db:
             stats = await asyncio.wait_for(PushService(push_db).notify_users(
@@ -152,7 +170,10 @@ async def _deliver_one(db, event: OaNotificationOutbox) -> tuple[str, str | None
             if sid not in batch:
                 continue
             status = item["status"]
-            if status in ("sent", "stale", "permanent", "ineligible"):
+            if status == "deferred":
+                deferred.add(sid)
+                retry_after = max(retry_after, item.get("retry_after") or 10)
+            elif status in ("sent", "stale", "permanent", "ineligible"):
                 (sent if status == "sent" else failed if status == "permanent" else stale).add(sid)
                 remaining.discard(sid)
             else:
@@ -165,6 +186,8 @@ async def _deliver_one(db, event: OaNotificationOutbox) -> tuple[str, str | None
         # A new batch is not a retry when all attempted subscriptions were terminal.
         if not (remaining & batch):
             return "initialized", None
+        if (remaining & batch) <= deferred:
+            return "deferred", "provider_backoff"
         return "pending", f"Push pending for {len(remaining)} subscription(s); {len(sent)} accepted"
     if recoverable and not sent:
         return "waiting", "awaiting_eligible_devices"
@@ -174,7 +197,7 @@ async def _deliver_one(db, event: OaNotificationOutbox) -> tuple[str, str | None
     return ("sent" if sent else "skipped"), (f"{len(stale)} stale/unbound device(s)" if stale else None)
 
 
-async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None) -> int:
+async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None, *, prepare_only=False) -> int:
     """Process pending jobs safely with multiple FastAPI workers.
 
     Row-level SKIP LOCKED prevents concurrent workers delivering the same job.
@@ -184,15 +207,17 @@ async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None) -> int
     for _ in range(max(0, min(limit, 30))):
         async with AsyncSessionLocal() as db:
             now = datetime.now(timezone.utc)
-            if not await db.scalar(select(func.pg_try_advisory_xact_lock(PUSH_TRANSPORT_LOCK))):
+            if not prepare_only and not await db.scalar(select(func.pg_try_advisory_xact_lock(PUSH_TRANSPORT_LOCK))):
                 break
             stmt = (
                 select(OaNotificationOutbox)
                 .where(OaNotificationOutbox.status == "pending", OaNotificationOutbox.next_attempt_at <= now)
                 .order_by(OaNotificationOutbox.next_attempt_at, OaNotificationOutbox.id)
                 .limit(1)
-                .with_for_update(skip_locked=True)
+                .with_for_update(key_share=True, skip_locked=True)
             )
+            if prepare_only:
+                stmt = stmt.where(OaNotificationOutbox.payload["_delivery"].as_string().is_(None))
             if keys is not None:
                 if not keys:
                     return count
@@ -202,9 +227,18 @@ async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None) -> int
                 break
             event_id = event.id  # rollback expires ORM attributes, including primary keys
             try:
+                # FOR NO KEY UPDATE permits the receipt FK check during transport.
+                await reconcile_office(db, event)
+                if event.status != "pending":
+                    await db.commit()
+                    count += 1
+                    continue
+                initial = event.payload.get("_delivery") is None
+                if prepare_only and not initial:
+                    break
                 status, error = await _deliver_one(db, event)
                 if status in ("initialized", "rebound"):
-                    delay = timedelta(0)
+                    delay = timedelta(seconds=3 if initial else 0)
                     if status == "rebound":
                         tracking = event.payload["_delivery"]
                         bindings = {str(sid): tracking["bindings"][str(sid)] for sid in tracking["remaining"]}
@@ -218,6 +252,11 @@ async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None) -> int
                     event.next_attempt_at = min(datetime.now(timezone.utc) + DEVICE_WAIT_INTERVAL,
                                                 event.created_at + RETRY_WINDOW)
                     event.last_error = error
+                elif status == "deferred":
+                    event.last_error = error
+                    delay = max(5, event.payload["_delivery"].get("retry_after", 10))
+                    event.next_attempt_at = min(datetime.now(timezone.utc) + timedelta(seconds=delay),
+                                                event.created_at + RETRY_WINDOW)
                 elif status == "pending":
                     event.attempts += 1
                     event.last_error = error
@@ -231,6 +270,7 @@ async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None) -> int
                     event.status = status
                     event.sent_at = datetime.now(timezone.utc)
                     event.last_error = error
+                await reconcile_office(db, event)
                 await db.commit()
                 count += 1
             except Exception as exc:  # noqa: BLE001 - outbox must survive provider outages
@@ -239,7 +279,7 @@ async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None) -> int
                 event = (await db.execute(
                     select(OaNotificationOutbox).where(
                         OaNotificationOutbox.id == event_id, OaNotificationOutbox.status == "pending"
-                    ).with_for_update(skip_locked=True)
+                    ).with_for_update(key_share=True, skip_locked=True)
                 )).scalar_one_or_none()
                 if event is None:
                     continue
@@ -251,6 +291,7 @@ async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None) -> int
                 else:
                     event.next_attempt_at = datetime.now(timezone.utc) + next_retry(event.attempts)
                     logger.warning("OA push retry scheduled (outbox_id=%s, attempt=%s)", event.id, event.attempts)
+                await reconcile_office(db, event)
                 await db.commit()
                 count += 1
     return count

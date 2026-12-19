@@ -11,6 +11,7 @@ import { useOnlineStatus } from "./OnlineStatusContext";
 import { useMenuCounts } from "./useMenuCounts";
 import { setCacheOwner } from "../api/swrCache";
 import { classifySessionRestoreError } from "../utils/authRestorePolicy";
+import { localPushReader } from "../utils/localPush";
 import { connectReleaseNotifications } from "../utils/releaseSocket";
 import { setDevicePushEnabled } from "../utils/pushSession";
 
@@ -35,7 +36,9 @@ export function AuthProvider({ children }) {
   // It exists only for authenticated sessions (including admins without employee_id).
   useEffect(() => {
     if (!user?.id) return undefined;
-    return connectReleaseNotifications();
+    const local = localPushReader();
+    const disconnect = connectReleaseNotifications(local.read);
+    return () => { disconnect(); local.stop(); };
   }, [user?.id]);
 
   setCacheOwner(user?.id);

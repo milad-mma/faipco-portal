@@ -1,5 +1,5 @@
 {
-  "count": 600,
+  "count": 601,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -490,6 +490,7 @@
     "POST /api/v1/profile-photo/requests/{request_id}/approve",
     "POST /api/v1/profile-photo/requests/{request_id}/reject",
     "POST /api/v1/push/fallback-display",
+    "POST /api/v1/push/local-inbox",
     "POST /api/v1/push/receipt",
     "POST /api/v1/push/subscribe",
     "POST /api/v1/push/unsubscribe",

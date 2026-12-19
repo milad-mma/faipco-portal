@@ -285,41 +285,44 @@ async def add_devices(db, job, audience, now, *, recovering=False):
         PushSubscription.id, PushSubscription.session_id, PushSubscription.user_id,
         PushSubscription.client_ready, maintain_column_froms=True,
     )
-    notice = getattr(job, "notice_id", None) is not None
-    if notice:
-        from app.models.user_session import UserSession
-        stmt = stmt.add_columns(PushSubscription.native_device_id, UserSession.sid,
-                                Employee.first_name, Employee.last_name)
+    from app.models.user_session import UserSession
+    stmt = stmt.add_columns(PushSubscription.native_device_id, UserSession.sid,
+                            Employee.first_name, Employee.last_name)
     rows = (await db.execute(stmt)).all()
+    web = {r[0] for r in rows if r[4] is None}
     for start in range(0, len(rows), 500):
         await db.execute(insert(PushDispatchDelivery).values([
             dict(job_id=job.id, subscription_id=sid, session_id=session_id, user_id=uid,
                  status="pending", attempts=0,
-                 next_attempt_at=now + DEVICE_REGISTRATION_GRACE if recovering and ready is not True else now)
+                 next_attempt_at=now + DEVICE_REGISTRATION_GRACE if recovering and ready is not True
+                 else (now + timedelta(seconds=3) if sid in web else now))
             for sid, session_id, uid, ready, *_ in rows[start:start + 500]
         ]).on_conflict_do_nothing(index_elements=[PushDispatchDelivery.job_id,
             PushDispatchDelivery.subscription_id, PushDispatchDelivery.session_id]))
-    if notice:
-        devices = [r for r in rows if r[4] is not None]
-        if devices:
-            await stage_native_notices(db, job, devices)
+    if web:
+        from app.services.local_push import wake_browsers
+        await wake_browsers(db, (r[2] for r in rows if r[0] in web))
+    devices = [r for r in rows if r[4] is not None]
+    if devices:
+        await stage_native_messages(db, devices, key=job.key, deadline=job.deadline_at,
+                                    url=job.url, priority=job.priority, kind=job.notice_type, body=job.body)
     return {row[2] for row in rows}
 
 
-async def stage_native_notices(db, job, devices):
+async def stage_native_messages(db, devices, *, key, deadline, url, priority, kind, body):
     """Commit receipts' bindings, native inbox and wakeups in one transaction."""
     from app.models.push_dispatch import AndroidNotification as Inbox
     from app.services.push_service import delivery_message, push_body
-    body = await push_body(db, job.notice_type, job.body)
+    body = await push_body(db, kind, body)
     for start in range(0, len(devices), 250):
         values = []
         for sid, session_id, uid, _, device, marker, first, last in devices[start:start+250]:
             sub = PushSubscription(id=sid, session_id=session_id, user_id=uid)
             name = " ".join(filter(None, (first, last)))
-            payload = delivery_message(sub, marker, name, job.url, body, job.priority,
-                                       job.notice_type, job.key, True)
+            payload = delivery_message(sub, marker, name, url, body, priority,
+                                       kind, key, True)
             values.append(dict(subscription_id=sid, session_id=session_id, device_id=device,
-                               event_key=job.key, expires_at=job.deadline_at, state="pending", payload=payload))
+                               event_key=key, expires_at=deadline, state="pending", payload=payload))
         inserted = insert(Inbox).values(values).on_conflict_do_nothing().returning(Inbox.id)
         # PostgreSQL delivers NOTIFY only after commit. No external provider call.
         ids = (await db.scalars(inserted)).all()
@@ -349,6 +352,10 @@ async def initialize_job(db, job, audience, now):
 
 def apply_delivery_result(delivery, result, now, deadline, *, error=None, retry_after=None):
     """Only retry failed devices. Provider acceptance is explicitly named accepted."""
+    if result == "deferred":
+        delivery.last_error = "provider_backoff"
+        delivery.next_attempt_at = min(now + timedelta(seconds=max(5, retry_after or 10)), deadline)
+        return
     delivery.attempts += 1
     if result == "sent":
         delivery.status = "accepted"
@@ -496,7 +503,7 @@ async def drain_push_dispatch_jobs(limit=12, *, job_ids=None, prepare_notices=Fa
             if prepare_notices:
                 # Row locking alone is sufficient for the DB-only initialization.
                 # process_job returns after initialize_job, before any provider I/O.
-                stmt = stmt.where(PushDispatchJob.initialized.is_(False), PushDispatchJob.notice_id.is_not(None))
+                stmt = stmt.where(PushDispatchJob.initialized.is_(False))
             if job_ids is not None:
                 if not job_ids:
                     break

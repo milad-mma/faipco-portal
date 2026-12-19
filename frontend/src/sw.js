@@ -242,6 +242,14 @@ self.addEventListener("install", (event) => {
 // دریافت پیام SKIP_WAITING از utils/serviceWorker.js (وقتی کاربر دکمه‌ی «بارگذاری نسخه جدید» را می‌زند)
 // و فعال کردن فوری نسخه‌ی در انتظار
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "FAIPCO_LOCAL_PUSH") {
+    const payload = event.data.payload;
+    if (event.source?.type === "window" && new URL(event.source.url).origin === self.location.origin &&
+        payload?.notification_key && payload.receipt_token && !payload.android_fallback) {
+      event.waitUntil(displayPortalNotification(payload));
+    }
+    return;
+  }
   if (event.data?.type === "FAIPCO_CHECK_DOCUMENT" && self.FAIPCO_REFRESH_STAMP &&
       event.data.build !== __APP_BUILD__ && event.source?.type === "window") {
     event.source.postMessage({ type: "FAIPCO_FORCE_REFRESH", stamp: self.FAIPCO_REFRESH_STAMP });
@@ -321,81 +329,82 @@ self.addEventListener("push", (event) => {
     // اگر بدنه پیام JSON نبود، از مقادیر پیش‌فرض بالا استفاده می‌شود
   }
 
-  event.waitUntil(
-    (async () => {
-      const marker = await activePushSessionMarker();
-      if (!marker || !payload.session_marker || marker !== payload.session_marker) return;
-      const eventKey = typeof payload.notification_key === "string" ? payload.notification_key : null;
-      const oaKey = eventKey?.startsWith("dispatch:") ? JSON.stringify([marker, eventKey]) : eventKey;
-      let iconTimer;
-      const [icon, badge] = await Promise.race([
-        Promise.all([notificationImage(NOTIFICATION_ICON), notificationImage(NOTIFICATION_BADGE)]),
-        new Promise(resolve => { iconTimer = setTimeout(() => resolve([NOTIFICATION_ICON, NOTIFICATION_BADGE]), 1500); }),
-      ]).finally(() => clearTimeout(iconTimer));
-      // Images can involve network I/O. Recheck the active session before
-      // claiming or showing anything after that asynchronous gap.
-      if (await activePushSessionMarker() !== marker) return;
-      if (payload.android_fallback) {
-        const response = await fetch("/api/v1/push/fallback-display", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: payload.receipt_token, action: "received" }),
-        });
-        if (!response.ok || !(await response.json()).display) return;
-      }
-      if (oaKey) {
-        // A storage failure must not display possibly duplicated OA notifications.
-        try { if (!(await claimOaNotification(oaKey))) return; } catch { return; }
-      }
-      const tag = oaKey ? `faipco-event-${oaKey}` : `faipco-notice-${Date.now()}`;
-      let displayed = false;
-      try {
-        // An IndexedDB claim is asynchronous too; the account may have changed.
-        if (oaKey && await activePushSessionMarker() !== marker) return;
-        await self.registration.showNotification(payload.title, {
-          body: payload.body,
-          // icon: تصویر رنگی بزرگ لوگو — داخل بدنه اعلان (وقتی باز می‌شود) دیده می‌شود
-          icon,
-          // badge: نسخه‌ی تک‌رنگ (سفید روی شفاف) لوگو برای نوار وضعیت اندروید؛
-          // اندروید badge را همیشه تک‌رنگ (Silhouette) رندر می‌کند و آیکون رنگی به لکه‌ای نامفهوم تبدیل می‌شود
-          badge,
-          dir: "rtl", // جهت متن اعلان راست‌به‌چپ
-          lang: "fa", // زبان متن اعلان
-          data: { androidFallback: !!payload.android_fallback, url: payload.url || "/notices", sessionMarker: marker, receiptToken: payload.receipt_token }, // مسیر مقصد برای استفاده در رویداد notificationclick
-          requireInteraction: true, // اعلان خودش بسته نمی‌شود، تا کاربر حتماً ببیندش
-          silent: false, // صدای پیش‌فرض اعلان سیستم پخش شود (هیچ‌وقت بی‌صدا نباشد)
-          vibrate: [400, 150, 400, 150, 400], // الگوی ویبره قوی و واضح، برای هر اولویتی یکسان
-          tag,
-          renotify: false,
-        });
-        displayed = true;
-      } finally {
-        // Do not consume an OA event when no notification was displayed.
-        // Preserve successful claims even if refreshing open clients fails.
-        if (oaKey && !displayed) {
-          try { await releaseOaNotification(oaKey); } catch { /* fail closed */ }
-        }
-      }
-      // Logout can overlap the OS display call. Close this session's newly
-      // displayed notification (not a new account's) and do not refresh tabs.
-      // A notification already presented by the OS cannot be recalled atomically.
-      if (await activePushSessionMarker() !== marker) {
-        try {
-          const shown = await self.registration.getNotifications({ tag });
-          shown.filter(notice => notice.data?.sessionMarker === marker)
-            .forEach(notice => notice.close());
-        } catch { /* best effort */ }
-        return;
-      }
-
-      // ارسال پیام faipco-notice-push به همه‌ی تب‌های باز برنامه تا لیست اطلاعیه‌ها را بدون Reload دوباره بخوانند
-      const { receipt_token, ...clientPayload } = payload;
-      const receipt = reportReceipt(receipt_token, "received");
-      const clientsList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      clientsList.forEach((client) => client.postMessage({ type: "faipco-notice-push", ...clientPayload }));
-      await receipt;
-    })()
-  );
+  event.waitUntil(displayPortalNotification(payload));
 });
+
+// Both entry points must acquire the very same IndexedDB claim.
+async function displayPortalNotification(payload) {
+  const marker = await activePushSessionMarker();
+  if (!marker || !payload.session_marker || marker !== payload.session_marker) return;
+  const eventKey = typeof payload.notification_key === "string" ? payload.notification_key : null;
+  const oaKey = eventKey?.startsWith("dispatch:") ? JSON.stringify([marker, eventKey]) : eventKey;
+  let iconTimer;
+  const [icon, badge] = await Promise.race([
+    Promise.all([notificationImage(NOTIFICATION_ICON), notificationImage(NOTIFICATION_BADGE)]),
+    new Promise(resolve => { iconTimer = setTimeout(() => resolve([NOTIFICATION_ICON, NOTIFICATION_BADGE]), 1500); }),
+  ]).finally(() => clearTimeout(iconTimer));
+  // Images can involve network I/O. Recheck the active session before
+  // claiming or showing anything after that asynchronous gap.
+  if (await activePushSessionMarker() !== marker) return;
+  if (payload.android_fallback) {
+    const response = await fetch("/api/v1/push/fallback-display", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: payload.receipt_token, action: "received" }),
+    });
+    if (!response.ok || !(await response.json()).display) return;
+  }
+  if (oaKey) {
+    // A storage failure must not display possibly duplicated OA notifications.
+    try { if (!(await claimOaNotification(oaKey))) return; } catch { return; }
+  }
+  const tag = oaKey ? `faipco-event-${oaKey}` : `faipco-notice-${Date.now()}`;
+  let displayed = false;
+  try {
+    // An IndexedDB claim is asynchronous too; the account may have changed.
+    if (oaKey && await activePushSessionMarker() !== marker) return;
+    await self.registration.showNotification(payload.title, {
+      body: payload.body,
+      // icon: تصویر رنگی بزرگ لوگو — داخل بدنه اعلان (وقتی باز می‌شود) دیده می‌شود
+      icon,
+      // badge: نسخه‌ی تک‌رنگ (سفید روی شفاف) لوگو برای نوار وضعیت اندروید؛
+      // اندروید badge را همیشه تک‌رنگ (Silhouette) رندر می‌کند و آیکون رنگی به لکه‌ای نامفهوم تبدیل می‌شود
+      badge,
+      dir: "rtl", // جهت متن اعلان راست‌به‌چپ
+      lang: "fa", // زبان متن اعلان
+      data: { androidFallback: !!payload.android_fallback, url: payload.url || "/notices", sessionMarker: marker, receiptToken: payload.receipt_token }, // مسیر مقصد برای استفاده در رویداد notificationclick
+      requireInteraction: true, // اعلان خودش بسته نمی‌شود، تا کاربر حتماً ببیندش
+      silent: false, // صدای پیش‌فرض اعلان سیستم پخش شود (هیچ‌وقت بی‌صدا نباشد)
+      vibrate: [400, 150, 400, 150, 400], // الگوی ویبره قوی و واضح، برای هر اولویتی یکسان
+      tag,
+      renotify: false,
+    });
+    displayed = true;
+  } finally {
+    // Do not consume an OA event when no notification was displayed.
+    // Preserve successful claims even if refreshing open clients fails.
+    if (oaKey && !displayed) {
+      try { await releaseOaNotification(oaKey); } catch { /* fail closed */ }
+    }
+  }
+  // Logout can overlap the OS display call. Close this session's newly
+  // displayed notification (not a new account's) and do not refresh tabs.
+  // A notification already presented by the OS cannot be recalled atomically.
+  if (await activePushSessionMarker() !== marker) {
+    try {
+      const shown = await self.registration.getNotifications({ tag });
+      shown.filter(notice => notice.data?.sessionMarker === marker)
+        .forEach(notice => notice.close());
+    } catch { /* best effort */ }
+    return;
+  }
+
+  // ارسال پیام faipco-notice-push به همه‌ی تب‌های باز برنامه تا لیست اطلاعیه‌ها را بدون Reload دوباره بخوانند
+  const { receipt_token, ...clientPayload } = payload;
+  const receipt = reportReceipt(receipt_token, "received");
+  const clientsList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  clientsList.forEach((client) => client.postMessage({ type: "faipco-notice-push", ...clientPayload }));
+  await receipt;
+}
 
 // کلیک روی Notification: اعلان بسته می‌شود؛ اولین تب باز برنامه به مسیر مقصد می‌رود و فوکوس می‌گیرد، وگرنه تب جدید باز می‌شود
 self.addEventListener("notificationclick", (event) => {

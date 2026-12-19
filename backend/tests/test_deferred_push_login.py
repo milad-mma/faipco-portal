@@ -219,7 +219,7 @@ async def test_oa_waits_then_rebinds_without_changing_confidentiality(monkeypatc
     oa = fixtures.oa
     bindings = {}
     calls = []
-    async def snapshot(db, ids):
+    async def snapshot(db, ids, **kwargs):
         assert ids == {20}
         return dict(bindings)
     async def send(ids, **kwargs):
@@ -266,7 +266,7 @@ async def test_oa_old_binding_replaced_only_after_no_acceptance(monkeypatch):
     oa = fixtures.oa
     bindings = {"709":81}
     calls = []
-    async def snapshot(db, ids): return dict(bindings)
+    async def snapshot(db, ids, **kwargs): return dict(bindings)
     async def send(ids, **kwargs):
         calls.append(kwargs["session_bindings"])
         return {"results": [] if len(calls)==1 else [{"id":709,"status":"sent"}]}

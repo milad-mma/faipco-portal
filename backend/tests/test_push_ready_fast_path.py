@@ -113,15 +113,15 @@ async def test_ready_wake_is_due_now_and_does_not_revive_terminal_or_accepted_ev
 
 
 @pytest.mark.asyncio
-async def test_ready_snapshot_immediate_legacy_snapshot_keeps_grace():
+async def test_ready_snapshot_allows_internal_delivery_legacy_snapshot_keeps_grace():
     now = dispatch.utcnow()
     db = SimpleNamespace(execute=AsyncMock(side_effect=[
-        SimpleNamespace(all=lambda: [(739, 540, 11, True), (741, 541, 12, None)]),
-        None,
+        SimpleNamespace(all=lambda: [(739, 540, 11, True, None, "a", "", ""), (741, 541, 12, None, None, "b", "", "")]),
+        None, None,
     ]))
     assert await dispatch.add_devices(db, SimpleNamespace(id=30), {11, 12}, now, recovering=True) == {11, 12}
     sql = compiled(db.execute.call_args_list[1].args[0])
-    assert sql.params["next_attempt_at_m0"] == now
+    assert sql.params["next_attempt_at_m0"] == now + timedelta(seconds=3)
     assert sql.params["next_attempt_at_m1"] == now + dispatch.DEVICE_REGISTRATION_GRACE
     assert "ON CONFLICT" in str(sql)
 
@@ -152,6 +152,7 @@ async def test_oa_rebound_uses_grace_only_for_legacy_bindings(monkeypatch, ready
     event = SimpleNamespace(id=30, key="letter:1", created_at=now, status="pending",
                             payload={"_delivery": {"remaining": [739], "bindings": {"739": 540}}})
     db = SimpleNamespace(scalar=AsyncMock(return_value=True), commit=AsyncMock(),
+                         scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
                          execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: event)))
     class Context:
         async def __aenter__(self): return db

@@ -32,6 +32,7 @@ class PushDispatchDelivery(Base):
     __tablename__ = "push_dispatch_deliveries"
     __table_args__ = (
         UniqueConstraint("job_id", "subscription_id", "session_id", name="uq_push_dispatch_job_subscription"),
+        Index("ix_push_pending_session", "subscription_id", "session_id", "id", postgresql_where=text("status = 'pending'")),
         Index("ix_push_dispatch_deliveries_due", "job_id", "status", "next_attempt_at"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -53,6 +54,8 @@ class PushDispatchDelivery(Base):
 
 class OfficePushReceipt(Base):
     __tablename__ = "oa_push_receipts"
+    __table_args__ = (Index("ix_oa_receipts_dirty", "event_id", postgresql_where=text("needs_reconcile IS TRUE")),)
+    needs_reconcile: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     event_id: Mapped[int] = mapped_column(ForeignKey("oa_notification_outbox.id", ondelete="CASCADE"), primary_key=True)
     subscription_id: Mapped[int] = mapped_column(primary_key=True)
     session_id: Mapped[int] = mapped_column(primary_key=True)

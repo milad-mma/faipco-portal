@@ -73,3 +73,20 @@ test('manual cache-refresh events are forwarded separately from ordinary release
   assert.deepEqual(s.received, ['build-123']);
   stop();
 });
+
+test("minimized notification client receives wakeups and checks inbox on reconnect",()=>{
+  const s=setup();
+  let checks=0;
+  s.window.Notification={permission:"granted"};
+  const stop=s.connectReleaseNotifications(()=>{checks++;});
+  const socket=s.sockets[0];
+  socket.onopen();
+  s.document.visibilityState="hidden";
+  s.document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(socket.readyState,1);
+  socket.message({type:"portal.push_pending"});
+  assert.equal(checks,2);
+  stop();
+  socket.message({type:"portal.push_pending"});
+  assert.equal(checks,2);
+});

@@ -279,6 +279,11 @@ async def _oa_notification_outbox_job() -> None:
     instances can safely work on different events without a global lock.
     """
     try:
+        from app.services.oa_receipts import sweep_office_receipts
+        await sweep_office_receipts()
+    except Exception:
+        logger.exception("OA receipt sweep failed")
+    try:
         from app.services.oa_notification_outbox import drain_oa_outbox
         await drain_oa_outbox(limit=15)
     except Exception:  # noqa: BLE001
@@ -288,7 +293,10 @@ async def _oa_notification_outbox_job() -> None:
 async def _prepare_notices_job() -> None:
     """Independent DB-only lane even when an external push request stalls."""
     from app.services.push_dispatch import drain_push_dispatch_jobs
-    await drain_push_dispatch_jobs(limit=6, prepare_notices=True)
+    from app.services.oa_notification_outbox import drain_oa_outbox
+    import asyncio
+    await asyncio.gather(drain_push_dispatch_jobs(limit=12, prepare_notices=True),
+                         drain_oa_outbox(limit=15, prepare_only=True))
 
 
 async def _push_dispatch_job() -> None:

@@ -117,6 +117,8 @@ async def claim_web_display(db, token):
     mac, _, value = token.partition(".")
     if not mac.isascii() or not hmac.compare_digest(signature(value), mac):
         return False
+    if value.startswith("local:"):
+        return False
     expiry, sub, session, user, key = value.split(".", 4)
     if int(expiry) <= now().timestamp():
         return False

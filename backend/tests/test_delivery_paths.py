@@ -182,3 +182,54 @@ async def test_click_alone_confirms_only_matching_delivery(old_state, other):
         if other:
             assert (await db.get(Delivery,2)).status == other
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["web", "native", "fallback"])
+@pytest.mark.parametrize("initial,other,expected", [
+    ("failed", None, "sent"), ("skipped", None, "sent"), ("pending", None, "sent"),
+    ("failed", "failed", "partial"), ("pending", "remaining", "pending"),
+    ("failed", "remaining", "partial"), ("pending", "stale", "partial")])
+async def test_office_click_confirms_exact_device_without_reopening(route,initial,other,expected):
+    engine, sessions = await setup()
+    key = "new_letter:5:1:"
+    sub = SimpleNamespace(user_id=1, session_id=2, id=3)
+    phone = SimpleNamespace(id=4,user_id=1,manufacturer="Test",model="A",app_version_name="1")
+    tracking = dict(bindings={"3":2, "5":6}, recipient_user_ids=[1], sent=[],
+                    remaining=[], stale=[], failed=[])
+    tracking["remaining" if initial=="pending" else "failed"].append(3)
+    if other:
+        tracking[other].append(5)
+    async with sessions() as db:
+        event = Office(id=1,key=key,payload={"_delivery":tracking, "employee_id":1},
+                       status=initial,attempts=4,last_error="recipient_or_letter_changed")
+        db.add(event)
+        db.add(UserSession(id=2,user_id=1,sid="test",user_agent="Android",last_seen_at=NOW))
+        if route == "fallback":
+            db.add(Inbox(device_id=4,subscription_id=3,session_id=2,event_key=key,payload={},
+                         state="web_showing",expires_at=NOW+timedelta(days=1)))
+        await db.commit()
+        for opened in (True,False,True):
+            assert await record_receipt(db,issue_receipt(key,sub),opened,native=phone if route=="native" else None)
+        await db.refresh(event)
+        receipt = (await db.scalars(select(OfficePushReceipt))).one()
+        assert receipt.received_at and receipt.opened_at and receipt.receipt_route == route
+        assert not receipt.needs_reconcile
+        assert event.status == expected and event.attempts == 4
+        d = event.payload["_delivery"]
+        assert d["sent"] == [3] and 3 not in (d["remaining"]+d["stale"]+d["failed"])
+        if expected == "sent":
+            assert event.last_error is None
+        elif expected == "pending":
+            assert d["remaining"] == [5]
+        else:
+            assert 5 in (d["failed"]+d["stale"]) and not d["remaining"]
+    await engine.dispose()
+
+
+def test_office_never_promotes_wrong_binding_or_user():
+    from app.core.oa_receipt_v181 import confirmed_delivery
+    payload = {"_delivery":dict(bindings={"3":2}, recipient_user_ids=[1], failed=[3])}
+    for evidence in [(3,9,1), (3,2,7), (4,2,1)]:
+        assert confirmed_delivery(payload, "failed", [evidence]) is None
+    assert confirmed_delivery({}, "skipped", [(3,2,1)]) is None

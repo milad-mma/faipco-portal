@@ -7,6 +7,9 @@ not OS display; missing VAPID is a retryable configuration failure.
 import asyncio
 import json
 import logging
+from urllib.parse import urlsplit
+from requests.exceptions import ConnectionError as HttpConnectionError, Timeout as HttpTimeout
+from app.services.push_backoff import providers
 from datetime import datetime, timedelta, timezone
 
 from pywebpush import WebPushException, webpush
@@ -340,8 +343,14 @@ class PushService:
                 delivery_results.append({"id": sub.id, "status": "failed", "error": "web_transport_unavailable"})
                 return
             delivered_web = False
+            host = urlsplit(target.endpoint).hostname
             async with semaphore:
                 try:
+                    wait = providers.delay(host)
+                    if wait:
+                        delivery_results.append({"id":sub.id, "status":"deferred",
+                                                 "error":"provider_backoff", "retry_after":wait})
+                        return
                     # خودِ webpush() یک تابع مسدودکننده (Blocking) است — با
                     # asyncio.to_thread در یک Thread جدا اجرا می‌شود تا
                     # Event Loop اصلی را برای بقیه درخواست‌های هم‌زمان سرور
@@ -358,13 +367,18 @@ class PushService:
                         # TTL is bounded by the remaining lifetime of the event.
                         ttl=max(0, min(int(ttl_seconds), MAX_TTL_SECONDS)),
                         headers={"Urgency": "high"},
-                        timeout=15,  # سرور Push کند/در دسترس نیست → بقیه‌ی گیرندگان معطل نمانند
+                        timeout=(4, 8),  # connect and read timeouts
                     )
+                    providers.reachable(host)
                     delivered_web = True
                     sent_count += 1
                     delivery_results.append({"id": sub.id, "status": "sent"})
                 except WebPushException as e:
                     status_code = getattr(getattr(e, "response", None), "status_code", None)
+                    if status_code:
+                        providers.reachable(host)
+                    elif isinstance(e.__cause__ or e.__context__, (OSError, HttpConnectionError, HttpTimeout)):
+                        providers.unreachable(host)
                     if status_code in (404, 410):
                         # اشتراک منقضی/لغوشده در مرورگر — از دیتابیس پاک می‌شود
                         stale_rows.append(target)
@@ -387,7 +401,8 @@ class PushService:
                     # اجرا نمی‌شد. اشتراک حذف نمی‌شود چون مشکل از شبکه‌ی سرور است، نه از دستگاه.
                     failed_count += 1
                     delivery_results.append({"id": sub.id, "status": "failed", "error": "network_or_transport_error"})
-                    host = sub.endpoint.split("/")[2] if sub.endpoint.count("/") >= 2 else "?"
+                    if isinstance(e, (OSError, HttpConnectionError, HttpTimeout)):
+                        providers.unreachable(host)
                     logger.warning(
                         "ارسال Push ناموفق (user_id=%s, subscription_id=%s, provider=%s): %s",
                         sub.user_id,

@@ -233,7 +233,7 @@ async def add_transport(db, result, key):
     sessions = {i.get("session_id") for i in items if i.get("session_id")}
     browsers = {(s,u):device_label(ua) for s,u,ua in await db.execute(select(
         UserSession.id, UserSession.user_id, UserSession.user_agent).where(UserSession.id.in_(sessions)))} if sessions else {}
-    names = {"native":"اپ اندروید", "web":"وب‌پوش", "fallback":"وب‌پوش پشتیبان",
+    names = {"local":"اعلان داخلی پرتال", "native":"اپ اندروید", "web":"وب‌پوش", "fallback":"وب‌پوش پشتیبان",
              "web_unknown":"وب‌پوش (نوع نامشخص)"}
     now = datetime.now(timezone.utc)
     for item in items:
@@ -321,7 +321,7 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
     payload = event.payload or {}
     tracking = payload.get("_delivery") or {}
     if without_receipt:
-        return await unconfirmed_people(db, source, event_id, tracking.get("recipient_user_ids"), personnel_code, offset)
+        return {**await unconfirmed_people(db, source, event_id, tracking.get("recipient_user_ids"), personnel_code, offset), "job_status": event.status}
     employee_id = payload.get("employee_id")
     code = await db.scalar(select(Employee.personnel_code).where(Employee.id == employee_id)) if employee_id else None
     recipients = tracking.get("recipient_user_ids") or []
@@ -343,5 +343,5 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
                 by_device[receipt.subscription_id].update(user_id=receipt.user_id, received_at=receipt.received_at,
                                                          opened_at=receipt.opened_at, receipt_device=receipt.receipt_device, receipt_route=receipt.receipt_route)
     await add_transport(db, result, event.key)
-    return {**result, "employee_id": employee_id, "personnel_code": code, "single_user_id": single_user,
+    return {**result, "job_status": event.status, "target_count": len(recipients) or None, "employee_id": employee_id, "personnel_code": code, "single_user_id": single_user,
             "message": message_reference(source, event.key), "attempts": event.attempts, "last_error": safe_reason(event.last_error)}
