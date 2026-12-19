@@ -146,3 +146,39 @@ async def test_running_app_can_claim_before_web_display_but_not_after(monkeypatc
         await native.finish_web(2,True)
         assert (await db.get(Inbox,2)).state == "offered"
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old_state", ["pending", "not_accepted"])
+@pytest.mark.parametrize("other", [None, "failed", "pending"])
+async def test_click_alone_confirms_only_matching_delivery(old_state, other):
+    engine, sessions = await setup()
+    key = "dispatch:notice:377:resend"
+    sub = SimpleNamespace(user_id=1, session_id=2, id=3)
+    phone = SimpleNamespace(id=4,user_id=1,manufacturer="Test",model="A",app_version_name="1")
+    async with sessions() as db:
+        job = Job(id=1,key=key,origin="demo",url="/notices/377",priority="normal",notice_type="normal",
+                  next_attempt_at=NOW, deadline_at=NOW+timedelta(days=1), status=old_state,
+                  target_count=2 if other else 1, initialized=True, last_error="unaccepted_targets_or_devices")
+        row = Delivery(id=1,job_id=1,subscription_id=3,session_id=2,user_id=1,next_attempt_at=NOW,
+                       attempts=4, status="ineligible" if old_state=="not_accepted" else "pending",
+                       last_error="recipient_or_notice_changed")
+        db.add_all([row,job])
+        if other:
+            db.add(Delivery(id=2,job_id=1,subscription_id=5,session_id=6,user_id=7,next_attempt_at=NOW,status=other))
+        await db.commit()
+        token = issue_receipt(key,sub)
+        assert await record_receipt(db, token, True, native=phone)
+        await db.refresh(row)
+        await db.refresh(job)
+        assert row.received_at == row.opened_at and row.received_at is not None
+        assert row.status == "accepted" and not row.last_error and row.attempts == 4
+        if not other:
+            assert job.status == "accepted" and not job.last_error
+        elif other == "failed":
+            assert job.status == "partial"
+        else:
+            assert job.status == old_state
+        if other:
+            assert (await db.get(Delivery,2)).status == other
+    await engine.dispose()

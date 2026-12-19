@@ -16,6 +16,8 @@ import Status, { states } from "../components/NotificationStatus";
 const sources = { dispatch: "صف عمومی پرتال", office: "اتوماسیون اداری" };
 const date = value => value ? new Date(value).toLocaleString("fa-IR") : "—";
 const reasons = {
+  unaccepted_targets_or_devices: "ارسال به بعضی مخاطبان یا دستگاه‌ها تأیید نشد",
+  recipient_or_notice_changed: "مخاطب یا اطلاعیه دیگر شرایط ارسال را ندارد",
   awaiting_eligible_devices: "در انتظار دستگاه واجد شرایط",
   retry_window_elapsed: "مهلت تلاش مجدد پایان یافت",
   network_or_transport_error: "خطای ارتباط با سرویس پوش",
@@ -68,6 +70,15 @@ function DeviceReceipt({ device }) {
     <Typography variant="body2">{device.opened_at ? `ثبت کلیک روی اعلان: ${date(device.opened_at)}` : "کلیک ثبت نشده"}</Typography>
   </Stack>;
 }
+function overallStatus(event, data) {
+  const status = data?.job_status ?? event.status;
+  const single = data?.target_count === 1 || (event.user_id != null && !event.multiple_users);
+  if (status === "accepted" && single && event.source === "dispatch" &&
+      (event.received_count || event.opened_count || data?.items?.some(d => d.received_at || d.opened_at))) {
+    return "device_received";
+  }
+  return status;
+}
 function Detail({ event, close, code, mobile }) {
   const [unconfirmed, setUnconfirmed] = useState(false);
   const params = useMemo(() => ({ personnel_code: code || undefined, without_receipt: unconfirmed }), [code, unconfirmed]);
@@ -83,8 +94,8 @@ function Detail({ event, close, code, mobile }) {
           <Button component={RouterLink} to={`/automation/letters/${event.message.record_id}`}
             sx={{ alignSelf: "flex-start" }}>مشاهدهٔ نامه در کارتابل</Button>
         )}
-        <Typography variant="body2" color="text.secondary">رسید یعنی دستگاه نمایش اعلان را گزارش کرده است. کلیک روی اعلان جداگانه ثبت می‌شود. بدون رسید، تحویل قطعی نیست.</Typography>
-        <Typography variant="caption">وضعیت کل ارسال</Typography><Status value={event.status} />
+        <Typography variant="body2" color="text.secondary">رسید یا کلیک ثبت‌شده، دریافت اعلان را تأیید می‌کند. خواندن اطلاعیه به‌تنهایی به معنی دریافت اعلان نیست.</Typography>
+        <Typography variant="caption">وضعیت کل ارسال</Typography><Status value={overallStatus(event, data)} />
         <Typography variant="caption">کلید فنی رویداد</Typography>
         <Typography dir="ltr" sx={{ overflowWrap: "anywhere" }}>{event.key}</Typography>
         {error && <Alert severity="error">دریافت جزئیات ناموفق بود.</Alert>}
@@ -178,7 +189,7 @@ export default function NotificationTrackingPage() {
           <Stack spacing={1} alignItems="flex-start" sx={{ overflowWrap: "anywhere" }}>
             <Typography variant="caption">{sources[row.source]} · ارسال شمارهٔ {row.id} · {date(row.created_at)}</Typography>
             <Typography fontWeight={700}>{messageReference(row)}</Typography>
-            <Recipient row={row} /><Typography variant="caption">وضعیت کل ارسال</Typography><Status value={row.status} /><ReceiptSummary row={row} />
+            <Recipient row={row} /><Typography variant="caption">وضعیت کل ارسال</Typography><Status value={overallStatus(row)} /><ReceiptSummary row={row} />
             {row.status === "pending" && <Typography variant="body2">تلاش بعدی: {date(row.next_attempt_at)}</Typography>}
             <Button onClick={() => select(row)}>جزئیات</Button>
           </Stack>
@@ -187,7 +198,7 @@ export default function NotificationTrackingPage() {
       <TableHead><TableRow>{["شناسه", "پیام مرتبط", "گیرنده", "زمان ثبت", "وضعیت کل ارسال", "تلاش بعدی", ""].map(t => <TableCell key={t}>{t}</TableCell>)}</TableRow></TableHead>
       <TableBody>{data.items.map(row => <TableRow hover key={row.source + row.id}>
         <TableCell>{row.id}</TableCell><TableCell sx={{ overflowWrap: "anywhere" }}>{messageReference(row)}</TableCell><TableCell><Recipient row={row} /></TableCell>
-        <TableCell>{date(row.created_at)}</TableCell><TableCell><Status value={row.status} /><ReceiptSummary row={row} /></TableCell>
+        <TableCell>{date(row.created_at)}</TableCell><TableCell><Status value={overallStatus(row)} /><ReceiptSummary row={row} /></TableCell>
         <TableCell>{row.status === "pending" ? date(row.next_attempt_at) : "—"}</TableCell>
         <TableCell><Button onClick={() => select(row)}>جزئیات</Button></TableCell>
       </TableRow>)}</TableBody></Table></TableContainer>}

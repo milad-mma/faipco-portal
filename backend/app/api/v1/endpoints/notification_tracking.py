@@ -288,7 +288,7 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
         if job is None:
             raise HTTPException(404)
         if without_receipt:
-            return await unconfirmed_people(db, source, event_id, job.user_ids, personnel_code, offset)
+            return {**await unconfirmed_people(db, source, event_id, job.user_ids, personnel_code, offset), "job_status": job.status}
         single_user = job.user_ids[0] if job.user_ids and len(job.user_ids) == 1 else None
         code = await db.scalar(select(Employee.personnel_code).join(User, User.employee_id == Employee.id)
                                .where(User.id == single_user)) if single_user is not None else None
@@ -312,7 +312,7 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
         await describe_messages(db, viewer, [{"source": source, "message": message}])
         return {**result, "single_user_id": single_user, "personnel_code": code,
                 "matched_user_ids": matched_users, "message": message,
-                "target_count": job.target_count if job.initialized else None,
+                "job_status": job.status, "target_count": job.target_count if job.initialized else None,
                 "no_device_count": job.no_device_count if job.initialized else None,
                 "deadline_at": job.deadline_at, "last_error": safe_reason(job.last_error)}
     event = await db.get(Office, event_id)

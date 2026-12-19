@@ -46,6 +46,29 @@ async def receipt_identity(db, key, sid, session_id, uid, native=None):
     return ("fallback" if session[1] else "web"), device_label(session[0])[:190]
 
 
+async def reconcile_confirmed_job(db, job_id):
+    """Never wait on a worker that is doing network I/O under the job lock."""
+    job = await db.scalar(select(PushDispatchJob).where(
+        PushDispatchJob.id == job_id,
+        PushDispatchJob.status.in_(("pending", "not_accepted", "failed", "partial", "expired", "cancelled"))
+    ).with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if not job or not job.initialized:
+        return
+    row = PushDispatchDelivery
+    pending, missed, users = (await db.execute(select(
+        func.count().filter(row.status == "pending"),
+        func.count().filter(row.status != "accepted"),
+        func.count(row.user_id.distinct())).where(row.job_id == job_id))).one()
+    incomplete = job.no_device_count or users < job.target_count
+    if pending or (job.status == "pending" and incomplete):
+        return
+    job.status = "partial" if missed or incomplete else "accepted"
+    job.last_error = "unaccepted_targets_or_devices" if job.status == "partial" else None
+    if job.finished_at is None:
+        job.finished_at = func.now()
+    job.body = None
+
+
 async def record_receipt(db, token, opened, *, native=None):
     mac, _, value = token.partition(".")
     if not mac.isascii() or not hmac.compare_digest(signature(value), mac):
@@ -59,7 +82,8 @@ async def record_receipt(db, token, opened, *, native=None):
     route, label = await receipt_identity(db, key, sid, session_id, uid, native)
     if key.startswith("dispatch:"):
         row = PushDispatchDelivery
-        fields = {"received_at": func.coalesce(row.received_at, func.now()),
+        fields = {"received_at": func.coalesce(row.received_at, row.opened_at, func.now()),
+                  "status": "accepted", "last_error": None,
                   "receipt_route": func.coalesce(row.receipt_route, route),
                   "receipt_device": func.coalesce(row.receipt_device, label)}
         if opened:
@@ -67,11 +91,12 @@ async def record_receipt(db, token, opened, *, native=None):
         stmt = update(row).where(row.job_id == select(PushDispatchJob.id).where(
             PushDispatchJob.key == key).scalar_subquery(), row.subscription_id == sid,
             row.session_id == session_id, row.user_id == uid).values(**fields)
-        delivery_id = await db.scalar(stmt.returning(row.id))
-        if delivery_id is None:
+        job_id = await db.scalar(stmt.returning(row.job_id))
+        if job_id is None:
             logger.warning("Receipt unmatched: event=%s subscription=%s session=%s user=%s action=%s",
                            key, sid, session_id, uid, "opened" if opened else "received")
             raise DeliveryNotFound()
+        await reconcile_confirmed_job(db, job_id)
     else:
         event_id = await db.scalar(select(OaNotificationOutbox.id).where(OaNotificationOutbox.key == key))
         if event_id is None:
