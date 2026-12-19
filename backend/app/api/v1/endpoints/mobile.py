@@ -168,10 +168,10 @@ async def native_ack(item_id: int, action: str, device: MobileDevice = Depends(c
         AndroidNotification.device_id == device.id, AndroidNotification.session_id == session_id).with_for_update())
     if not row or action not in ("received", "opened") or row.state not in ("native", "offered"):
         raise HTTPException(404)
+    # Receipt and inbox state must commit together, including on a retried click.
     row.state, row.lease_until = "native", None
-    await db.commit()
     try:
-        if not await record_receipt(db, row.payload["receipt_token"], action == "opened"):
+        if not await record_receipt(db, row.payload["receipt_token"], action == "opened", native=device):
             raise HTTPException(409)
     except DeliveryNotFound:
         raise HTTPException(409)

@@ -101,9 +101,10 @@ def eligible_subscriptions(user_ids: set[int], *, all_transports=False):
     ready = (select(native.id).join(MobileDevice, native.native_device_id == MobileDevice.id)
              .where(native.session_id == UserSession.id, native.user_id == UserSession.user_id,
                     MobileDevice.user_id == UserSession.user_id, MobileDevice.session_sid == UserSession.sid,
+                    MobileDevice.employee_id.is_not_distinct_from(User.employee_id),
                     MobileDevice.revoked_at.is_(None), MobileDevice.perm_notifications.is_(True),
                     native.client_ready.is_(True), MobileDevice.app_version_code >= 10007, app_enabled)
-             .correlate(UserSession))
+             .correlate(UserSession, User))
     if all_transports:
         return stmt
     # Only a new login inside the Android app needs time to link its native token.
@@ -384,7 +385,17 @@ class PushService:
                     if inbox_id:
                         await finish_web(inbox_id, delivered_web)
 
-        await asyncio.gather(*(send_one(sub) for sub in subscriptions))
+        # A failed native offer must not cause a retry of the entire mixed batch.
+        outcomes = await asyncio.gather(*(send_one(sub) for sub in subscriptions), return_exceptions=True)
+        for sub, outcome in zip(subscriptions, outcomes):
+            if isinstance(outcome, asyncio.CancelledError):
+                raise outcome
+            if isinstance(outcome, Exception):
+                logger.warning("Device transport error: subscription=%s type=%s", sub.id, type(outcome).__name__)
+                if not any(r["id"] == sub.id for r in delivery_results):
+                    failed_count += 1
+                    delivery_results.append({"id": sub.id, "status": "failed",
+                                             "error": "network_or_transport_error"})
 
         # حذف اشتراک‌های منقضی از دیتابیس
         if stale_rows:

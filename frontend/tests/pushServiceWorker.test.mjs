@@ -48,9 +48,9 @@ function fixture({ enabled = true, marker = 'session-A', fault = null, imageHook
     async getNotifications({ tag } = {}) { return shown.filter(n => !n.closed && (!tag || n.options.tag === tag)); },
   };
   const context = {
-    AbortController, fetch: async (_, opts) => ({ status: receiptHook?.(JSON.parse(opts.body)) ?? 204 }),
+    URL, AbortController, fetch: async (url, opts) => url.endsWith("/fallback-display") ? ({ok:true,json:async()=>({display:true})}) : ({ status: receiptHook?.(JSON.parse(opts.body)) ?? 204 }),
     self: { location: { origin: "https://portal.test" }, __WB_MANIFEST: [], addEventListener(type, fn) { handlers.set(type, fn); }, registration,
-      clients: { async openWindow() {}, async matchAll() { return [{ url: "https://portal.test", postMessage: msg => messages.push(msg) }]; }, },
+      clients: { async openWindow(url) { messages.push({ opened: url }); }, async matchAll() { return [{ url: "https://portal.test", postMessage: msg => messages.push(msg) }]; }, },
     },
     indexedDB: { open() { const req = {}; queueMicrotask(() => {
       if (fault === 'open') { req.error = new Error('mock open failure'); req.onerror?.(); }
@@ -162,4 +162,18 @@ test('receipts survive a network failure and drain when connectivity returns', a
   online = true;
   await f.retry();
   assert.equal(f.stores.pending.size, 0);
+});
+
+test('app backup opens only the active same-origin target', async () => {
+  const f = fixture();
+  await f.push({android_fallback:true, receipt_token:"token", url:"/notices"});
+  await f.click();
+  assert.equal(f.messages.at(-1).opened, "https://portal.test/notices");
+});
+test('a different account cannot follow an old notification', async () => {
+  const f = fixture();
+  await f.push({url:"/notices"});
+  await f.session(true,"B");
+  await f.click();
+  assert.ok(!f.messages.some(m => m.opened));
 });

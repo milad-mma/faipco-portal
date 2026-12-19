@@ -185,7 +185,7 @@ async def events(source: Source | None = None, state: str = Query("", max_length
             continue
         stmt = select(parent, func.count(table.received_at), func.count(table.opened_at)).where(
             parent.in_(ids), table.received_at.is_not(None)).group_by(parent)
-        if code and name == "dispatch":
+        if code:
             stmt = stmt.where(table.user_id.in_(users))
         for event_id, received, opened in await db.execute(stmt):
             counts[name, event_id] = (received, opened)
@@ -218,33 +218,81 @@ def safe_reason(value):
 
 async def add_transport(db, result, key):
     from app.models.push_dispatch import AndroidNotification as Inbox
-    rows = await db.execute(select(Inbox.subscription_id, Inbox.state, Inbox.expires_at).where(Inbox.event_key == key,
-        Inbox.subscription_id.in_([item["subscription_id"] for item in result["items"]])))
+    from app.models.user_session import UserSession
+    from app.models.mobile_device import MobileDevice
+    from app.services.session_service import device_label
     from datetime import datetime, timezone
+    items = result["items"]
+    if not items:
+        return
+    rows = await db.execute(select(Inbox.subscription_id, Inbox.session_id, Inbox.state,
+        Inbox.expires_at, Inbox.device_id, MobileDevice.manufacturer, MobileDevice.model)
+        .outerjoin(MobileDevice, MobileDevice.id == Inbox.device_id).where(
+            Inbox.event_key == key, Inbox.subscription_id.in_([i["subscription_id"] for i in items])))
+    states = {(r[0],r[1]): r for r in rows}
+    sessions = {i.get("session_id") for i in items if i.get("session_id")}
+    browsers = {(s,u):device_label(ua) for s,u,ua in await db.execute(select(
+        UserSession.id, UserSession.user_id, UserSession.user_agent).where(UserSession.id.in_(sessions)))} if sessions else {}
+    names = {"native":"اپ اندروید", "web":"وب‌پوش", "fallback":"وب‌پوش پشتیبان",
+             "web_unknown":"وب‌پوش (نوع نامشخص)"}
     now = datetime.now(timezone.utc)
-    states = {sid: (state, expiry) for sid, state, expiry in rows}
-    for item in result["items"]:
-        state, expiry = states.get(item["subscription_id"], (None, None))
-        if state in ("pending", "offered") and item["status"] == "accepted":
-            item["display_status"] = "inbox_expired" if expiry <= now else "inbox_waiting"
-        elif state == "cancelled":
-            item["display_status"] = "cancelled"
-        item["transport"] = ("اندروید" if state == "native" else "وب پشتیبان" if state in ("web", "web_showing", "web_seen")
-                             else "در انتظار تأیید مسیر" if state else "وب")
+    for item in items:
+        session_id = item.pop("session_id", None)
+        row = states.get((item["subscription_id"],session_id))
+        route = item.get("receipt_route")
+        item["device_label"] = item.pop("receipt_device", None)
+        if row:
+            _, _, state, expiry, did, make, model = row
+            if state in ("pending", "offered") and item["status"] == "accepted":
+                item["display_status"] = "inbox_expired" if expiry.replace(tzinfo=expiry.tzinfo or timezone.utc) <= now else "inbox_waiting"
+            elif state == "cancelled":
+                item["display_status"] = "cancelled"
+            if not route and item.get("received_at"):
+                route = {"native":"native", "web_seen":"fallback"}.get(state)
+            if not item["device_label"]:
+                item["device_label"] = " ".join(x for x in (make, model, f"#{did}") if x)
+            attempt = "وب‌پوش پشتیبان" if state in ("web","sending_web","web_showing","web_seen") else "اپ اندروید"
+        else:
+            browser = browsers.get((session_id,item.get("user_id")))
+            item["device_label"] = item["device_label"] or browser
+            attempt = "نامشخص"
+        item["transport"] = names.get(route, "مسیر قدیمی نامشخص" if item.get("received_at") else f"بدون رسید · مسیر تلاش {attempt}")
+
+
+async def unconfirmed_people(db, source, event_id, recipients, code, offset):
+    """Count accounts, not subscriptions. A receipt on any device covers that account."""
+    targets = set(recipients or [])
+    if code.strip():
+        _, matched = await personnel_matches(db, code.strip())
+        targets.intersection_update(matched)
+    table, parent = ((Delivery, Delivery.job_id) if source == "dispatch"
+                     else (OfficePushReceipt, OfficePushReceipt.event_id))
+    confirmed = set(await db.scalars(select(table.user_id).where(
+        parent == event_id, table.received_at.is_not(None)).distinct()))
+    missing = sorted(targets - confirmed)
+    ids = missing[offset:offset+30]
+    codes = dict((await db.execute(select(User.id, Employee.personnel_code).join(
+        Employee, Employee.id == User.employee_id).where(User.id.in_(ids)))).all()) if ids else {}
+    return {"items": [{"user_id":uid, "personnel_code":codes.get(uid)} for uid in ids],
+            "has_more":offset+30 < len(missing), "unconfirmed":len(missing),
+            "confirmed":len(targets)-len(missing), "audience_known":recipients is not None}
 
 
 @router.get("/{source}/{event_id}")
 async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=0),
+                       without_receipt: bool = False,
                        db: AsyncSession = Depends(get_db), personnel_code: Annotated[str, Query(max_length=64)] = "",
                  viewer: User = Depends(get_current_user)):
     if source == "dispatch":
         job = await db.scalar(select(Job).where(Job.id == event_id, Job.origin == dispatch_origin(), Job.status != "purged"))
         if job is None:
             raise HTTPException(404)
+        if without_receipt:
+            return await unconfirmed_people(db, source, event_id, job.user_ids, personnel_code, offset)
         single_user = job.user_ids[0] if job.user_ids and len(job.user_ids) == 1 else None
         code = await db.scalar(select(Employee.personnel_code).join(User, User.employee_id == Employee.id)
                                .where(User.id == single_user)) if single_user is not None else None
-        device_query = (select(Delivery.id, Delivery.subscription_id, Delivery.user_id, Employee.personnel_code, Delivery.status,
+        device_query = (select(Delivery.id, Delivery.subscription_id, Delivery.session_id, Delivery.receipt_route, Delivery.receipt_device, Delivery.user_id, Employee.personnel_code, Delivery.status,
                                        Delivery.received_at, Delivery.opened_at, Delivery.attempts, Delivery.next_attempt_at, Delivery.accepted_at,
                                        Delivery.last_error).select_from(Delivery)
                                 .outerjoin(User, User.id == Delivery.user_id)
@@ -272,6 +320,8 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
         raise HTTPException(404)
     payload = event.payload or {}
     tracking = payload.get("_delivery") or {}
+    if without_receipt:
+        return await unconfirmed_people(db, source, event_id, tracking.get("recipient_user_ids"), personnel_code, offset)
     employee_id = payload.get("employee_id")
     code = await db.scalar(select(Employee.personnel_code).where(Employee.id == employee_id)) if employee_id else None
     recipients = tracking.get("recipient_user_ids") or []
@@ -281,8 +331,9 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
                                      ("stale", "stale"), ("failed", "failed"))
                for device in tracking.get(group, [])]
     result = page(devices[offset:offset + 31], 30)
-    await add_transport(db, result, event.key)
     by_device = {item["subscription_id"]: item for item in result["items"]}
+    for sub, item in by_device.items():
+        item["session_id"] = tracking.get("bindings", {}).get(str(sub))
     if by_device:
         receipts = await db.scalars(select(OfficePushReceipt).where(OfficePushReceipt.event_id == event_id,
                                     OfficePushReceipt.subscription_id.in_(by_device)))
@@ -290,6 +341,7 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
         for receipt in receipts:
             if bindings.get(str(receipt.subscription_id)) == receipt.session_id:
                 by_device[receipt.subscription_id].update(user_id=receipt.user_id, received_at=receipt.received_at,
-                                                         opened_at=receipt.opened_at)
+                                                         opened_at=receipt.opened_at, receipt_device=receipt.receipt_device, receipt_route=receipt.receipt_route)
+    await add_transport(db, result, event.key)
     return {**result, "employee_id": employee_id, "personnel_code": code, "single_user_id": single_user,
             "message": message_reference(source, event.key), "attempts": event.attempts, "last_error": safe_reason(event.last_error)}

@@ -30,7 +30,23 @@ def issue_receipt(key, sub):
     return f"{signature(value)}.{value}"
 
 
-async def record_receipt(db, token, opened):
+async def receipt_identity(db, key, sid, session_id, uid, native=None):
+    from app.models.push_dispatch import AndroidNotification as Inbox
+    from app.models.user_session import UserSession
+    from app.services.session_service import device_label
+    if native is not None:
+        return "native", " ".join(str(x) for x in ("اندروید", native.manufacturer, native.model,
+            f"#{native.id}", native.app_version_name) if x)[:190]
+    web_backup = select(Inbox.id).where(Inbox.event_key == key, Inbox.subscription_id == sid,
+        Inbox.session_id == session_id).exists()
+    session = (await db.execute(select(UserSession.user_agent, web_backup).where(
+        UserSession.id == session_id, UserSession.user_id == uid))).first()
+    if not session:
+        return "web_unknown", None
+    return ("fallback" if session[1] else "web"), device_label(session[0])[:190]
+
+
+async def record_receipt(db, token, opened, *, native=None):
     mac, _, value = token.partition(".")
     if not mac.isascii() or not hmac.compare_digest(signature(value), mac):
         return False
@@ -38,9 +54,14 @@ async def record_receipt(db, token, opened):
     if int(expires) < time():
         return False
     sid, session_id, uid = int(sub), int(session), int(user)
+    if native is not None and native.user_id != uid:
+        return False
+    route, label = await receipt_identity(db, key, sid, session_id, uid, native)
     if key.startswith("dispatch:"):
         row = PushDispatchDelivery
-        fields = {"received_at": func.coalesce(row.received_at, func.now())}
+        fields = {"received_at": func.coalesce(row.received_at, func.now()),
+                  "receipt_route": func.coalesce(row.receipt_route, route),
+                  "receipt_device": func.coalesce(row.receipt_device, label)}
         if opened:
             fields["opened_at"] = func.coalesce(row.opened_at, func.now())
         stmt = update(row).where(row.job_id == select(PushDispatchJob.id).where(
@@ -57,7 +78,7 @@ async def record_receipt(db, token, opened):
             return False
         row = OfficePushReceipt
         stmt = insert(row).values(event_id=event_id, subscription_id=sid, session_id=session_id,
-                                  user_id=uid, received_at=func.now(), opened_at=func.now() if opened else None)
+                                  user_id=uid, receipt_route=route, receipt_device=label, received_at=func.now(), opened_at=func.now() if opened else None)
         stmt = (stmt.on_conflict_do_update(index_elements=[row.event_id, row.subscription_id, row.session_id],
                 set_={"opened_at": func.coalesce(row.opened_at, func.now())}) if opened
                 else stmt.on_conflict_do_nothing())

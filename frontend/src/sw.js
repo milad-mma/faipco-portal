@@ -360,7 +360,7 @@ self.addEventListener("push", (event) => {
           badge,
           dir: "rtl", // جهت متن اعلان راست‌به‌چپ
           lang: "fa", // زبان متن اعلان
-          data: { url: payload.url || "/notices", sessionMarker: marker, receiptToken: payload.receipt_token }, // مسیر مقصد برای استفاده در رویداد notificationclick
+          data: { androidFallback: !!payload.android_fallback, url: payload.url || "/notices", sessionMarker: marker, receiptToken: payload.receipt_token }, // مسیر مقصد برای استفاده در رویداد notificationclick
           requireInteraction: true, // اعلان خودش بسته نمی‌شود، تا کاربر حتماً ببیندش
           silent: false, // صدای پیش‌فرض اعلان سیستم پخش شود (هیچ‌وقت بی‌صدا نباشد)
           vibrate: [400, 150, 400, 150, 400], // الگوی ویبره قوی و واضح، برای هر اولویتی یکسان
@@ -409,14 +409,24 @@ self.addEventListener("notificationclick", (event) => {
         await reportReceipt(data.receiptToken, "opened");
       }
     })().catch(() => {}),
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientsList) => {
+    (async () => {
+      const data = event.notification.data;
+      if (!data?.sessionMarker || await activePushSessionMarker() !== data.sessionMarker) return;
+      const url = new URL(targetUrl, self.location.origin);
+      if (url.origin !== self.location.origin || url.username || url.password) return;
+      // Do not force a regular Samsung browser tab to the front for an app fallback.
+      // Let the browser resolve the same-origin HTTPS launch. Native clicks use PendingIntent.
+      if (data.androidFallback) return self.clients.openWindow(url.href);
+      const clientsList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of clientsList) {
-        if (client.url.includes(self.location.origin) && "focus" in client) {
-          client.navigate(targetUrl);
-          return client.focus();
+        if (new URL(client.url).origin === self.location.origin && "focus" in client) {
+          try {
+            const next = await client.navigate(url.href);
+            return await (next || client).focus();
+          } catch { /* try another open client */ }
         }
       }
-      return self.clients.openWindow(targetUrl);
-    })
+      return self.clients.openWindow(url.href);
+    })()
   ]));
 });

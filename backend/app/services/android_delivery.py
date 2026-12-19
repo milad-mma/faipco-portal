@@ -38,6 +38,8 @@ async def offer(sub, payload, ttl):
     async with AsyncSessionLocal() as db:
         row = await db.scalar(select(Inbox).where(Inbox.subscription_id == sub.id,
             Inbox.session_id == sub.session_id, Inbox.event_key == payload["notification_key"]).with_for_update())
+        if row is None or row.state == "cancelled":
+            return "pending", None
         if row.state in ("native", "web", "web_seen", "web_showing"):
             return "accepted", None
         if row.expires_at <= now() or (row.lease_until and row.lease_until > now()):
@@ -48,7 +50,9 @@ async def offer(sub, payload, ttl):
             .order_by(PushSubscription.id.desc()).limit(1))).first()
         if not fallback:
             return "queued", None
-        row.state, row.lease_until = "sending_web", now() + timedelta(minutes=1)
+        # Sending a backup is not a display claim. A waking app can still win
+        # until the browser atomically acquires web_showing.
+        row.state, row.lease_until = "sending_web", None
         await db.commit()
         return row.id, fallback[0]
 
@@ -56,7 +60,7 @@ async def offer(sub, payload, ttl):
 async def finish_web(row_id, success):
     async with AsyncSessionLocal() as db:
         await db.execute(update(Inbox).where(Inbox.id == row_id, Inbox.state == "sending_web")
-                         .values(state="web" if success else "pending", lease_until=now() + timedelta(minutes=2) if success else None))
+                         .values(state="web" if success else "pending", lease_until=None))
         await db.commit()
 
 

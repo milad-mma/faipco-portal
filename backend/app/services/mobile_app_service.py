@@ -294,7 +294,7 @@ async def register_device(db: AsyncSession, payload: DeviceRegisterIn, ip: str |
     ).scalars().all()
     token = secrets.token_urlsafe(40)
     # همان گوشی، همان کاربر (مثلاً اتصال خودکار در هر باز شدن اپ): همان رکورد با توکن تازه، بدون ردیف جدید
-    same = next((d for d in old if d.user_id == user.id), None)
+    same = next((d for d in old if d.user_id == user.id and d.employee_id == user.employee_id), None)
     if same is not None:
         same.session_sid = pairing.session_sid
         same.token_hash = _hash(token)
@@ -348,6 +348,8 @@ async def get_device_by_token(db: AsyncSession, token: str | None, *, lock_statu
     user = await db.get(User, device.user_id)
     if user is None or not user.is_active:
         raise DeviceAuthError("حساب کاربری فعال نیست.")
+    if user.employee_id != device.employee_id:
+        raise DeviceAuthError("حساب پرسنلی تغییر کرده است. اپ را دوباره متصل کنید.")
     if user.employee_id is not None:
         employee = await db.get(Employee, user.employee_id)
         if not employee or not employee.is_active or not employee.is_enabled:
@@ -411,6 +413,23 @@ def is_healthy(issues: list[str]) -> bool:
     return not any(i in BLOCKING_ISSUES for i in issues)
 
 
+def installation_owners(device):
+    """Only proven historical registrations of this installation and same account."""
+    return select(MobileDevice.id).where(
+        MobileDevice.device_uid == device.device_uid,
+        MobileDevice.user_id == device.user_id,
+        MobileDevice.employee_id == device.employee_id,
+        MobileDevice.revoked_at.is_not(None),
+        MobileDevice.id != device.id,
+    )
+
+
+async def previous_owners(db, device):
+    if not device.employee_id or not device.device_uid:
+        return []
+    return list(await db.scalars(installation_owners(device)))
+
+
 async def update_device_status(db: AsyncSession, device: MobileDevice, payload: DeviceStatusIn,
                                ip: str | None, *, background_tasks=None) -> dict:
     """گزارش وضعیت اپ را ذخیره می‌کند؛ خروجی: سالم بودن، مشکلات و اطلاعات نسخه‌ی جدید."""
@@ -452,6 +471,7 @@ async def update_device_status(db: AsyncSession, device: MobileDevice, payload: 
     issues = device_issues(device, cfg, bool(await configured_sites(db)))
     latest = await latest_release_info(db)
     return {
+        "previous_event_owners": await previous_owners(db, device),
         "healthy": is_healthy(issues),
         "issues": [{"code": i, "label": ISSUE_LABELS[i], "blocking": i in BLOCKING_ISSUES} for i in issues],
         "latest_version_code": latest["version_code"] if latest else None,
@@ -628,7 +648,12 @@ async def process_geofence_events(
     for ev in sorted(events, key=lambda e: times[id(e)][0]):
         existing = (
             await db.execute(
-                select(GeofenceEvent).where(GeofenceEvent.device_id == device.id, GeofenceEvent.client_event_id == ev.id)
+                select(GeofenceEvent).where(
+                    (GeofenceEvent.device_id == device.id) |
+                    ((GeofenceEvent.device_id.in_(installation_owners(device))) &
+                     (GeofenceEvent.employee_id == device.employee_id)),
+                    GeofenceEvent.client_event_id == ev.id
+                ).order_by(GeofenceEvent.id).limit(1)
             )
         ).scalar_one_or_none()
         if existing is not None:  # ارسال دوباره‌ی همان رویداد (مثلاً قطع شبکه بعد از ثبت)

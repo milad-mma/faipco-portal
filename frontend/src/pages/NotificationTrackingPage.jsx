@@ -63,12 +63,14 @@ function ReceiptSummary({ row }) {
 }
 function DeviceReceipt({ device }) {
   return <Stack spacing={0.5}>
+    {device.device_label && <Typography variant="body2" dir="auto">{device.device_label}</Typography>}
     <Typography variant="body2">{device.received_at ? `ثبت رسید دستگاه: ${date(device.received_at)}` : "رسید دستگاه ثبت نشده"}</Typography>
     <Typography variant="body2">{device.opened_at ? `ثبت کلیک روی اعلان: ${date(device.opened_at)}` : "کلیک ثبت نشده"}</Typography>
   </Stack>;
 }
 function Detail({ event, close, code, mobile }) {
-  const params = useMemo(() => ({ personnel_code: code || undefined }), [code]);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const params = useMemo(() => ({ personnel_code: code || undefined, without_receipt: unconfirmed }), [code, unconfirmed]);
   const [offset, move] = useState(0);
   const [refresh, reload] = useState(0);
   const { data, error } = useReport(`/notification-tracking/${event.source}/${event.id}`, params, offset, refresh);
@@ -81,12 +83,23 @@ function Detail({ event, close, code, mobile }) {
           <Button component={RouterLink} to={`/automation/letters/${event.message.record_id}`}
             sx={{ alignSelf: "flex-start" }}>مشاهدهٔ نامه در کارتابل</Button>
         )}
+        <Typography variant="body2" color="text.secondary">رسید یعنی دستگاه نمایش اعلان را گزارش کرده است. کلیک روی اعلان جداگانه ثبت می‌شود. بدون رسید، تحویل قطعی نیست.</Typography>
         <Typography variant="caption">وضعیت کل ارسال</Typography><Status value={event.status} />
         <Typography variant="caption">کلید فنی رویداد</Typography>
         <Typography dir="ltr" sx={{ overflowWrap: "anywhere" }}>{event.key}</Typography>
         {error && <Alert severity="error">دریافت جزئیات ناموفق بود.</Alert>}
         {!error && !data && <LinearProgress />}
-        {data && <>
+        <Stack direction="row" spacing={1}>
+          <Button variant={!unconfirmed ? "contained" : "outlined"} onClick={() => {move(0); setUnconfirmed(false);}}>جزئیات دستگاه‌ها</Button>
+          <Button variant={unconfirmed ? "contained" : "outlined"} onClick={() => {move(0); setUnconfirmed(true);}}>افراد بدون رسید</Button>
+        </Stack>
+        {data && unconfirmed && (data.audience_known ? <>
+          <Typography>دارای رسید از حداقل یک دستگاه {data.confirmed} نفر · بدون رسید {data.unconfirmed} نفر</Typography>
+          {code && <Typography variant="caption">فیلتر کد پرسنلی {code} اعمال شده است.</Typography>}
+          {data.items.map(person => <Card key={person.user_id} variant="outlined" sx={{p:1.5}}><Recipient row={person} /></Card>)}
+          {(offset > 0 || data.has_more) && <Pages offset={offset} more={data.has_more} move={move} />}
+        </> : <Alert severity="info">فهرست حساب‌های مقصد برای این ارسال ثبت نشده است.</Alert>)}
+        {data && !unconfirmed && <>
           {data.target_count != null && <Typography>تعداد مخاطبان: {data.target_count} · بدون دستگاه: {data.no_device_count}</Typography>}
           {data.single_user_id != null && <Typography>شناسهٔ کاربر مقصد: {data.single_user_id} · کد پرسنلی: {data.personnel_code ?? "—"}</Typography>}
           {data.single_user_id == null && data.employee_id != null && <Typography>شناسهٔ پرسنل: {data.employee_id} · کد پرسنلی: {data.personnel_code ?? "—"}</Typography>}

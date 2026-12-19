@@ -47,6 +47,8 @@ class PushDispatchDelivery(Base):
     last_error: Mapped[str | None] = mapped_column(String(120), nullable=True)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    receipt_route: Mapped[str | None] = mapped_column(String(16))
+    receipt_device: Mapped[str | None] = mapped_column(String(190))
 
 
 class OfficePushReceipt(Base):
@@ -57,6 +59,8 @@ class OfficePushReceipt(Base):
     user_id: Mapped[int]
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    receipt_route: Mapped[str | None] = mapped_column(String(16))
+    receipt_device: Mapped[str | None] = mapped_column(String(190))
 
 
 class AndroidNotification(Base):
