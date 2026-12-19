@@ -98,22 +98,54 @@ def eligible_subscriptions(user_ids: set[int], *, all_transports=False):
     native = aliased(PushSubscription)
     app_enabled = select(SystemSetting.key).where(
         SystemSetting.key == "mobile_app_feature_enabled", SystemSetting.value == "true").exists()
+    # A reinstall can leave two valid session IDs. Pick one primary Android
+    # installation per account, independently of the current delivery batch.
+    login = aliased(UserSession)
     ready = (select(native.id).join(MobileDevice, native.native_device_id == MobileDevice.id)
-             .where(native.session_id == UserSession.id, native.user_id == UserSession.user_id,
-                    MobileDevice.user_id == UserSession.user_id, MobileDevice.session_sid == UserSession.sid,
+             .join(login, login.id == native.session_id)
+             .where(native.user_id == User.id, login.user_id == User.id,
+                    login.revoked_at.is_(None), login.last_seen_at >= expires_before,
+                    MobileDevice.user_id == User.id, MobileDevice.session_sid == login.sid,
                     MobileDevice.employee_id.is_not_distinct_from(User.employee_id),
                     MobileDevice.revoked_at.is_(None), MobileDevice.perm_notifications.is_(True),
                     native.client_ready.is_(True), MobileDevice.app_version_code >= 10007, app_enabled)
-             .correlate(UserSession, User))
+             .correlate(User))
     if all_transports:
         return stmt
     # Only a new login inside the Android app needs time to link its native token.
     # A standalone browser on an Android phone remains a normal Web Push client.
     web_ready = or_(UserSession.client_app.is_(None), UserSession.client_app != "android",
                     UserSession.created_at <= datetime.now(timezone.utc) - ANDROID_LINK_GRACE, ~app_enabled)
+    # Keep desktop/iOS subscriptions independent. An Android browser in
+    # a separate session must not race the native app or its leased fallback.
+    android_session = or_(UserSession.client_app == "android",
+                          UserSession.user_agent.ilike("%android%"),
+                          UserSession.user_agent.ilike("%SamsungBrowser%"),
+                          UserSession.id.in_(select(native.session_id).where(
+                              native.user_id == User.id, native.native_device_id.is_not(None)).correlate(User)))
     return stmt.where(or_(
-        and_(PushSubscription.native_device_id.is_(None), ~ready.exists(), web_ready),
-        PushSubscription.id == ready.order_by(native.id.desc()).limit(1).scalar_subquery()))
+        and_(PushSubscription.native_device_id.is_(None), web_ready,
+             or_(android_session.is_not(True), ~ready.exists())),
+        PushSubscription.id == ready.order_by(MobileDevice.created_at.desc(), native.id.desc())
+                                    .limit(1).scalar_subquery()))
+
+
+async def push_body(db, notice_type, body):
+    if body:
+        return body
+    key = {"payroll": "notices.payroll", "attendance_card": "notices.attendance_card"}.get(
+        notice_type, "notices.new")
+    return await notification_templates.render(db, None, key)
+
+
+def delivery_message(sub, marker, name, url, body, priority, notice_type, key, signed):
+    return {
+        "title": f"{name} عزیز،" if name else "پرتال سازمانی",
+        "body": body, "url": url, "priority": priority, "notice_type": notice_type,
+        "session_marker": marker,
+        **({"receipt_token": issue_receipt(key, sub)} if signed and key else {}),
+        **({"notification_key": key} if key else {}),
+    }
 
 
 async def bindings_are_ready(db, bindings: dict) -> bool:
@@ -270,12 +302,7 @@ class PushService:
         # تعداد ارسال هم‌زمان را به ۲۰ محدود می‌کند تا فشار روی سرویس Push/شبکه
         # کنترل شود؛ به این ترتیب ارسال به صدها گیرنده از Timeout درخواست HTTP عبور نمی‌کند.
         # متن پیش‌فرض اعلان اطلاعیه (قابل‌ویرایش در «متن اعلان‌ها»ی اطلاعیه‌ها؛ جدا برای فیش حقوقی/کارکرد)
-        default_body = None
-        if not body:
-            key = {"payroll": "notices.payroll", "attendance_card": "notices.attendance_card"}.get(
-                notice_type, "notices.new"
-            )
-            default_body = await notification_templates.render(self.db, None, key)
+        default_body = await push_body(self.db, notice_type, body)
         sent_count = 0
         failed_count = 0
         stale_rows: list[PushSubscription] = []  # شناسه اشتراک‌های منقضی برای حذف
@@ -288,20 +315,8 @@ class PushService:
             recipient_name = name_by_user_id.get(sub.user_id)
             # عنوان/متن واقعی اطلاعیه در اعلان نمایش داده نمی‌شود؛ یک پیام
             # استاندارد و ثابت که فقط با نام مخاطب شخصی‌سازی می‌شود.
-            notification_title = f"{recipient_name} عزیز،" if recipient_name else "پرتال سازمانی"
-            notification_body = body or default_body
-            message = {
-                "title": notification_title,
-                "body": notification_body,
-                "url": url,
-                "priority": priority,
-                "notice_type": notice_type,
-                # Not a credential: device-session correlation so a delayed
-                # Push from a previous login cannot appear after account switch.
-                "session_marker": marker_by_subscription[sub.id],
-                **({"receipt_token": issue_receipt(notification_key, sub)} if session_bindings and notification_key else {}),
-                **({"notification_key": notification_key} if notification_key else {}),
-            }
+            message = delivery_message(sub, marker_by_subscription[sub.id], recipient_name, url,
+                                       default_body, priority, notice_type, notification_key, session_bindings)
             target = sub
             inbox_id = None
             if getattr(sub, "native_device_id", None) is not None:

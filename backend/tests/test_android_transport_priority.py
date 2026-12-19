@@ -2,9 +2,10 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import pytest
 pytest.importorskip("aiosqlite")
-from sqlalchemy import event, update
+from sqlalchemy import event, update, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.db.session import Base
+from app.models.push_dispatch import PushDispatchDelivery, PushDispatchJob
 from app.models.employee import Employee
 from app.models.mobile_device import MobileDevice
 from app.models.system_setting import SystemSetting
@@ -25,7 +26,7 @@ async def test_session_priority_and_receipt(monkeypatch):
     async with engine.begin() as conn:
         await conn.run_sync(lambda sync: Base.metadata.create_all(sync, tables=[
             m.__table__ for m in (Employee, MobileDevice, Site, User, UserSession,
-                                  SystemSetting, PushSubscription, native.Inbox)]))
+                                  SystemSetting, PushSubscription, native.Inbox, PushDispatchDelivery, PushDispatchJob)]))
     now = datetime.now(timezone.utc)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(native, "AsyncSessionLocal", sessions)
@@ -56,6 +57,42 @@ async def test_session_priority_and_receipt(monkeypatch):
         assert not await native.register_transport(db, device, 1)
         await db.commit()
         assert await routes() == {"https://browser", "android:1:1"}
+        # Previous app session + new install + Samsung PWA + independent desktop.
+        from app.services.push_dispatch import add_devices
+        browser = await db.get(UserSession, 2)
+        browser.user_agent = "Chrome Windows"
+        samsung = UserSession(id=3, user_id=1, sid="pwa", user_agent="Android SamsungBrowser/22",
+                              created_at=now, last_seen_at=now)
+        second = UserSession(id=4, user_id=1, sid="app2", client_app="android",
+                             created_at=now, last_seen_at=now)
+        newer = MobileDevice(id=2, user_id=1, employee_id=1, device_uid="d2", session_sid="app2",
+                             token_hash="h2", created_at=now+timedelta(seconds=1),
+                             perm_notifications=True, app_version_code=10011)
+        db.add_all([samsung, second, newer,
+                    PushSubscription(user_id=1, session_id=3, endpoint="https://pwa",
+                                     auth="a", p256dh="b", client_ready=True)])
+        await db.flush()
+        assert await native.register_transport(db, newer, 4)
+        await db.commit()
+        assert await routes() == {"https://browser", "android:2:4"}
+        job = PushDispatchJob(id=1, key="dispatch:notice:375:resend", notice_id=375, origin="test",
+                              url="/notices/375", body="test", priority="normal", notice_type="normal",
+                              next_attempt_at=now, deadline_at=now+timedelta(days=1))
+        db.add(job)
+        await db.flush()
+        assert await add_devices(db, job, {1}, now) == {1}
+        assert await add_devices(db, job, {1}, now) == {1}
+        await db.commit()
+        staged = (await db.scalars(select(native.Inbox))).one()
+        assert (staged.device_id, staged.session_id, staged.state) == (2, 4, "pending")
+        assert staged.payload["session_marker"] == "app2"
+        assert staged.payload["url"] == "/notices/375" and staged.payload["receipt_token"]
+        assert set(await db.scalars(select(PushDispatchDelivery.session_id))) == {2, 4}
+        second.revoked_at = now
+        await db.commit()
+        assert await routes() == {"https://browser", "android:1:1"}
+        samsung.revoked_at = now
+        await db.commit()
         sub = await db.scalar(eligible_subscriptions({1}).where(PushSubscription.session_id == 1))
         await db.commit()
 
@@ -67,6 +104,12 @@ async def test_session_priority_and_receipt(monkeypatch):
 
         monkeypatch.setattr(native, "asyncio", SimpleNamespace(sleep=sleep))
         assert await native.offer(sub, {"notification_key":"received"}, 60) == ("accepted", None)
+        # A late provider pass must skip the five-second wait and fallback.
+        async def unexpected_wait(seconds):
+            pytest.fail("already confirmed")
+        monkeypatch.setattr(native, "asyncio", SimpleNamespace(sleep=unexpected_wait))
+        assert await native.offer(sub, {"notification_key":"received"}, 60) == ("accepted", None)
+        monkeypatch.setattr(native, "asyncio", SimpleNamespace(sleep=sleep))
         row, backup = await native.offer(sub, {"notification_key":"timeout"}, 60)
         assert backup.endpoint == "https://app"
         await native.finish_web(row, True)

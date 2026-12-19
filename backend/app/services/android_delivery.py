@@ -30,7 +30,15 @@ async def offer(sub, payload, ttl):
     stmt = insert(Inbox).values(device_id=sub.native_device_id, subscription_id=sub.id, session_id=sub.session_id,
         event_key=payload["notification_key"], payload=payload, state="pending", expires_at=expiry)
     async with AsyncSessionLocal() as db:
-        await db.execute(stmt.on_conflict_do_nothing())
+        inserted = await db.scalar(stmt.on_conflict_do_nothing().returning(Inbox.id))
+        if inserted is None:
+            # The independent notice worker can have a confirmed receipt
+            # before the network worker even starts. Never wake it again.
+            state = await db.scalar(select(Inbox.state).where(
+                Inbox.subscription_id == sub.id, Inbox.session_id == sub.session_id,
+                Inbox.event_key == payload["notification_key"]))
+            if state in ("native", "web", "web_seen", "web_showing"):
+                return "accepted", None
         await db.execute(text("SELECT pg_notify('faipco_android_inbox', :target)"), {"target": str(sub.native_device_id)})
         await db.commit()
     # Give a running native client the first opportunity. Never hold a DB connection while waiting.

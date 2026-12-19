@@ -38,16 +38,7 @@ import {
   unarchiveNotice,
 } from "../api/notices";
 import NoticeReportTable from "../components/NoticeReportTable";
-
-// برچسب و رنگ نشان اولویت هر اطلاعیه
-const PRIORITY_LABELS = {
-  // کم = خاکستری خنثی، عادی = رنگ Secondary پروژه، بالا = قرمز کم‌رنگ، فوری = قرمز کامل
-  // (بالا و فوری رنگ متفاوت دارند تا از هم قابل تشخیص باشند)
-  low: { label: "کم", bg: "action.selected", color: "text.secondary" },
-  normal: { label: "عادی", bg: "secondary.main", color: "secondary.contrastText" },
-  high: { label: "بالا", bg: "error.light", color: "common.white" },
-  urgent: { label: "فوری", bg: "error.main", color: "error.contrastText" },
-};
+import NoticePriorityBadge from "../components/NoticePriorityBadge";
 
 // عنوان صفحه و برچسب Chip برای اطلاعیه‌های نوع فیش حقوقی/کارکرد
 const NOTICE_TYPE_META = {
@@ -61,31 +52,6 @@ const TABS = [
   { key: "sent", label: "ارسالی", icon: <SendOutlinedIcon fontSize="small" /> },
   { key: "archive", label: "آرشیو", icon: <ArchiveOutlinedIcon fontSize="small" /> },
 ];
-
-// نشان گرد اولویت اطلاعیه؛ ورودی: priority (low/normal/high/urgent، پیش‌فرض normal)
-function PriorityBadge({ priority }) {
-  const cfg = PRIORITY_LABELS[priority] || PRIORITY_LABELS.normal;
-  return (
-    <Box
-      sx={{
-        borderRadius: 999,
-        bgcolor: cfg.bg,
-        color: cfg.color,
-        height: 28,
-        minWidth: 44,
-        px: 1,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        fontSize: 12,
-        fontWeight: 800,
-        flexShrink: 0,
-      }}
-    >
-      {cfg.label}
-    </Box>
-  );
-}
 
 /**
  * کارت بازشونده یک اطلاعیه دریافتی/آرشیوشده.
@@ -207,7 +173,7 @@ const ReceivedNoticeCard = memo(function ReceivedNoticeCard({ notice, onOpened, 
           {notice.attachment_items?.length > 0 && (
             <AttachFileOutlinedIcon fontSize="small" sx={{ color: "text.secondary" }} titleAccess="دارای پیوست" />
           )}
-          <PriorityBadge priority={notice.priority} />
+          <NoticePriorityBadge priority={notice.priority} />
         </Stack>
       </Box>
       {/* بخش بازشونده: متن، دکمه دانلود فیش، فرستنده و دکمه آرشیو */}

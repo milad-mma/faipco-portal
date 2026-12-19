@@ -285,6 +285,12 @@ async def _oa_notification_outbox_job() -> None:
         logger.exception("بازیابی اعلان‌های صف‌شده‌ی اتوماسیون ناموفق بود")
 
 
+async def _prepare_notices_job() -> None:
+    """Independent DB-only lane even when an external push request stalls."""
+    from app.services.push_dispatch import drain_push_dispatch_jobs
+    await drain_push_dispatch_jobs(limit=6, prepare_notices=True)
+
+
 async def _push_dispatch_job() -> None:
     """Durable Web Push recovery. SKIP LOCKED protects across processes."""
     try:
@@ -575,6 +581,10 @@ async def start_scheduler() -> None:
         coalesce=True,
     )
 
+    scheduler.add_job(
+        _prepare_notices_job, trigger="interval", seconds=2, id="prepare_native_notices",
+        replace_existing=True, max_instances=1, coalesce=True,
+    )
     scheduler.add_job(
         _push_dispatch_job,
         trigger="interval",

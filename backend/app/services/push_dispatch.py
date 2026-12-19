@@ -285,16 +285,47 @@ async def add_devices(db, job, audience, now, *, recovering=False):
         PushSubscription.id, PushSubscription.session_id, PushSubscription.user_id,
         PushSubscription.client_ready, maintain_column_froms=True,
     )
+    notice = getattr(job, "notice_id", None) is not None
+    if notice:
+        from app.models.user_session import UserSession
+        stmt = stmt.add_columns(PushSubscription.native_device_id, UserSession.sid,
+                                Employee.first_name, Employee.last_name)
     rows = (await db.execute(stmt)).all()
     for start in range(0, len(rows), 500):
         await db.execute(insert(PushDispatchDelivery).values([
             dict(job_id=job.id, subscription_id=sid, session_id=session_id, user_id=uid,
                  status="pending", attempts=0,
                  next_attempt_at=now + DEVICE_REGISTRATION_GRACE if recovering and ready is not True else now)
-            for sid, session_id, uid, ready in rows[start:start + 500]
+            for sid, session_id, uid, ready, *_ in rows[start:start + 500]
         ]).on_conflict_do_nothing(index_elements=[PushDispatchDelivery.job_id,
             PushDispatchDelivery.subscription_id, PushDispatchDelivery.session_id]))
+    if notice:
+        devices = [r for r in rows if r[4] is not None]
+        if devices:
+            await stage_native_notices(db, job, devices)
     return {row[2] for row in rows}
+
+
+async def stage_native_notices(db, job, devices):
+    """Commit receipts' bindings, native inbox and wakeups in one transaction."""
+    from app.models.push_dispatch import AndroidNotification as Inbox
+    from app.services.push_service import delivery_message, push_body
+    body = await push_body(db, job.notice_type, job.body)
+    for start in range(0, len(devices), 250):
+        values = []
+        for sid, session_id, uid, _, device, marker, first, last in devices[start:start+250]:
+            sub = PushSubscription(id=sid, session_id=session_id, user_id=uid)
+            name = " ".join(filter(None, (first, last)))
+            payload = delivery_message(sub, marker, name, job.url, body, job.priority,
+                                       job.notice_type, job.key, True)
+            values.append(dict(subscription_id=sid, session_id=session_id, device_id=device,
+                               event_key=job.key, expires_at=job.deadline_at, state="pending", payload=payload))
+        inserted = insert(Inbox).values(values).on_conflict_do_nothing().returning(Inbox.id)
+        # PostgreSQL delivers NOTIFY only after commit. No external provider call.
+        ids = (await db.scalars(inserted)).all()
+        if ids:
+            await db.execute(select(func.pg_notify("faipco_android_inbox", cast(Inbox.device_id, String)))
+                             .where(Inbox.id.in_(ids)))
 
 
 async def initialize_job(db, job, audience, now):
@@ -446,7 +477,7 @@ async def process_job(db, job, now):
     await finish_if_ready(db, job, utcnow(), audience)
 
 
-async def drain_push_dispatch_jobs(limit=12, *, job_ids=None):
+async def drain_push_dispatch_jobs(limit=12, *, job_ids=None, prepare_notices=False):
     """One bounded batch per locked job/transaction, concurrent worker safe.
 
     A crash after provider acceptance but before commit can resend the same key;
@@ -456,12 +487,16 @@ async def drain_push_dispatch_jobs(limit=12, *, job_ids=None):
     for _ in range(limit):
         async with AsyncSessionLocal() as db:
             now = utcnow()
-            if not await db.scalar(select(func.pg_try_advisory_xact_lock(PUSH_TRANSPORT_LOCK))):
+            if not prepare_notices and not await db.scalar(select(func.pg_try_advisory_xact_lock(PUSH_TRANSPORT_LOCK))):
                 break
             stmt = select(PushDispatchJob).where(
                 PushDispatchJob.origin == dispatch_origin(), PushDispatchJob.status == "pending",
                 PushDispatchJob.next_attempt_at <= now,
             )
+            if prepare_notices:
+                # Row locking alone is sufficient for the DB-only initialization.
+                # process_job returns after initialize_job, before any provider I/O.
+                stmt = stmt.where(PushDispatchJob.initialized.is_(False), PushDispatchJob.notice_id.is_not(None))
             if job_ids is not None:
                 if not job_ids:
                     break
