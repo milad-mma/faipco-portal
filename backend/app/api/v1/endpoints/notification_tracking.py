@@ -132,6 +132,22 @@ async def personnel_matches(db, code):
     return {eid for eid, _ in pairs}, {uid for _, uid in pairs if uid is not None}
 
 
+def click_scope(model, ids, users):
+    # A personnel search for a unique account reports that account's outcome.
+    # Otherwise require a click from each distinct target, across all pages.
+    table, parent = ((Delivery, Delivery.job_id) if model is Job
+                     else (OfficePushReceipt, OfficePushReceipt.event_id))
+    clicks = select(func.count(func.distinct(table.user_id))).where(
+        parent == model.id, table.opened_at.is_not(None))
+    if users and len(users) == 1:
+        clicks = clicks.where(table.user_id.in_(users))
+        size = literal(1)
+    else:
+        size = (model.target_count if model is Job else
+                func.jsonb_array_length(func.nullif(cast(ids, JSONB), cast(literal("null"), JSONB))))
+    return func.coalesce(size, 0), clicks.correlate(model).scalar_subquery()
+
+
 @router.get("")
 async def events(source: Source | None = None, state: str = Query("", max_length=24),
                  q: str = Query("", max_length=100), offset: int = Query(0, ge=0),
@@ -147,7 +163,8 @@ async def events(source: Source | None = None, state: str = Query("", max_length
             continue
         ids = Job.user_ids if model is Job else Office.payload["_delivery"]["recipient_user_ids"]
         employee = literal(None) if model is Job else Office.payload["employee_id"].as_integer()
-        query = select(ids[0].as_integer().label("first_user"), ids[1].as_integer().label("second_user"),
+        size, clicks = click_scope(model, ids, users)
+        query = select(size.label("scope_count"), ids[0].as_integer().label("first_user"), ids[1].as_integer().label("second_user"),
                        employee.label("employee_id"), literal(name).label("source"), model.id, model.key, model.status,
                        model.created_at, model.next_attempt_at)
         if model is Job:
@@ -160,7 +177,8 @@ async def events(source: Source | None = None, state: str = Query("", max_length
             else:
                 query = query.where(employee.in_(employees))
         if state:
-            query = query.where(model.status == state)
+            clicked = (size > 0) & (clicks == size)
+            query = query.where(clicked if state == "clicked" else (model.status == state) & ~clicked)
         term = q.strip()
         if term:
             query = query.where(or_(model.key.contains(term, autoescape=True),
@@ -183,14 +201,16 @@ async def events(source: Source | None = None, state: str = Query("", max_length
         ids = [item["id"] for item in items if item["source"] == name]
         if not ids:
             continue
-        stmt = select(parent, func.count(table.received_at), func.count(table.opened_at)).where(
-            parent.in_(ids), table.received_at.is_not(None)).group_by(parent)
-        if code:
+        stmt = select(parent, func.count(table.received_at), func.count(table.opened_at),
+                      func.count(func.distinct(table.user_id)).filter(table.opened_at.is_not(None))).where(
+            parent.in_(ids), or_(table.received_at.is_not(None), table.opened_at.is_not(None))).group_by(parent)
+        if code and len(users) == 1:
             stmt = stmt.where(table.user_id.in_(users))
-        for event_id, received, opened in await db.execute(stmt):
-            counts[name, event_id] = (received, opened)
+        for event_id, received, opened, people in await db.execute(stmt):
+            counts[name, event_id] = (received, opened, people)
     for item in items:
-        item["received_count"], item["opened_count"] = counts.get((item["source"], item["id"]), (0, 0))
+        item["received_count"], item["opened_count"], people = counts.get((item["source"], item["id"]), (0, 0, 0))
+        item["clicked"] = people == item.pop("scope_count") and people > 0
         uid, multiple = item.pop("first_user"), item.pop("second_user") is not None
         item["user_id"] = None if multiple else uid
         item["multiple_users"] = multiple
@@ -268,7 +288,7 @@ async def unconfirmed_people(db, source, event_id, recipients, code, offset):
     table, parent = ((Delivery, Delivery.job_id) if source == "dispatch"
                      else (OfficePushReceipt, OfficePushReceipt.event_id))
     confirmed = set(await db.scalars(select(table.user_id).where(
-        parent == event_id, table.received_at.is_not(None)).distinct()))
+        parent == event_id, or_(table.received_at.is_not(None), table.opened_at.is_not(None))).distinct()))
     missing = sorted(targets - confirmed)
     ids = missing[offset:offset+30]
     codes = dict((await db.execute(select(User.id, Employee.personnel_code).join(
@@ -283,12 +303,23 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
                        without_receipt: bool = False,
                        db: AsyncSession = Depends(get_db), personnel_code: Annotated[str, Query(max_length=64)] = "",
                  viewer: User = Depends(get_current_user)):
+    model = Job if source == "dispatch" else Office
+    ids = Job.user_ids if model is Job else Office.payload["_delivery"]["recipient_user_ids"]
+    users = set()
+    if personnel_code.strip():
+        _, users = await personnel_matches(db, personnel_code.strip())
+    size, clicks = click_scope(model, ids, users)
+    query = select(model, ((size > 0) & (clicks == size)).label("clicked")).where(model.id == event_id)
     if source == "dispatch":
-        job = await db.scalar(select(Job).where(Job.id == event_id, Job.origin == dispatch_origin(), Job.status != "purged"))
-        if job is None:
-            raise HTTPException(404)
+        query = query.where(Job.origin == dispatch_origin(), Job.status != "purged")
+    record = (await db.execute(query)).first()
+    if record is None:
+        raise HTTPException(404)
+    event, clicked = record
+    if source == "dispatch":
+        job = event
         if without_receipt:
-            return {**await unconfirmed_people(db, source, event_id, job.user_ids, personnel_code, offset), "job_status": job.status}
+            return {**await unconfirmed_people(db, source, event_id, job.user_ids, personnel_code, offset), "clicked": clicked, "job_status": job.status}
         single_user = job.user_ids[0] if job.user_ids and len(job.user_ids) == 1 else None
         code = await db.scalar(select(Employee.personnel_code).join(User, User.employee_id == Employee.id)
                                .where(User.id == single_user)) if single_user is not None else None
@@ -300,7 +331,6 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
                                 .order_by(Delivery.id))
         matched_users = []
         if personnel_code.strip():
-            _, users = await personnel_matches(db, personnel_code.strip())
             matched_users = sorted(users.intersection(job.user_ids or []))
             device_query = device_query.where(Delivery.user_id.in_(users))
         rows = await db.execute(device_query.offset(offset).limit(31))
@@ -312,16 +342,13 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
         await describe_messages(db, viewer, [{"source": source, "message": message}])
         return {**result, "single_user_id": single_user, "personnel_code": code,
                 "matched_user_ids": matched_users, "message": message,
-                "job_status": job.status, "target_count": job.target_count if job.initialized else None,
+                "clicked": clicked, "job_status": job.status, "target_count": job.target_count if job.initialized else None,
                 "no_device_count": job.no_device_count if job.initialized else None,
                 "deadline_at": job.deadline_at, "last_error": safe_reason(job.last_error)}
-    event = await db.get(Office, event_id)
-    if event is None:
-        raise HTTPException(404)
     payload = event.payload or {}
     tracking = payload.get("_delivery") or {}
     if without_receipt:
-        return {**await unconfirmed_people(db, source, event_id, tracking.get("recipient_user_ids"), personnel_code, offset), "job_status": event.status}
+        return {**await unconfirmed_people(db, source, event_id, tracking.get("recipient_user_ids"), personnel_code, offset), "clicked": clicked, "job_status": event.status}
     employee_id = payload.get("employee_id")
     code = await db.scalar(select(Employee.personnel_code).where(Employee.id == employee_id)) if employee_id else None
     recipients = tracking.get("recipient_user_ids") or []
@@ -343,5 +370,5 @@ async def event_detail(source: Source, event_id: int, offset: int = Query(0, ge=
                 by_device[receipt.subscription_id].update(user_id=receipt.user_id, received_at=receipt.received_at,
                                                          opened_at=receipt.opened_at, receipt_device=receipt.receipt_device, receipt_route=receipt.receipt_route)
     await add_transport(db, result, event.key)
-    return {**result, "job_status": event.status, "target_count": len(recipients) or None, "employee_id": employee_id, "personnel_code": code, "single_user_id": single_user,
+    return {**result, "clicked": clicked, "job_status": event.status, "target_count": len(recipients) or None, "employee_id": employee_id, "personnel_code": code, "single_user_id": single_user,
             "message": message_reference(source, event.key), "attempts": event.attempts, "last_error": safe_reason(event.last_error)}

@@ -1,3 +1,4 @@
+import { overallStatus, deviceStatus } from "../utils/trackingStatus";
 import RetentionSettings from "../components/RetentionSettings";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -60,8 +61,8 @@ function Pages({ offset, move, more }) {
   </Stack>;
 }
 function ReceiptSummary({ row }) {
-  return <Typography variant="body2" color={row.received_count ? "text.primary" : "text.secondary"}>
-    {row.received_count ? `رسید دستگاه: ${row.received_count} · کلیک روی اعلان: ${row.opened_count}` : "رسید دستگاه ثبت نشده"}
+  return <Typography variant="body2" color={(row.received_count || row.opened_count) ? "text.primary" : "text.secondary"}>
+    {(row.received_count || row.opened_count) ? `رسید دستگاه: ${row.received_count} · کلیک روی اعلان: ${row.opened_count}` : "رسید دستگاه ثبت نشده"}
   </Typography>;
 }
 function DeviceReceipt({ device }) {
@@ -70,16 +71,6 @@ function DeviceReceipt({ device }) {
     <Typography variant="body2">{device.received_at ? `ثبت رسید دستگاه: ${date(device.received_at)}` : "رسید دستگاه ثبت نشده"}</Typography>
     <Typography variant="body2">{device.opened_at ? `ثبت کلیک روی اعلان: ${date(device.opened_at)}` : "کلیک ثبت نشده"}</Typography>
   </Stack>;
-}
-function overallStatus(event, data) {
-  const status = data?.job_status ?? event.status;
-  const single = data?.target_count === 1 || (event.user_id != null && !event.multiple_users);
-  const accepted = event.source === "office" ? status === "sent" : status === "accepted";
-  if (accepted && single &&
-      (event.received_count || event.opened_count || data?.items?.some(d => d.received_at || d.opened_at))) {
-    return "device_received";
-  }
-  return status;
 }
 function Detail({ event, close, code, mobile }) {
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -97,7 +88,7 @@ function Detail({ event, close, code, mobile }) {
             sx={{ alignSelf: "flex-start" }}>مشاهدهٔ نامه در کارتابل</Button>
         )}
         <Typography variant="body2" color="text.secondary">رسید یا کلیک ثبت‌شده، دریافت اعلان را تأیید می‌کند. خواندن اطلاعیه به‌تنهایی به معنی دریافت اعلان نیست.</Typography>
-        <Typography variant="caption">وضعیت کل ارسال</Typography><Status value={overallStatus(event, data)} />
+        <Typography variant="caption">{code ? "وضعیت ارسال برای کد پرسنلی" : "وضعیت کل ارسال"}</Typography><Status value={overallStatus(event, data)} />
         <Typography variant="caption">کلید فنی رویداد</Typography>
         <Typography dir="ltr" sx={{ overflowWrap: "anywhere" }}>{event.key}</Typography>
         {error && <Alert severity="error">دریافت جزئیات ناموفق بود.</Alert>}
@@ -120,24 +111,24 @@ function Detail({ event, close, code, mobile }) {
             <Typography key={uid}>شناسه کاربر: {uid} · کد پرسنلی: {code}</Typography>)}
           {data.attempts != null && <Typography>تلاش‌های ثبت‌شده برای رویداد: {data.attempts}</Typography>}
           {data.deadline_at && <Typography>پایان اعتبار: {date(data.deadline_at)}</Typography>}
-          {data.last_error && <Typography>آخرین نتیجه: {reasons[data.last_error] || data.last_error}</Typography>}
+          {overallStatus(event, data) !== "clicked" && data.last_error && <Typography>آخرین نتیجه: {reasons[data.last_error] || data.last_error}</Typography>}
           {data.items.length ? mobile ? data.items.map(d =>
             <Card variant="outlined" sx={{ p: 1.5 }} key={d.id ?? d.subscription_id}>
               <Stack spacing={1} alignItems="flex-start">
                 <Typography fontWeight={700}>اشتراک شمارهٔ {d.subscription_id} · {d.transport}</Typography>
-                <Recipient row={d} /><Status value={d.received_at ? "device_received" : d.display_status || d.status} /><DeviceReceipt device={d} />
+                <Recipient row={d} /><Status value={deviceStatus(d)} /><DeviceReceipt device={d} />
                 {d.attempts != null && <Typography variant="body2">تعداد تلاش: {d.attempts}</Typography>}
                 {d.accepted_at && <Typography variant="body2">زمان پذیرش: {date(d.accepted_at)}</Typography>}
-                {d.status === "pending" && d.next_attempt_at && <Typography variant="body2">تلاش بعدی: {date(d.next_attempt_at)}</Typography>}
-                {d.last_error && <Typography variant="body2">علت: {reasons[d.last_error] || d.last_error}</Typography>}
+                {deviceStatus(d) === "pending" && d.next_attempt_at && <Typography variant="body2">تلاش بعدی: {date(d.next_attempt_at)}</Typography>}
+                {!d.opened_at && d.last_error && <Typography variant="body2">علت: {reasons[d.last_error] || d.last_error}</Typography>}
               </Stack>
             </Card>) : <TableContainer><Table size="small">
             <TableHead><TableRow>{["اشتراک", "شناسه کاربر", "کد پرسنلی", "وضعیت دستگاه", "تلاش", "زمان پذیرش", "تلاش بعدی", "علت"].map(t => <TableCell key={t}>{t}</TableCell>)}</TableRow></TableHead>
             <TableBody>{data.items.map(d => <TableRow key={d.id ?? d.subscription_id}>
               <TableCell>{d.subscription_id} · {d.transport}</TableCell><TableCell>{d.user_id ?? "—"}</TableCell><TableCell>{d.personnel_code ?? "—"}</TableCell>
-              <TableCell><Status value={d.received_at ? "device_received" : d.display_status || d.status} /><DeviceReceipt device={d} /></TableCell><TableCell>{d.attempts ?? "—"}</TableCell>
-              <TableCell>{date(d.accepted_at)}</TableCell><TableCell>{d.status === "pending" ? date(d.next_attempt_at) : "—"}</TableCell>
-              <TableCell>{reasons[d.last_error] || d.last_error || "—"}</TableCell></TableRow>)}</TableBody>
+              <TableCell><Status value={deviceStatus(d)} /><DeviceReceipt device={d} /></TableCell><TableCell>{d.attempts ?? "—"}</TableCell>
+              <TableCell>{date(d.accepted_at)}</TableCell><TableCell>{deviceStatus(d) === "pending" ? date(d.next_attempt_at) : "—"}</TableCell>
+              <TableCell>{d.opened_at ? "—" : reasons[d.last_error] || d.last_error || "—"}</TableCell></TableRow>)}</TableBody>
           </Table></TableContainer> : <Typography>در این گزارش سابقهٔ ارسال به دستگاه پیدا نشد.</Typography>}
           {(offset > 0 || data.has_more) && <Pages offset={offset} more={data.has_more} move={move} />}
         </>}
@@ -160,7 +151,7 @@ export default function NotificationTrackingPage() {
   return <Stack spacing={2}>
     <Typography variant="h5" component="h1">ردیابی اعلان ها</Typography>
     <RetentionSettings module="tracking" />
-    <Typography color="text.secondary">رسید دستگاه پس از نمایش اعلان ثبت می‌شود. کلیک یعنی کاربر روی همان اعلان زده است. زمان‌ها، زمان ثبت رسید در پرتال هستند.</Typography>
+    <Typography color="text.secondary">رسید دستگاه پس از نمایش اعلان ثبت می‌شود. «ارسال شده» یعنی کلیک روی اعلان برای مخاطب ثبت شده است. در ارسال گروهی، این وضعیت به کلیک همهٔ مخاطبان نیاز دارد. زمان‌ها، زمان ثبت رسید در پرتال هستند.</Typography>
     <Card variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
       <Grid container spacing={1.5} alignItems="center">
         <Grid item xs={12} sm={6} md={3}>
@@ -191,22 +182,22 @@ export default function NotificationTrackingPage() {
           <Stack spacing={1} alignItems="flex-start" sx={{ overflowWrap: "anywhere" }}>
             <Typography variant="caption">{sources[row.source]} · ارسال شمارهٔ {row.id} · {date(row.created_at)}</Typography>
             <Typography fontWeight={700}>{messageReference(row)}</Typography>
-            <Recipient row={row} /><Typography variant="caption">وضعیت کل ارسال</Typography><Status value={overallStatus(row)} /><ReceiptSummary row={row} />
-            {row.status === "pending" && <Typography variant="body2">تلاش بعدی: {date(row.next_attempt_at)}</Typography>}
+            <Recipient row={row} /><Typography variant="caption">{code ? "وضعیت ارسال برای کد پرسنلی" : "وضعیت کل ارسال"}</Typography><Status value={overallStatus(row)} /><ReceiptSummary row={row} />
+            {overallStatus(row) === "pending" && <Typography variant="body2">تلاش بعدی: {date(row.next_attempt_at)}</Typography>}
             <Button onClick={() => select(row)}>جزئیات</Button>
           </Stack>
         </Card>)}
       </Stack> : <TableContainer><Table size="small">
-      <TableHead><TableRow>{["شناسه", "پیام مرتبط", "گیرنده", "زمان ثبت", "وضعیت کل ارسال", "تلاش بعدی", ""].map(t => <TableCell key={t}>{t}</TableCell>)}</TableRow></TableHead>
+      <TableHead><TableRow>{["شناسه", "پیام مرتبط", "گیرنده", "زمان ثبت", code ? "وضعیت ارسال برای کد پرسنلی" : "وضعیت کل ارسال", "تلاش بعدی", ""].map(t => <TableCell key={t}>{t}</TableCell>)}</TableRow></TableHead>
       <TableBody>{data.items.map(row => <TableRow hover key={row.source + row.id}>
         <TableCell>{row.id}</TableCell><TableCell sx={{ overflowWrap: "anywhere" }}>{messageReference(row)}</TableCell><TableCell><Recipient row={row} /></TableCell>
         <TableCell>{date(row.created_at)}</TableCell><TableCell><Status value={overallStatus(row)} /><ReceiptSummary row={row} /></TableCell>
-        <TableCell>{row.status === "pending" ? date(row.next_attempt_at) : "—"}</TableCell>
+        <TableCell>{overallStatus(row) === "pending" ? date(row.next_attempt_at) : "—"}</TableCell>
         <TableCell><Button onClick={() => select(row)}>جزئیات</Button></TableCell>
       </TableRow>)}</TableBody></Table></TableContainer>}
       {!data.items.length && <Typography sx={{ p: 2 }}>اعلانی با این مشخصات پیدا نشد.</Typography>}
       <Pages offset={offset} move={move} more={data.has_more} />
     </Card>}
-    {event && <Detail event={event} mobile={mobile} code={code} close={() => select(null)} />}
+    {event && <Detail event={event} mobile={mobile} code={code} close={() => { select(null); reload(n => n + 1); }} />}
   </Stack>;
 }
