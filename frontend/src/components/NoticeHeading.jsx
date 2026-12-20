@@ -11,7 +11,14 @@ export default function NoticeHeading({ notice }) {
         <CampaignOutlined />
       </Box>
       <Box sx={{flex:1,minWidth:0}}>
-        <Typography fontWeight={700} variant="body2" sx={{overflowWrap:"anywhere"}}>{notice.sender_department_name || notice.sender_name}</Typography>
+        <Typography fontWeight={700} variant="body2" sx={{ overflowWrap: "anywhere" }}>
+          <bdi>{notice.sender_name || "—"}</bdi>
+        </Typography>
+        {notice.sender_department_name && (
+          <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
+            <bdi>{notice.sender_department_name}</bdi>
+          </Typography>
+        )}
         <Stack direction="row" alignItems="center" spacing={0.5} color="text.secondary">
           <AccessTimeOutlined sx={{fontSize:14}}/>
           <Typography variant="caption">{new Date(notice.publish_at || notice.created_at).toLocaleString("fa-IR",{year:"numeric",month:"long",day:"numeric",hour:"2-digit",minute:"2-digit"})}</Typography>
