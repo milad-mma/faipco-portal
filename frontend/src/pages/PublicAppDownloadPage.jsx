@@ -16,7 +16,6 @@ const INSTALL_STEPS = [
   "بعد از نصب، اپلیکیشن فایپکو را باز کنید. اگر صفحهٔ ورود را دیدید، با حساب پرسنلی خود وارد شوید.",
 ];
 
-const isAndroid = () => /android/i.test(navigator.userAgent || "");
 const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent || "");
 
 export default function PublicAppDownloadPage() {
@@ -31,7 +30,7 @@ export default function PublicAppDownloadPage() {
   const sizeMb = release?.file_size ? (release.file_size / (1024 * 1024)).toLocaleString("fa-IR", { maximumFractionDigits: 1 }) : null;
 
   return (
-    <AuthPageShell title="دانلود اپلیکیشن اندروید فایپکو" subtitle="فایل نصب را دریافت کنید و پس از پایان دانلود، آن را باز کنید.">
+    <AuthPageShell title="دانلود اپلیکیشن اندروید فایپکو">
       {release === undefined && (
         <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
           <CircularProgress />
@@ -41,9 +40,6 @@ export default function PublicAppDownloadPage() {
       {release && (
         <Stack spacing={2}>
           {isIos() && <Alert severity="info">اپ فقط برای گوشی‌های اندروید است. روی آیفون، پرتال را مثل قبل در مرورگر استفاده کنید.</Alert>}
-          {!isAndroid() && !isIos() && (
-            <Alert severity="info">این صفحه را روی گوشی اندروید باز کنید (مثلاً با اسکن QR کد یا فرستادن همین آدرس به گوشی).</Alert>
-          )}
           <Button
             variant="contained"
             size="large"
