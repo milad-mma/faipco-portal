@@ -38,8 +38,9 @@ export default function PublicAppDownloadPage() {
       )}
       {release === null && <Alert severity="info">اپ اندروید فعلاً در دسترس نیست.</Alert>}
       {release && (
-        <Stack spacing={2}>
+        <Stack spacing={2} sx={{ pt: 2 }}>
           {isIos() && <Alert severity="info">اپ فقط برای گوشی‌های اندروید است. روی آیفون، پرتال را مثل قبل در مرورگر استفاده کنید.</Alert>}
+          <AndroidReleaseNotes notes={release.notes} />
           <Button
             variant="contained"
             size="large"
@@ -53,7 +54,6 @@ export default function PublicAppDownloadPage() {
             نسخه‌ی {release.version_name}
             {sizeMb ? ` — ${sizeMb} مگابایت` : ""}
           </Typography>
-          <AndroidReleaseNotes notes={release.notes} />
           <Box>
             <Typography fontWeight={800} sx={{ mb: 1 }}>
               مراحل نصب
