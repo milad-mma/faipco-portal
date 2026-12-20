@@ -22,6 +22,12 @@ const APP_SESSION_KEY = "faipco_android_app_session"; // sessionStorage: همی�
 const LINK_KEY = "faipco_device_link"; // sessionStorage: کد اتصال خودکار تا بعد از ورود کاربر
 
 // Keep verified launch data usable on this page if the host disables tab storage.
+let launchRecovery = null;
+export function takeLaunchRecovery() {
+  const request = launchRecovery;
+  launchRecovery = null;
+  return request;
+}
 let launchLink = null;
 let launchInstallation = null;
 
@@ -61,12 +67,18 @@ export function detectAndroidApp() {
     // کد اتصال خودکار در بخش # آدرس (به سرور فرستاده و در لاگ ثبت نمی‌شود)
     const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const link = hash.get("link");
-    if (link) {
-      if (reallyFromApp && /^[A-Za-z0-9_-]{16,100}$/.test(link)) {
+    const proof = hash.get("recover");
+    if (link || hash.has("recover")) {
+      hash.delete("recover");
+      if (reallyFromApp && link && /^[A-Za-z0-9_-]{16,100}$/.test(link)) {
         const uid = hash.get("installation");
         launchLink = link;
         launchInstallation = uid && /^[A-Za-z0-9_-]{16,100}$/.test(uid) ? uid : null;
         try {
+          if (launchInstallation && link.length === 43 && proof &&
+              /^[1-9][0-9]{0,17}\.[0-9]{13}\.[A-Za-z0-9_-]{80,110}$/.test(proof)) {
+            launchRecovery = { link, installation: launchInstallation, proof };
+          }
           sessionStorage.setItem(LINK_KEY, link);
           if (launchInstallation) sessionStorage.setItem("faipco_installation", launchInstallation);
           else sessionStorage.removeItem("faipco_installation");

@@ -38,6 +38,7 @@ from app.models.mobile_device import GeofenceEvent, MobileAppExemption, MobileAp
 from app.models.site import Site
 from app.models.user import User
 from app.schemas.mobile import (
+    AndroidRecoveryIn,
     DeviceLinkIn,
     DeviceOut,
     UnlinkedEmployeeOut,
@@ -73,6 +74,17 @@ async def current_device(
         return await svc.get_device_by_token(db, x_device_token)
     except svc.DeviceAuthError as e:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+
+
+@router.post("/session/recover")
+async def recover_android_session(payload: AndroidRecoveryIn, request: Request, response: Response,
+                                  db: AsyncSession = Depends(get_db)):
+    from app.services.android_session_recovery import recover
+    response.headers["Cache-Control"] = "no-store"
+    pair = await recover(db, payload, get_client_ip(request))
+    if not pair:
+        return {"restored": False}
+    return {"restored": True, "access_token": pair[0], "refresh_token": pair[1]}
 
 
 @router.post("/devices/register")

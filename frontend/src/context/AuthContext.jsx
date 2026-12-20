@@ -15,6 +15,9 @@ import { localPushReader } from "../utils/localPush";
 import { connectReleaseNotifications } from "../utils/releaseSocket";
 import { setDevicePushEnabled } from "../utils/pushSession";
 
+import { takeLaunchRecovery, isAndroidApp } from "../utils/androidApp";
+import { recoverMissingSession, blockRecovery, allowRecovery } from "../utils/androidSessionRecovery";
+
 const AuthContext = createContext(null);
 const RETRY_DELAYS_MS = [2500, 5000, 10000, 20000];
 
@@ -47,7 +50,8 @@ export function AuthProvider({ children }) {
     if (restorePromiseRef.current) return restorePromiseRef.current;
 
     const token = localStorage.getItem("access_token");
-    if (!token) {
+    const launch = takeLaunchRecovery();
+    if (!token && !launch) {
       void setDevicePushEnabled(false).catch(() => {});
       setUser(null);
       setRestoreError(false);
@@ -67,6 +71,16 @@ export function AuthProvider({ children }) {
 
     const currentPromise = (async () => {
       try {
+        if (!token) {
+          const restored = await recoverMissingSession(launch, () => epoch === sessionEpochRef.current);
+          if (epoch !== sessionEpochRef.current) return null;
+          if (!restored && !localStorage.getItem("access_token")) {
+            void setDevicePushEnabled(false).catch(() => {});
+            setUser(null);
+            setRestoreError(false);
+            return null;
+          }
+        }
         const currentUser = await fetchCurrentUser();
         if (epoch !== sessionEpochRef.current) return null;
         setUser(currentUser);
@@ -156,6 +170,7 @@ export function AuthProvider({ children }) {
     sessionEpochRef.current += 1;
     localStorage.setItem("access_token", tokens.access_token);
     localStorage.setItem("refresh_token", tokens.refresh_token);
+    allowRecovery();
     const currentUser = await fetchCurrentUser();
     setUser(currentUser);
     setRestoreError(false);
@@ -174,6 +189,7 @@ export function AuthProvider({ children }) {
   }
 
   function logout() {
+    if (isAndroidApp()) blockRecovery();
     // Block queued browser notifications before removing the authenticated UI.
     // Backend revokes the SID and drops its subscription independently of this.
     void setDevicePushEnabled(false).catch(() => {});

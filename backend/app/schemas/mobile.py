@@ -55,10 +55,18 @@ class DeviceLinkIn(BaseModel):
     link: str = Field(min_length=16, max_length=100)
 
 
+class AndroidRecoveryIn(BaseModel):
+    installation: str = Field(pattern=r"^[a-zA-Z0-9_-]{16,64}$")
+    link: str = Field(pattern=r"^[a-zA-Z0-9_-]{43}$")
+    proof: str = Field(pattern=r"^[1-9][0-9]{0,17}\.[0-9]{13}\.[a-zA-Z0-9_-]{80,110}$")
+
+
 class DeviceRegisterIn(BaseModel):
     """بدنه‌ی POST /mobile/devices/register (از بخش بومی اپ)."""
 
     code: str = Field(min_length=16, max_length=100)
+    recovery_key: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{100,160}$")
+    recovery_attempt: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     device_uid: str = Field(min_length=8, max_length=64)
     manufacturer: str | None = Field(default=None, max_length=60)
     model: str | None = Field(default=None, max_length=80)

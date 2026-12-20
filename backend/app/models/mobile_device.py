@@ -37,6 +37,7 @@ class MobileDevice(Base):
     )
     device_uid: Mapped[str] = mapped_column(String(64), nullable=False, index=True)  # شناسه‌ی تصادفی نصب اپ
     session_sid: Mapped[str | None] = mapped_column(String(36), index=True)
+    recovery_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)  # SHA-256 توکن دستگاه
 
     manufacturer: Mapped[str | None] = mapped_column(String(60), nullable=True)

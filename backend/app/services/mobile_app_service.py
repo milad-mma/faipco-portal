@@ -285,6 +285,8 @@ async def register_device(db: AsyncSession, payload: DeviceRegisterIn, ip: str |
         raise DeviceAuthError("حساب کاربری فعال نیست.")
     from sqlalchemy import text
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:uid))"), {"uid": payload.device_uid})
+    from app.services.android_session_recovery import enrollment_key
+    recovery_key = enrollment_key(payload, pairing)
     pairing.used_at = now
 
     old = (
@@ -298,6 +300,7 @@ async def register_device(db: AsyncSession, payload: DeviceRegisterIn, ip: str |
     if same is not None:
         same.session_sid = pairing.session_sid
         same.token_hash = _hash(token)
+        same.recovery_key = recovery_key
         same.employee_id = user.employee_id
         for field in ("manufacturer", "model", "os_version", "sdk_int", "app_version_code", "app_version_name"):
             setattr(same, field, getattr(payload, field))
@@ -320,6 +323,7 @@ async def register_device(db: AsyncSession, payload: DeviceRegisterIn, ip: str |
         session_sid=pairing.session_sid,
         device_uid=payload.device_uid,
         token_hash=_hash(token),
+        recovery_key=recovery_key,
         manufacturer=payload.manufacturer,
         model=payload.model,
         os_version=payload.os_version,
