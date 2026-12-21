@@ -289,13 +289,13 @@ function historyLabel(event) {
     : "به‌روزرسانی درخواست";
 }
 
-export function LoanHistory({ item }) {
+export function LoanHistory({ item, labelFor = historyLabel }) {
   if (!item.events?.length) return null;
   return (
     <Stack spacing={0.5} sx={{ mt: 1 }}>
       {item.events.map((e, i) => (
         <Typography key={i} variant="caption" color="text.secondary">
-          {formatDateTime(e.created_at)} — {historyLabel(e)}
+          {formatDateTime(e.created_at)} — {labelFor(e)}
           {e.actor ? ` — ${e.actor}` : ""}
           {e.note ? `: ${e.note}` : ""}
         </Typography>

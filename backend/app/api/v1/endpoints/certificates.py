@@ -423,9 +423,11 @@ async def listing(
                 C.serial_no.contains(q, autoescape=True),
             )
         )
-    rows = list(
-        await db.scalars(stmt.order_by(C.id.desc()).offset((page - 1) * 10).limit(11))
-    )
+    page_rows = (await db.execute(
+        stmt.add_columns(func.count().over()).order_by(C.id.desc()).offset((page-1)*10).limit(10)
+    )).all()
+    rows = [r for r, _ in page_rows]
+    total = page_rows[0][1] if page_rows else 0
     result = []
     subject_ids = {
         r.employee_id
@@ -492,7 +494,7 @@ async def listing(
         if (admin or can) and r.info["kind"] == "deduction":
             item["active"] = totals.get((r.site_id, r.employee_id), 0)
         result.append(item)
-    return dict(items=result, more=len(rows) > 10)
+    return dict(items=result, total=total, page_size=10, more=page*10 < total)
 
 
 @router.post("/{rid}/action")

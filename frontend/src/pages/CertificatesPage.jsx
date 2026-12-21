@@ -10,7 +10,23 @@ import {
   MenuItem,
   Alert,
   useMediaQuery,
-  useTheme,
+  CardContent,
+  CircularProgress,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogActions,
+  Radio,
+  RadioGroup,
+  Switch,
+  Pagination,
+  PaginationItem,
+  Table,
+  TableHead,
+  TableBody,
+  TableCell,
+  TableRow,
+  TablePagination,
   Checkbox,
   FormControlLabel,
   Chip,
@@ -21,11 +37,18 @@ import {
   LinearProgress,
 } from "@mui/material";
 import { useSearchParams } from "react-router-dom";
-import { LoanSteps } from "../components/loans/LoanShared";
+import {
+  LoanSteps,
+  LoanHistory,
+  LoanStatusChip,
+  formatDateTime,
+} from "../components/loans/LoanShared";
 import PillTabs from "../components/PillTabs";
 import AccessGateDialog from "../components/AccessGateDialog";
 import { useAccessGateStatus } from "../hooks/useAccessGateStatus";
-import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import NoteDialog from "../components/NoteDialog";
+import ResultDialog from "../components/ResultDialog";
+const fa = (n) => Number(n || 0).toLocaleString("fa-IR");
 import BackLink from "../components/BackLink";
 import { apiClient } from "../api/client";
 const api = "/certificates";
@@ -70,8 +93,6 @@ const empty = {
   borrower: "",
   guarantee: false,
 };
-const date = (t) =>
-  new Date(t).toLocaleString("fa-IR", { timeZone: "Asia/Tehran" });
 function errorText(e) {
   const msg = e.response?.data?.detail;
   return typeof msg === "string"
@@ -123,7 +144,7 @@ function Identity({ info: i }) {
         p: 2,
         display: "grid",
         gap: 1,
-        gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))",
+        gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,170px),1fr))",
       }}
     >
       {Object.entries({
@@ -141,76 +162,118 @@ function Identity({ info: i }) {
     </Box>
   );
 }
-function Form(props) {
-  return props.eid ? (
-    <CertificateForm {...props} />
-  ) : (
-    <GuardedForm {...props} />
-  );
-}
 
-function GuardedForm(props) {
-  const { status, refresh } = useAccessGateStatus();
+function StartCard({ open }) {
+  const { status } = useAccessGateStatus();
   const gate = status?.blocked_features?.certificate_request;
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    setOpen(Boolean(gate));
-  }, [gate]);
-  return (
-    <>
-      <AccessGateDialog
-        open={open}
-        gate={gate}
-        count={
-          gate === "pending_evaluations"
-            ? status?.pending_evaluations
-            : status?.unread_notices
-        }
-        byPeriod={status?.pending_by_period}
-        onClose={() => setOpen(false)}
-      />
-      {gate ? (
-        <Alert
-          severity="warning"
-          action={<Button onClick={() => setOpen(true)}>مشاهده</Button>}
-        >
-          ابتدا پیش‌نیاز ثبت درخواست را تکمیل کنید.
-        </Alert>
-      ) : (
-        <CertificateForm
-          {...props}
-          send={async (f) => {
-            const current = await refresh();
-            if (!current?.blocked_features?.certificate_request) props.send(f);
-          }}
-        />
-      )}
-    </>
-  );
-}
-
-function CertificateForm({ eid, send, busy, initial }) {
-  const [p, setP] = useState(null),
-    [f, setF] = useState(() =>
-      Object.fromEntries(
-        Object.keys(empty).map((k) => [k, initial?.[k] ?? empty[k]]),
-      ),
-    ),
-    [err, setErr] = useState("");
+  const [blocked, setBlocked] = useState(false);
+  const [p, profile] = useState(null);
+  const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
     apiClient
-      .get(api + "/profile", { params: { eid } })
-      .then((r) => live && setP(r.data))
-      .catch((e) => live && setErr(errorText(e)));
+      .get(api + "/profile")
+      .then(({ data }) => live && profile(data))
+      .catch((e) => live && setError(errorText(e)));
     return () => {
       live = false;
     };
-  }, [eid]);
-  if (err) return <Alert severity="error">{err}</Alert>;
-  if (!p) return <LinearProgress />;
+  }, []);
+  if (error) return <Alert severity="error">{error}</Alert>;
+  if (!p) return <CircularProgress />;
   if (!p.enabled)
-    return <Alert severity="info">ثبت گواهی برای سایت شما فعال نیست.</Alert>;
+    return (
+      <Alert severity="info">
+        درخواست گواهی برای سایت شما در حال حاضر فعال نیست.
+      </Alert>
+    );
+  return (
+    <Card variant="outlined" sx={{ borderRadius: 3 }}>
+      <CardContent>
+        <Typography fontWeight={800}>
+          گواهی اشتغال به کار و کسر از حقوق
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          {p.name} {p.unit && " — " + p.unit}
+        </Typography>
+        <Typography variant="body2" sx={{ mt: 1.5 }}>
+          پس از صدور، گواهی را حضوری از منابع انسانی دریافت کنید.
+        </Typography>
+        <Button
+          variant="contained"
+          sx={{ mt: 2 }}
+          onClick={() => (gate ? setBlocked(true) : open(p))}
+        >
+          ثبت درخواست گواهی
+        </Button>
+        <AccessGateDialog
+          open={blocked && !!gate}
+          gate={gate}
+          count={
+            gate === "pending_evaluations"
+              ? status?.pending_evaluations
+              : status?.unread_notices
+          }
+          byPeriod={status?.pending_by_period}
+          onClose={() => setBlocked(false)}
+        />
+      </CardContent>
+    </Card>
+  );
+}
+function EditWithGate(props) {
+  const { status } = useAccessGateStatus();
+  const gate = status?.blocked_features?.certificate_request;
+  if (gate)
+    return (
+      <AccessGateDialog
+        open
+        gate={gate}
+        count={
+          gate === "pending_evaluations"
+            ? status.pending_evaluations
+            : status.unread_notices
+        }
+        byPeriod={status.pending_by_period}
+        onClose={props.close}
+      />
+    );
+  return <RequestDialog {...props} />;
+}
+
+function RequestDialog({ request, close, send, busy, people }) {
+  const fullScreen = useMediaQuery("(max-width:600px)");
+  const [eid, choose] = useState(null);
+  const initial = request.edit?.info;
+  const [error, fail] = useState("");
+  const [profile, setProfile] = useState(request.profile);
+  const [f, setF] = useState(() =>
+    Object.fromEntries(
+      Object.keys(empty).map((k) => [k, initial?.[k] ?? empty[k]]),
+    ),
+  );
+  useEffect(() => {
+    if (request.profile || (request.manual && !eid)) return;
+    let active = true;
+    apiClient
+      .get(api + "/profile", { params: { eid } })
+      .then(({ data }) => active && setProfile(data))
+      .catch((e) => active && fail(errorText(e)));
+    return () => {
+      active = false;
+    };
+  }, [request, eid]);
+  async function submit(e) {
+    e.preventDefault();
+    if (!profile?.enabled || busy) return;
+    fail("");
+    try {
+      await send({ ...f, father: profile.father || f.father }, eid);
+    } catch (ex) {
+      fail(errorText(ex));
+    }
+  }
+  const p = profile;
   const field = (key, label, max, required = true) => (
     <TextField
       size="small"
@@ -224,43 +287,106 @@ function CertificateForm({ eid, send, busy, initial }) {
     />
   );
   const bank = f.kind === "deduction";
+
   return (
-    <Stack
-      spacing={2}
-      component="form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        send({ ...f, father: p.father || f.father });
-      }}
+    <Dialog
+      open
+      fullWidth
+      maxWidth="sm"
+      fullScreen={fullScreen}
+      onClose={busy ? undefined : close}
+      PaperProps={{ component: "form", onSubmit: submit }}
     >
-      <Identity info={p} />
-      {!p.father && field("father", "نام پدر پرسنل برای این درخواست", 100)}
-      {!initial && (
-        <Choice
-          label="نوع درخواست"
-          options={kinds}
-          value={f.kind}
-          change={(kind) => setF({ ...empty, kind, father: f.father })}
-        />
-      )}
-      {bank && (
-        <Choice
-          label="نوع تسهیلات"
-          options={{ self: "برای خودم", other: "ضمانت شخص دیگر" }}
-          value={f.guarantee ? "other" : "self"}
-          change={(v) => setF({ ...f, guarantee: v === "other" })}
-        />
-      )}
-      {bank &&
-        f.guarantee &&
-        field("borrower", "نام و نام خانوادگی وام‌گیرنده", 150)}
-      {field("recipient", bank ? "نام بانک" : "جهت ارائه به", 180)}
-      {bank && field("branch", "کد شعبه (اختیاری)", 30, false)}
-      {field("reason", "توضیحات درخواست", 1500)}
-      <Button variant="contained" type="submit" disabled={busy}>
-        {initial ? "ارسال مجدد" : "ثبت درخواست"}
-      </Button>
-    </Stack>
+      <DialogTitle>
+        {initial
+          ? "اصلاح درخواست گواهی"
+          : request.manual
+            ? "ثبت دستی گواهی"
+            : "درخواست گواهی جدید"}
+      </DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2}>
+          {request.manual && (
+            <Person
+              people={people}
+              value={eid}
+              label="انتخاب پرسنل"
+              change={(id) => {
+                choose(id);
+                setProfile(null);
+                setF(empty);
+                fail("");
+              }}
+            />
+          )}
+          {!p && !error && (!request.manual || eid) && <CircularProgress />}
+          {p && !p.enabled && (
+            <Alert severity="info">ثبت گواهی برای این سایت فعال نیست.</Alert>
+          )}
+          {p?.enabled && (
+            <>
+              {!initial && (
+                <Box>
+                  <Typography fontWeight={700} sx={{ mb: 1 }}>
+                    نوع گواهی
+                  </Typography>
+                  <RadioGroup
+                    value={f.kind}
+                    onChange={(e) =>
+                      setF({ ...empty, kind: e.target.value, father: f.father })
+                    }
+                  >
+                    {Object.entries(kinds).map(([k, title]) => (
+                      <Card key={k} variant="outlined" sx={{ mb: 1 }}>
+                        <CardContent sx={{ py: 1, "&:last-child": { pb: 1 } }}>
+                          <FormControlLabel
+                            value={k}
+                            control={<Radio />}
+                            label={
+                              <Typography fontWeight={700}>{title}</Typography>
+                            }
+                          />
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </RadioGroup>
+                </Box>
+              )}
+              <Identity info={p} />
+              {!p.father &&
+                field("father", "نام پدر پرسنل برای این درخواست", 100)}
+              {bank && (
+                <Choice
+                  label="نوع تسهیلات"
+                  options={{ self: "برای خودم", other: "ضمانت شخص دیگر" }}
+                  value={f.guarantee ? "other" : "self"}
+                  change={(v) => setF({ ...f, guarantee: v === "other" })}
+                />
+              )}
+              {bank &&
+                f.guarantee &&
+                field("borrower", "نام و نام خانوادگی وام‌گیرنده", 150)}
+              {field("recipient", bank ? "نام بانک" : "جهت ارائه به", 180)}
+              {bank && field("branch", "کد شعبه (اختیاری)", 30, false)}
+              {field("reason", "توضیحات درخواست", 1500)}
+            </>
+          )}
+          {error && <Alert severity="error">{error}</Alert>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={busy} onClick={close}>
+          انصراف
+        </Button>
+        <Button
+          type="submit"
+          variant="contained"
+          disabled={busy || !p?.enabled}
+        >
+          {initial ? "ارسال مجدد" : "ثبت درخواست"}
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 function Settings({ sid, sites, people, save, busy }) {
@@ -281,15 +407,15 @@ function Settings({ sid, sites, people, save, busy }) {
     update({ steps: a });
   }
   return (
-    <Stack spacing={2}>
+    <Stack spacing={2.5} sx={{ maxWidth: 720 }}>
       <FormControlLabel
         control={
-          <Checkbox
+          <Switch
             checked={p.enabled}
             onChange={(e) => update({ enabled: e.target.checked })}
           />
         }
-        label="فعال‌سازی ثبت درخواست در این سایت"
+        label="درخواست گواهی برای پرسنل این سایت فعال باشد"
       />
       <Person
         multiple
@@ -314,7 +440,7 @@ function Settings({ sid, sites, people, save, busy }) {
             sx={{ flex: 1 }}
             label={steps[k]}
             control={
-              <Checkbox
+              <Switch
                 checked={p.steps.includes(k)}
                 onChange={(e) =>
                   update({
@@ -407,36 +533,200 @@ function Settings({ sid, sites, people, save, busy }) {
     </Stack>
   );
 }
-function Progress({ r }) {
-  const theme = useTheme();
-  const narrow = useMediaQuery(theme.breakpoints.down("sm"));
-  const titles = {
+
+function present(r) {
+  const names = {
     ...steps,
     submit: "ثبت درخواست",
     approval: "تأیید",
     refer: "ارجاع به دفتر مرکزی",
   };
-  const flow = (r.progress || []).map(({ role, state }, idx) => ({
-    key: role + idx,
-    label: titles[role] || role,
-    state,
-  }));
+  const status = {
+    pending: "in_review",
+    returned: "rejected",
+    issued: "approved",
+    delivered: "paid",
+    rejected: "rejected",
+  };
+  return {
+    status: r.commitment === "void" ? "rejected" : status[r.state],
+    status_label:
+      r.commitment === "void"
+        ? labels.void
+        : r.state === "pending"
+          ? "در انتظار " + steps[r.step]
+          : labels[r.state],
+    events: r.history.map((h) => ({ ...h, created_at: h.time })),
+    steps: r.progress.map(({ role, state }, idx) => ({
+      key: role + idx,
+      label: names[role] || role,
+      state,
+    })),
+  };
+}
+const eventLabel = (e) => labels[e.action] || "به‌روزرسانی درخواست";
+function RequestCard({
+  r,
+  personal,
+  detail,
+  admin,
+  openDetail,
+  edit,
+  decide,
+  busy,
+  past,
+}) {
+  const vertical = useMediaQuery("(max-width:600px)");
+  const item = present(r),
+    i = r.info;
+  const issuing = ["issue", "issueHQ"].includes(r.step);
+  const [serial, number] = useState("");
+  const action = (k, variant = "contained", color = "primary") => (
+    <Button
+      size="small"
+      variant={variant}
+      color={color}
+      disabled={
+        busy || (k === "issue" && i.numbering === "manual" && !serial.trim())
+      }
+      onClick={() => decide({ r, k, serial })}
+    >
+      {labels[k]}
+    </Button>
+  );
+  const title = personal ? kinds[i.kind] : i.name + " (" + i.code + ")";
   return (
-    <Box sx={{ width: "100%", minWidth: 0 }}>
-      <LoanSteps
-        item={{
-          steps: flow,
-          status: r.state === "returned" ? "rejected" : r.state,
-        }}
-        vertical={narrow || flow.length > 6}
-      />
-    </Box>
+    <Card variant="outlined" sx={{ borderRadius: 3 }}>
+      <CardContent sx={{ overflowWrap: "anywhere", "&:last-child": { pb: 2 } }}>
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+            alignItems: "start",
+            gap: 1,
+          }}
+        >
+          <Box>
+            <Typography fontWeight={800}>{title}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {!personal && kinds[i.kind] + " — "}
+              {i.recipient}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              ثبت: {formatDateTime(r.created)} · #{fa(r.id)}
+            </Typography>
+          </Box>
+          <Box
+            sx={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-end",
+              gap: 0.5,
+              "& .MuiChip-root": {
+                height: "auto",
+                minHeight: 24,
+                maxWidth: "100%",
+              },
+              "& .MuiChip-label": {
+                whiteSpace: "normal",
+                textAlign: "center",
+                py: 0.25,
+              },
+            }}
+          >
+            <LoanStatusChip item={item} />
+          </Box>
+        </Box>
+
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}
+        >
+          توضیح: {i.reason}
+        </Typography>
+        {i.kind === "deduction" && (
+          <Typography variant="body2">
+            {i.guarantee ? "ضمانت " + i.borrower : "برای خود پرسنل"}{" "}
+            {i.branch && " · کد شعبه " + i.branch}{" "}
+            {r.commitment && " · " + labels[r.commitment]}
+          </Typography>
+        )}
+        {r.serial && (
+          <Typography variant="body2" sx={{ mt: 0.5 }}>
+            شماره گواهی {r.serial} · تاریخ صدور {i.issued}
+          </Typography>
+        )}
+        {detail && (
+          <Box sx={{ mt: 1.5 }}>
+            <Identity info={i} />
+          </Box>
+        )}
+        {!!r.active && (
+          <Alert severity="warning" sx={{ mt: 1 }}>
+            تعهدات فعال ثبت‌شده در این سایت‌ {fa(r.active)}
+          </Alert>
+        )}
+        {(personal || detail || past) && (
+          <>
+            <LoanSteps item={item} vertical={vertical} />
+            <LoanHistory item={item} labelFor={eventLabel} />
+          </>
+        )}
+        {r.can && issuing && i.numbering === "manual" && (
+          <TextField
+            label="شماره گواهی"
+            size="small"
+            fullWidth
+            sx={{ mt: 2 }}
+            value={serial}
+            onChange={(e) => number(e.target.value)}
+          />
+        )}
+        <Stack
+          direction="row"
+          flexWrap="wrap"
+          useFlexGap
+          spacing={1}
+          sx={{ mt: 1.5 }}
+        >
+          {!past && r.mine && r.state === "returned" && (
+            <Button size="small" variant="contained" onClick={() => edit(r)}>
+              اصلاح درخواست
+            </Button>
+          )}
+          {r.can && r.state === "pending" && (
+            <>
+              {action(issuing ? "issue" : "approve")}
+              {action("reject", "outlined", "error")}
+              {action("return", "outlined", "warning")}
+              {r.refer && action("refer", "outlined")}
+            </>
+          )}
+          {r.can && r.state === "issued" && action("deliver")}
+          {admin && detail && i.kind === "deduction" && r.serial && (
+            <>
+              {!r.commitment && action("active")}
+              {r.commitment === "active" && action("settled")}
+              {(!r.commitment || r.commitment === "active") &&
+                action("void", "outlined", "error")}
+            </>
+          )}
+          {!detail && (
+            <Button size="small" onClick={() => openDetail(r)}>
+              جزئیات
+            </Button>
+          )}
+        </Stack>
+        {admin && detail && !!Object.keys(r.assigned || {}).length && (
+          <Transfer r={r} decide={decide} />
+        )}
+      </CardContent>
+    </Card>
   );
 }
-function Item({ r, people, admin, busy, doAction, open, mine, past }) {
-  const [note, setNote] = useState(""),
-    [serial, setSerial] = useState(""),
-    [old, from] = useState(null),
+function Transfer({ r, decide }) {
+  const [old, from] = useState(null),
     [next, to] = useState(null);
   const [choices, setChoices] = useState([]);
   useEffect(() => {
@@ -454,236 +744,170 @@ function Item({ r, people, admin, busy, doAction, open, mine, past }) {
       live = false;
     };
   }, [old, r.assigned]);
-  const i = r.info;
-  function act(action, form) {
-    doAction(r.id, {
-      action,
-      version: r.version,
-      note,
-      serial,
-      old,
-      new: next,
-      form,
-    });
-  }
-  const button = (k, color = "primary") => (
-    <Button
-      color={color}
-      variant="outlined"
-      disabled={busy}
-      onClick={() => act(k)}
-    >
-      {labels[k]}
-    </Button>
-  );
-  const issuing = ["issue", "issueHQ"].includes(r.step);
   return (
-    <Accordion
-      defaultExpanded={open}
-      disableGutters
-      sx={{
-        borderRadius: 2,
-        overflow: "hidden",
-        "&:before": { display: "none" },
-        border: 1,
-        borderColor: "divider",
-      }}
-    >
-      <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-        <Stack width="100%" minWidth={0} gap={1.5}>
-          <Stack
-            direction="row"
-            justifyContent="space-between"
-            alignItems="start"
-            gap={1}
-          >
-            <Typography fontWeight="bold">
-              {kinds[i.kind]} · {r.id}
-            </Typography>
-            <Chip
-              size="small"
-              color={
-                r.state === "pending"
-                  ? "warning"
-                  : r.state === "rejected"
-                    ? "error"
-                    : "default"
-              }
-              label={r.state === "pending" ? steps[r.step] : labels[r.state]}
-            />
-          </Stack>
-          <Typography variant="body2">
-            {!mine && i.name + " · "}
-            {i.recipient} · {date(r.created)}
-          </Typography>
-          {mine && <Progress r={r} />}
-        </Stack>
-      </AccordionSummary>
+    <Accordion>
+      <AccordionSummary>انتقال مسئول این درخواست ▾</AccordionSummary>
       <AccordionDetails>
-        <Stack spacing={2} sx={{ overflowWrap: "anywhere" }}>
-          {!mine && <Progress r={r} />}
-          <Identity info={i} />
-          {i.kind === "deduction" && (
-            <Typography>
-              {i.guarantee ? "ضمانت " + i.borrower : "برای خود پرسنل"}{" "}
-              {i.branch && " · کد شعبه " + i.branch}{" "}
-              {r.commitment && " · " + labels[r.commitment]}
-            </Typography>
-          )}
-          {!!r.active && (
-            <Alert severity="warning">
-              تعداد تعهدات فعال ثبت‌شده در این سایت‌ {r.active}
-            </Alert>
-          )}
-          <Typography sx={{ whiteSpace: "pre-wrap" }}>{i.reason}</Typography>
-          {r.serial && (
-            <Typography>
-              شماره گواهی {r.serial} · تاریخ صدور {i.issued}
-            </Typography>
-          )}
-          {!past && r.mine && r.state === "returned" && (
-            <Form initial={i} busy={busy} send={(f) => act("resubmit", f)} />
-          )}
-          {r.can && r.state === "pending" && (
-            <>
-              <TextField
-                multiline
-                size="small"
-                label="توضیح اقدام (برای رد یا بازگشت الزامی)"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-              />
-              {issuing && i.numbering === "manual" && (
-                <TextField
-                  label="شماره گواهی"
-                  size="small"
-                  value={serial}
-                  onChange={(e) => setSerial(e.target.value)}
-                />
-              )}
-              <Stack direction="row" flexWrap="wrap" gap={1}>
-                {button(issuing ? "issue" : "approve", "success")}
-                {r.refer && button("refer")}
-                {button("return", "warning")}
-                {button("reject", "error")}
-              </Stack>
-            </>
-          )}
-          {r.can && r.state === "issued" && button("deliver", "success")}
-          {admin && i.kind === "deduction" && r.serial && (
-            <Stack direction="row" gap={1}>
-              {!r.commitment && button("active")}
-              {r.commitment === "active" && button("settled")}
-              {(!r.commitment || r.commitment === "active") &&
-                button("void", "error")}
-            </Stack>
-          )}
-          {admin && !!Object.keys(r.assigned || {}).length && (
-            <Accordion>
-              <AccordionSummary>انتقال مسئول این درخواست ▾</AccordionSummary>
-              <AccordionDetails>
-                <Stack spacing={2}>
-                  <Choice
-                    label="مسئول فعلی یا مرحله بعد"
-                    options={Object.fromEntries(
-                      Object.entries(r.assigned).map(([id, e]) => [id, e.name]),
-                    )}
-                    value={old}
-                    change={(v) => {
-                      to(null);
-                      from(Number(v));
-                    }}
-                  />
-                  <Person
-                    people={choices}
-                    label="جایگزین"
-                    value={next}
-                    change={to}
-                  />
-                  {button("transfer")}
-                </Stack>
-              </AccordionDetails>
-            </Accordion>
-          )}
-          <Divider /> <Typography fontWeight="bold">تاریخچه درخواست</Typography>
-          {r.history.map((h, n) => (
-            <Typography variant="body2" key={n}>
-              {labels[h.action]} · {h.actor} · {date(h.time)}{" "}
-              {h.note && " — " + h.note}
-            </Typography>
-          ))}
+        <Stack spacing={2}>
+          <Choice
+            label="مسئول فعلی یا مرحله بعد"
+            options={Object.fromEntries(
+              Object.entries(r.assigned).map(([id, e]) => [id, e.name]),
+            )}
+            value={old}
+            change={(v) => {
+              to(null);
+              from(Number(v));
+            }}
+          />
+          <Person people={choices} label="جایگزین" value={next} change={to} />
+          <Button
+            disabled={!next || !old || next === old}
+            onClick={() => decide({ r, k: "transfer", old, new: next })}
+          >
+            انتقال مسئول
+          </Button>
         </Stack>
       </AccordionDetails>
     </Accordion>
   );
 }
+function AdminTable({ items, openDetail }) {
+  return (
+    <Box sx={{ overflowX: "auto" }}>
+      <Table size="small">
+        <TableHead>
+          <TableRow>
+            {[
+              "پرسنل",
+              "واحد",
+              "نوع گواهی",
+              "جهت ارائه به",
+              "تاریخ ثبت",
+              "وضعیت",
+              "شماره گواهی",
+              "",
+            ].map((t) => (
+              <TableCell key={t}>{t}</TableCell>
+            ))}
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {items.map((r) => (
+            <TableRow key={r.id} hover>
+              <TableCell sx={{ whiteSpace: "nowrap" }}>
+                {r.info.name} ({r.info.code})
+              </TableCell>
+              <TableCell>{r.info.unit || "—"}</TableCell>
+              <TableCell>{kinds[r.info.kind]}</TableCell>
+              <TableCell sx={{ overflowWrap: "anywhere", maxWidth: 220 }}>
+                {r.info.recipient}
+              </TableCell>
+              <TableCell sx={{ whiteSpace: "nowrap" }}>
+                {formatDateTime(r.created)}
+              </TableCell>
+              <TableCell>
+                <LoanStatusChip item={present(r)} />
+              </TableCell>
+              <TableCell>{r.serial || "—"}</TableCell>
+              <TableCell>
+                <Button size="small" onClick={() => openDetail(r)}>
+                  جزئیات
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Box>
+  );
+}
+
 export default function CertificatesPage({ admin = false }) {
-  const [params, setParams] = useSearchParams(),
-    id = Number(params.get("id")) || undefined;
-  const [view, viewAs] = useState(
-      admin
-        ? "admin"
-        : id
-          ? "mine"
-          : params.get("tab") === "inbox"
-            ? "inbox"
-            : "new",
-    ),
-    [sites, setSites] = useState([]),
+  const [params, setParams] = useSearchParams();
+  const id = admin ? undefined : Number(params.get("id")) || undefined;
+  const [sites, setSites] = useState(null),
     [sid, site] = useState(null),
     [people, list] = useState([]),
-    [eid, person] = useState(null),
-    [inbox, count] = useState({}),
+    [adminTab, tab] = useState("admin");
+  const [inbox, count] = useState({}),
     [data, rows] = useState(null),
     [page, go] = useState(1),
     [query, search] = useState(""),
-    [q, filter] = useState(""),
-    [msg, show] = useState(null),
+    [q, filter] = useState("");
+  const [error, setError] = useState(""),
     [busy, lock] = useState(false),
     [revision, reload] = useState(0);
-  const s = sites.find((x) => x.id === sid);
-  const fail = (e) => show({ severity: "error", text: errorText(e) });
+  const [request, setRequest] = useState(null),
+    [decision, decide] = useState(null),
+    [result, show] = useState(null),
+    [detail, openDetail] = useState(null);
+  const small = useMediaQuery("(max-width:600px)");
+  const s = sites?.find((x) => x.id === sid);
+  const allowed = sites?.filter((x) => x.manage || x.settings);
+  const view = admin
+    ? adminTab
+    : id
+      ? "mine"
+      : params.get("tab") === "inbox"
+        ? params.get("section") === "past"
+          ? "past"
+          : "inbox"
+        : "mine";
+  const mine = !admin && !id && view === "mine";
+  const fail = (e) => setError(errorText(e));
   function change(v) {
-    viewAs(v);
     go(1);
-    rows(null);
-    setParams({}, { replace: true });
     filter("");
     search("");
-    show(null);
+    setError("");
+    openDetail(null);
+    setRequest(null);
+    if (admin) tab(v);
+    else
+      setParams(
+        v === "mine"
+          ? {}
+          : { tab: "inbox", ...(v === "past" ? { section: "past" } : {}) },
+      );
   }
   useEffect(() => {
-    if (admin)
-      apiClient
-        .get(api + "/sites")
-        .then(({ data }) => {
-          setSites(data);
-          const first = data.find((x) => x.manage || x.settings);
-          if (first) {
-            site(first.id);
-            viewAs(first.manage ? "admin" : "settings");
-          }
-        })
-        .catch(fail);
-  }, [admin]);
-  useEffect(() => {
+    if (!admin) return;
     let live = true;
-    if (sid)
-      apiClient
-        .get(api + "/people/" + sid)
-        .then((r) => live && list(r.data))
-        .catch(fail);
+    apiClient
+      .get(api + "/sites")
+      .then(({ data }) => {
+        if (!live) return;
+        setSites(data);
+        const first = data.find((x) => x.manage || x.settings);
+        if (first) {
+          site(first.id);
+          tab(first.manage ? "admin" : "settings");
+        }
+      })
+      .catch(fail);
     return () => {
       live = false;
     };
-  }, [sid]);
+  }, [admin]);
   useEffect(() => {
+    if (!sid || !admin) return;
+    let live = true;
+    apiClient
+      .get(api + "/people/" + sid)
+      .then((r) => live && list(r.data))
+      .catch(fail);
+    return () => {
+      live = false;
+    };
+  }, [sid, admin]);
+  useEffect(() => {
+    if (admin) return;
     let active = true;
-    if (!admin)
-      apiClient
-        .get(api + "/count")
-        .then((r) => active && count(r.data))
-        .catch(fail);
+    apiClient
+      .get(api + "/count")
+      .then((r) => active && count(r.data))
+      .catch(fail);
     return () => {
       active = false;
     };
@@ -691,220 +915,302 @@ export default function CertificatesPage({ admin = false }) {
   useEffect(() => {
     let live = true;
     rows(null);
-    if (
-      (id || ["mine", "admin", "past", "inbox"].includes(view)) &&
-      (!admin || sid)
-    )
-      apiClient
-        .get(api, {
-          params: {
-            view: id ? "mine" : view,
-            sid: sid || undefined,
-            id,
-            page,
-            q,
-          },
-        })
-        .then((r) => live && rows(r.data))
-        .catch((e) => {
-          if (live) {
-            rows({ items: [] });
-            fail(e);
-          }
-        });
+    if (view === "settings" || (admin && !sid)) return;
+    apiClient
+      .get(api, { params: { view, sid: sid || undefined, id, page, q } })
+      .then(({ data }) => {
+        if (!live) return;
+        if (page > 1 && !data.items.length) {
+          go(1);
+          return;
+        }
+        rows(data);
+      })
+      .catch((e) => {
+        if (live) fail(e);
+      });
     return () => {
       live = false;
     };
   }, [id, view, page, sid, q, revision, admin]);
-  async function write(fn, success, after) {
+  async function write(fn, text, after) {
     if (busy) return;
     lock(true);
     try {
       await fn();
       after?.();
-      show({ severity: "success", text: success });
+      setRequest(null);
+      decide(null);
+      openDetail(null);
+      setError("");
+      show({ severity: "success", text });
       reload((x) => x + 1);
-    } catch (e) {
-      fail(e);
     } finally {
       lock(false);
     }
   }
+  const FormDialog = request?.edit ? EditWithGate : RequestDialog;
+  const props = {
+    admin,
+    busy,
+    past: view === "past",
+    openDetail,
+    decide,
+    edit: (r) => setRequest({ edit: r }),
+  };
+  function send(form, eid) {
+    const edit = request.edit;
+    return write(
+      () =>
+        edit
+          ? apiClient.post(api + "/" + edit.id + "/action", {
+              version: edit.version,
+              action: "resubmit",
+              form,
+            })
+          : apiClient.post(api, form, { params: { eid: eid || undefined } }),
+      "درخواست گواهی ثبت شد.",
+      () => change(admin ? "admin" : "mine"),
+    );
+  }
+  function confirm(note) {
+    const { r, k, ...fields } = decision;
+    return write(
+      () =>
+        apiClient.post(api + "/" + r.id + "/action", {
+          version: r.version,
+          action: k,
+          note,
+          ...fields,
+        }),
+      "عملیات ثبت شد.",
+      () => {
+        if (id) change("past");
+        else if (view === "inbox" && data?.items.length === 1 && page > 1)
+          go(page - 1);
+      },
+    );
+  }
   const tabs = admin
-    ? {
-        ...(s?.manage
-          ? { admin: "درخواست‌ها و تعهدات", new: "ثبت برای پرسنل" }
-          : {}),
-        ...(s?.settings ? { settings: "تنظیمات" } : {}),
-      }
-    : {
-        new: "ثبت درخواست جدید",
-        mine: "درخواست‌های من",
-        ...(inbox.count || inbox.history || view === "inbox"
-          ? { inbox: "کارتابل تأیید (" + (inbox.count || 0) + ")" }
-          : {}),
-        ...(inbox.history || view === "past" ? { past: "سوابق اقدام" } : {}),
-      };
+    ? [
+        ...(s?.manage ? [{ key: "admin", label: "درخواست‌ها و تعهدات" }] : []),
+        ...(s?.settings ? [{ key: "settings", label: "تنظیمات" }] : []),
+      ]
+    : [
+        { key: "mine", label: "درخواست‌های من" },
+        ...(inbox.count || inbox.history || view !== "mine"
+          ? [
+              {
+                key: "inbox",
+                label: inbox.count
+                  ? "کارتابل (" + fa(inbox.count) + ")"
+                  : "کارتابل",
+              },
+            ]
+          : []),
+      ];
   return (
-    <Stack spacing={2} sx={{ maxWidth: 900, mx: "auto", pb: 5 }}>
+    <Box sx={admin ? {} : { maxWidth: 900, mx: "auto" }}>
       {!admin && <BackLink to="/requests" label="بازگشت به کارتابل درخواست" />}
-      <Typography variant="h5" fontWeight={700}>
+      <Typography variant="h5" fontWeight={700} sx={{ mb: 2 }}>
         {admin ? "مدیریت گواهی‌ها" : "درخواست گواهی"}
       </Typography>
-      {admin && (
-        <Choice
+      {admin && allowed?.length > 1 && (
+        <TextField
+          select
+          size="small"
           label="سایت"
-          value={sid}
-          options={Object.fromEntries(
-            sites
-              .filter((x) => x.manage || x.settings)
-              .map((x) => [x.id, x.name]),
-          )}
-          change={(v) => {
-            const n = Number(v);
+          value={sid ?? ""}
+          onChange={(e) => {
+            const n = Number(e.target.value);
             site(n);
-            person(null);
             list([]);
             change(sites.find((x) => x.id === n).manage ? "admin" : "settings");
           }}
-        />
-      )}
-      {id ? (
-        <Button onClick={() => change("mine")}>بازگشت به درخواست‌ها</Button>
-      ) : (
-        tabs[view] && (
-          <PillTabs
-            tabs={Object.entries(tabs).map(([key, label]) => ({ key, label }))}
-            value={view}
-            onChange={change}
-          />
-        )
-      )}
-      {msg && (
-        <Alert
-          sx={{ position: "sticky", top: 70, zIndex: 2 }}
-          severity={msg.severity}
-          onClose={() => show(null)}
+          sx={{ minWidth: 220, mb: 2 }}
         >
-          {msg.text}
+          {allowed.map((x) => (
+            <MenuItem key={x.id} value={x.id}>
+              {x.name}
+            </MenuItem>
+          ))}
+        </TextField>
+      )}
+      {admin && allowed?.length === 0 && (
+        <Alert severity="info">
+          سایتی برای مدیریت گواهی در دسترس شما نیست.
         </Alert>
       )}
-      {!id && view === "settings" && s?.settings && (
-        <Card sx={{ p: 2 }}>
-          <Settings
-            key={sid}
-            {...{ sid, people, sites, busy }}
-            save={(p) =>
-              write(
-                () => apiClient.put(api + "/settings/" + sid, p),
-                "تنظیمات ذخیره شد.",
-              )
-            }
-          />
-        </Card>
+      {id ? (
+        <Button sx={{ mb: 2 }} onClick={() => change("mine")}>
+          بازگشت به درخواست‌ها
+        </Button>
+      ) : (
+        <PillTabs
+          tabs={tabs}
+          value={view === "past" ? "inbox" : view}
+          onChange={change}
+        />
       )}
-      {!id && view === "new" && (
-        <Card sx={{ p: 2 }}>
-          <Stack spacing={2}>
-            {admin && (
-              <Person
-                label="انتخاب پرسنل"
-                value={eid}
-                change={person}
-                people={people}
-              />
-            )}
-            {(!admin || eid) && (
-              <Form
-                key={eid}
-                {...{ eid, busy }}
-                send={(f) =>
-                  write(
-                    () =>
-                      apiClient.post(api, f, {
-                        params: { eid: eid || undefined },
-                      }),
-                    "درخواست ثبت شد.",
-                    () => change(admin ? "admin" : "mine"),
-                  )
-                }
-              />
-            )}
-          </Stack>
-        </Card>
+      {error && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {error}
+        </Alert>
       )}
-      {view === "admin" && (
-        <Stack direction="row" gap={1}>
-          <TextField
-            size="small"
-            fullWidth
-            label="نام، کد پرسنلی یا شماره گواهی"
-            value={query}
-            onChange={(e) => search(e.target.value)}
-          />
-          <Button
-            onClick={() => {
-              go(1);
-              filter(query);
-            }}
-          >
-            جست‌وجو
-          </Button>
-        </Stack>
-      )}
-      {(id || !["new", "settings"].includes(view)) && !data && (
-        <LinearProgress />
-      )}
-      {data && !data.items.length && (
-        <Alert severity="info">درخواستی برای نمایش وجود ندارد.</Alert>
-      )}
-      {data?.items.map((r) => (
-        <Item
-          key={r.id + "-" + r.version}
-          {...{ r, admin, people, busy }}
-          open={!!id}
-          mine={r.mine && !admin}
-          past={view === "past"}
-          doAction={(rid, a) =>
+      {view === "settings" && s?.settings ? (
+        <Settings
+          key={sid}
+          {...{ sid, people, sites, busy }}
+          save={(p) =>
             write(
-              () => apiClient.post(api + "/" + rid + "/action", a),
-              "عملیات ثبت شد.",
-              () => {
-                if (
-                  !admin &&
-                  ["approve", "reject", "return", "deliver", "refer"].includes(
-                    a.action,
-                  )
-                ) {
-                  if (id) change("past");
-                  else if (view === "inbox") {
-                    rows((old) =>
-                      old
-                        ? {
-                            ...old,
-                            items: old.items.filter((x) => x.id !== rid),
-                          }
-                        : old,
-                    );
-                    if (data?.items.length === 1 && page > 1) go(page - 1);
-                  }
-                }
-              },
-            )
+              () => apiClient.put(api + "/settings/" + sid, p),
+              "تنظیمات ذخیره شد.",
+            ).catch(fail)
           }
         />
-      ))}
-      {data && (page > 1 || data.more) && (
-        <Stack direction="row" justifyContent="center">
-          <Button disabled={page === 1} onClick={() => go(page - 1)}>
-            قبلی
-          </Button>
-          {page}
-          <Button disabled={!data.more} onClick={() => go(page + 1)}>
-            بعدی
-          </Button>
+      ) : (
+        <Stack spacing={2}>
+          {mine && <StartCard open={(profile) => setRequest({ profile })} />}
+          {mine && data && (
+            <Typography variant="subtitle1" fontWeight={700}>
+              درخواست‌های من ({fa(data.total)})
+            </Typography>
+          )}
+          {!admin && !mine && !id && (
+            <PillTabs
+              tabs={[
+                {
+                  key: "inbox",
+                  label: inbox.count
+                    ? "در انتظار شما (" + fa(inbox.count) + ")"
+                    : "در انتظار شما",
+                },
+                { key: "past", label: "سوابق اقدام" },
+              ]}
+              value={view}
+              onChange={change}
+            />
+          )}
+          {admin && s?.manage && (
+            <Stack
+              component="form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                go(1);
+                filter(query);
+              }}
+              direction="row"
+              flexWrap="wrap"
+              alignItems="center"
+              gap={1}
+            >
+              <TextField
+                size="small"
+                label="نام، کد پرسنلی یا شماره گواهی"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+                sx={{ minWidth: 220 }}
+              />
+              <Button type="submit" variant="outlined">
+                جست‌وجو
+              </Button>
+              <Box sx={{ flex: 1 }} />
+              <Button
+                variant="contained"
+                onClick={() => setRequest({ manual: true })}
+              >
+                ثبت دستی گواهی
+              </Button>
+            </Stack>
+          )}
+          {!data && !error && (!admin || !sites || sid) && <CircularProgress />}
+          {data && !data.items.length && (
+            <Alert severity="info">
+              {mine
+                ? "هنوز درخواستی ثبت نشده است."
+                : view === "inbox"
+                  ? "درخواستی در انتظار تصمیم شما نیست."
+                  : "درخواستی برای نمایش وجود ندارد."}
+            </Alert>
+          )}
+          {data && admin && !small && data.items.length > 0 ? (
+            <AdminTable items={data.items} openDetail={openDetail} />
+          ) : (
+            data?.items.map((r) => (
+              <RequestCard
+                key={r.id + "-" + r.version}
+                {...props}
+                r={r}
+                detail={!!id}
+                personal={r.mine && !admin}
+              />
+            ))
+          )}
+          {data &&
+            data.total > data.page_size &&
+            (admin ? (
+              <TablePagination
+                component="div"
+                count={data.total}
+                page={page - 1}
+                rowsPerPage={data.page_size}
+                rowsPerPageOptions={[data.page_size]}
+                onPageChange={(_, v) => go(v + 1)}
+              />
+            ) : (
+              <Pagination
+                sx={{ alignSelf: "center" }}
+                page={page}
+                count={Math.ceil(data.total / data.page_size)}
+                color="primary"
+                siblingCount={0}
+                renderItem={(item) => (
+                  <PaginationItem
+                    {...item}
+                    page={item.page == null ? null : fa(item.page)}
+                  />
+                )}
+                onChange={(_, v) => go(v)}
+              />
+            ))}
         </Stack>
       )}
-    </Stack>
+      {detail && (
+        <Dialog open fullWidth maxWidth="sm" onClose={() => openDetail(null)}>
+          <DialogTitle>درخواست گواهی #{fa(detail.id)}</DialogTitle>
+          <DialogContent>
+            <RequestCard
+              {...props}
+              detail
+              r={detail}
+              personal={detail.mine && !admin}
+            />
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => openDetail(null)}>بستن</Button>
+          </DialogActions>
+        </Dialog>
+      )}
+      {request && (
+        <FormDialog
+          {...{ request, people, send, busy }}
+          close={() => setRequest(null)}
+        />
+      )}
+      <NoteDialog
+        maxLength={1000}
+        open={!!decision}
+        title={
+          decision
+            ? labels[decision.k] + " گواهی شماره " + fa(decision.r.id)
+            : ""
+        }
+        confirmLabel={labels[decision?.k]}
+        required={["reject", "return"].includes(decision?.k)}
+        onClose={() => decide(null)}
+        onConfirm={confirm}
+      />
+      <ResultDialog result={result} onClose={() => show(null)} />
+    </Box>
   );
 }

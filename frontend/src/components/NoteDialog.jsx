@@ -19,6 +19,7 @@ export default function NoteDialog({
   open,
   title,
   confirmLabel,
+  maxLength = 2000,
   required,
   warning,
   onClose,
@@ -66,7 +67,7 @@ export default function NoteDialog({
           multiline
           minRows={2}
           autoFocus
-          inputProps={{ maxLength: 2000 }}
+          inputProps={{ maxLength }}
         />
         {error && (
           <Alert severity="error" sx={{ mt: 2 }}>
