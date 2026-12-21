@@ -107,6 +107,71 @@ NOTICES = {
         "دلیل رد ابطال {kind} را در گردش درخواست ببینید.",
     ),
 }
+PREVIOUS = {k: v[2] for k, v in EVENTS.items()}
+for event, (title, body) in NOTICES.items():
+    PREVIOUS[event + "_title"] = title
+    PREVIOUS[event + "_body"] = body
+EVENTS["pending"] = (
+    "در انتظار اقدام",
+    EVENTS["pending"][1],
+    "درخواست «{kind}» برای {name} در انتظار اقدام شماست.",
+)
+EVENTS["transit"] = (
+    "صدور مرکزی یا ارجاع دریافت",
+    EVENTS["transit"][1],
+    "نسخهٔ فیزیکی «{kind}» {name} در انتظار دریافت در {pickup_office} است. پس از رسیدن برگه، دریافت آن را ثبت کنید.",
+)
+EVENTS["review"] = (
+    "درخواست ابطال",
+    EVENTS["review"][1],
+    "درخواست ابطال «{kind}» {name} در انتظار بررسی شماست.",
+)
+EVENTS["denied"] = (
+    "رد ابطال",
+    EVENTS["denied"][1],
+    "{name}، درخواست ابطال «{kind}» شما رد شد. دلیل را در گردش درخواست ببینید.",
+)
+EVENTS["rejected"] = (
+    "رد درخواست",
+    EVENTS["rejected"][1],
+    "{name}، درخواست «{kind}» شما رد شد. دلیل را در گردش درخواست ببینید.",
+)
+EVENTS["issued"] = (
+    "آمادهٔ تحویل",
+    EVENTS["issued"][1],
+    "{name}، «{kind}» شما آمادهٔ تحویل است. برای دریافت حضوری به {pickup_office} مراجعه کنید.",
+)
+EVENTS["delivered"] = (
+    "ثبت تحویل حضوری",
+    EVENTS["delivered"][1],
+    "{name}، تحویل حضوری «{kind}» شما ثبت شد.",
+)
+EVENTS["returned"] = (
+    "برگشت برای اصلاح",
+    EVENTS["returned"][1],
+    "{name}، درخواست «{kind}» شما برای اصلاح برگشت خورد. پس از مشاهدهٔ دلیل، درخواست را اصلاح و دوباره ارسال کنید.",
+)
+EVENTS["void"] = ("ابطال", EVENTS["void"][1], "{name}، درخواست «{kind}» شما ابطال شد.")
+NOTICES["issued"] = (
+    "گواهی شما آمادهٔ تحویل است",
+    "«{kind}» شما آمادهٔ دریافت حضوری است. برای دریافت، به {pickup_office} مراجعه کنید.",
+)
+NOTICES["rejected"] = (
+    "درخواست گواهی شما رد شد",
+    "درخواست «{kind}» شما رد شد. دلیل رد در گردش درخواست ثبت شده است.",
+)
+NOTICES["returned"] = (
+    "درخواست گواهی شما نیاز به اصلاح دارد",
+    "دلیل برگشت را در گردش درخواست ببینید و پس از اصلاح اطلاعات، درخواست «{kind}» را دوباره ارسال کنید.",
+)
+NOTICES["void"] = (
+    "درخواست گواهی شما ابطال شد",
+    "درخواست «{kind}» شما ابطال شد. برای پیگیری، وضعیت را در پرتال ببینید.",
+)
+NOTICES["denied"] = (
+    "درخواست ابطال گواهی رد شد",
+    "درخواست ابطال «{kind}» شما رد شد. دلیل را در گردش درخواست ببینید.",
+)
 DEFAULTS = {k: v[2] for k, v in EVENTS.items()}
 for event, (title, body) in NOTICES.items():
     DEFAULTS[event + "_title"] = title
@@ -120,7 +185,12 @@ def normalized(saved):
         old[k + "_body"] = body
     result = DEFAULTS.copy()
     for k, v in saved.items():
-        if k not in DEFAULTS or not v or v == old.get(k):
+        if (
+            k not in DEFAULTS
+            or not v
+            or not v.strip()
+            or v in (old.get(k), PREVIOUS.get(k))
+        ):
             continue
         v = re.sub(r"(?:شماره\s*)?\{serial\}", "", v)
         if k.partition("_")[0] not in ("pending", "transit", "review"):
@@ -138,9 +208,13 @@ def templates(messages):
         variables = {"name": "نام و نام خانوادگی درخواست‌دهنده", "kind": "نوع گواهی"}
         if event in ("pending", "transit", "review"):
             variables["id"] = "شماره درخواست"
+        if event in ("issued", "transit"):
+            variables["pickup_office"] = "محل دریافت در سایت مبدأ"
         rows.append(
             dict(
                 key=key,
+                event=event,
+                part=part or "push",
                 label=prefix + " · " + when,
                 when=when,
                 recipient=recipient,
@@ -153,9 +227,10 @@ def templates(messages):
     return rows
 
 
-def render(text, r):
+def render(text, r, office="منابع انسانی مبدأ", event=None):
     values = {
         "id": str(r.id),
+        "pickup_office": office,
         "kind": (
             "گواهی اشتغال به کار"
             if r.info["kind"] == "employment"
@@ -163,26 +238,36 @@ def render(text, r):
         ),
         "name": r.info.get("name") or "پرسنل",
     }
-    return re.sub(r"\{(id|kind|name)\}", lambda m: values[m[1]], text)
+    if (
+        event == "denied"
+        and r.state == "issued"
+        and not (
+            not r.info.get("origin_delivery")
+            and any(
+                h.get("stage") == "issueHQ" and h["action"] == "issue"
+                for h in r.history
+            )
+        )
+    ):
+        text += " گواهی همچنان آمادهٔ تحویل است. برای دریافت حضوری به {pickup_office} مراجعه کنید."
+    return re.sub(r"\{(id|kind|name|pickup_office)\}", lambda m: values[m[1]], text)
 
 
-def publish_result(db, r, user, key, messages):
+def publish_result(db, r, user, key, messages, office="منابع انسانی مبدأ"):
     if key not in NOTICES:
         return
     # The same action already has one durable, deep-linked push job.
-    db.add(
-        Notice(
-            sender_id=user.id,
-            title=render(messages[key + "_title"], r)[:255],
-            body=render(messages[key + "_body"], r),
-            priority=NoticePriority.normal,
-            status=NoticeStatus.published,
-            notice_type=NoticeType.normal,
-            publish_at=datetime.now(timezone.utc),
-            targets=[
-                NoticeTarget(
-                    target_type=NoticeTargetType.employee, target_id=r.employee_id
-                )
-            ],
-        )
+    notice = Notice(
+        sender_id=user.id,
+        title=render(messages[key + "_title"], r, office)[:255],
+        body=render(messages[key + "_body"], r, office, key),
+        priority=NoticePriority.normal,
+        status=NoticeStatus.published,
+        notice_type=NoticeType.normal,
+        publish_at=datetime.now(timezone.utc),
+        targets=[
+            NoticeTarget(target_type=NoticeTargetType.employee, target_id=r.employee_id)
+        ],
     )
+    db.add(notice)
+    return notice

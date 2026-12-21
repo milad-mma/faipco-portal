@@ -1,5 +1,6 @@
 import NotificationTemplatesEditor from "../components/NotificationTemplatesEditor";
-import { useCallback, useEffect, useState } from "react";
+import ExpandMore from "@mui/icons-material/ExpandMore";
+import { useRef, useCallback, useEffect, useState } from "react";
 import {
   Box,
   Stack,
@@ -135,7 +136,15 @@ function Person({ people, value, change, label, multiple = false }) {
     <Autocomplete
       multiple={multiple}
       options={people}
-      getOptionLabel={(p) => p.label}
+      getOptionDisabled={(p) =>
+        p.assignable === false && label !== "انتخاب پرسنل"
+      }
+      getOptionLabel={(p) =>
+        p.label +
+        (p.assignable === false && label !== "انتخاب پرسنل"
+          ? " (بدون حساب فعال)"
+          : "")
+      }
       value={
         multiple
           ? people.filter((p) => value.includes(p.id))
@@ -254,9 +263,31 @@ function EditWithGate(props) {
   return <RequestDialog {...props} />;
 }
 
-function RequestDialog({ request, close, send, busy, people }) {
+function ReturnReason({ r }) {
+  const last =
+    r?.state === "returned" &&
+    [...r.history].reverse().find((e) => e.action === "return");
+  return last ? (
+    <Alert severity="warning" sx={{ mt: 1, overflowWrap: "anywhere" }}>
+      دلیل بازگشت ‌{last.note}
+      <br />
+      {last.actor} · {formatDateTime(last.time)}
+    </Alert>
+  ) : null;
+}
+function submissionKey() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function RequestDialog({ request, close: exit, send, busy, people }) {
+  const [submission] = useState(submissionKey);
+  const proxy = request.edit?.proxy_edit;
+  const [stale, setStale] = useState(false);
   const fullScreen = useMediaQuery("(max-width:600px)");
-  const [eid, choose] = useState(null);
+  const [eid, choose] = useState(proxy ? request.edit.subject_id : null);
   const initial = request.edit?.info;
   const [error, fail] = useState("");
   const [profile, setProfile] = useState(request.profile);
@@ -265,6 +296,15 @@ function RequestDialog({ request, close, send, busy, people }) {
       Object.keys(empty).map((k) => [k, initial?.[k] ?? empty[k]]),
     ),
   );
+  const original = useRef(f);
+  const dirty = JSON.stringify(f) !== JSON.stringify(original.current);
+  function close() {
+    if (
+      !busy &&
+      (!dirty || window.confirm("تغییرات فرم ذخیره نشده است. فرم بسته شود؟"))
+    )
+      exit();
+  }
   useEffect(() => {
     if (request.profile || (request.manual && !eid)) return;
     let active = true;
@@ -281,8 +321,9 @@ function RequestDialog({ request, close, send, busy, people }) {
     if (!profile?.enabled || busy) return;
     fail("");
     try {
-      await send({ ...f, father: profile.father || f.father }, eid);
+      await send({ ...f, father: profile.father || f.father }, eid, submission);
     } catch (ex) {
+      if (initial && ex.response?.status === 409) setStale(true);
       fail(errorText(ex));
     }
   }
@@ -319,12 +360,26 @@ function RequestDialog({ request, close, send, busy, people }) {
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
+          <ReturnReason r={request.edit} />
+          {stale && (
+            <Alert severity="warning">
+              پرونده تغییر کرده است. متن را کپی کنید و وضعیت تازه را دریافت
+              کنید.<Button onClick={request.refresh}>دریافت وضعیت تازه</Button>
+            </Alert>
+          )}
           {request.manual && (
             <Person
               people={people}
               value={eid}
               label="انتخاب پرسنل"
               change={(id) => {
+                if (
+                  dirty &&
+                  !window.confirm(
+                    "با تغییر پرسنل، نوشته‌های فرم پاک می‌شود. ادامه می‌دهید؟",
+                  )
+                )
+                  return;
                 choose(id);
                 setProfile(null);
                 setF(empty);
@@ -345,9 +400,7 @@ function RequestDialog({ request, close, send, busy, people }) {
                   </Typography>
                   <RadioGroup
                     value={f.kind}
-                    onChange={(e) =>
-                      setF({ ...empty, kind: e.target.value, father: f.father })
-                    }
+                    onChange={(e) => setF({ ...f, kind: e.target.value })}
                   >
                     {Object.entries(kinds).map(([k, title]) => (
                       <Card key={k} variant="outlined" sx={{ mb: 1 }}>
@@ -371,7 +424,11 @@ function RequestDialog({ request, close, send, busy, people }) {
               {bank && (
                 <Choice
                   label="نوع تسهیلات"
-                  options={{ self: "برای خودم", other: "ضمانت شخص دیگر" }}
+                  options={{
+                    self:
+                      request.manual || proxy ? "برای همین پرسنل" : "برای خودم",
+                    other: "ضمانت شخص دیگر",
+                  }}
                   value={f.guarantee ? "other" : "self"}
                   change={(v) => setF({ ...f, guarantee: v === "other" })}
                 />
@@ -398,7 +455,7 @@ function RequestDialog({ request, close, send, busy, people }) {
         <Button
           type="submit"
           variant="contained"
-          disabled={busy || !p?.enabled}
+          disabled={busy || stale || !p?.enabled}
         >
           {initial ? "ارسال مجدد" : "ثبت درخواست"}
         </Button>
@@ -468,9 +525,6 @@ function Settings({ sid, sites, people, save, busy }) {
                     steps: e.target.checked
                       ? [...p.steps, k]
                       : p.steps.filter((x) => x !== k),
-                    ...(k === "hq" && !e.target.checked
-                      ? { employment: "off", deduction: "off" }
-                      : {}),
                   })
                 }
               />
@@ -521,14 +575,35 @@ function Settings({ sid, sites, people, save, busy }) {
           </Alert>
         </>
       )}
-      <Button disabled={busy} variant="contained" onClick={() => save(p)}>
+      {!p.steps.includes("hq") &&
+        (p.employment !== "off" || p.deduction !== "off") && (
+          <Alert severity="warning">
+            با ذخیره، ارجاع به دفتر مرکزی برای هر دو نوع گواهی غیرفعال می‌شود.
+          </Alert>
+        )}
+      <Button
+        disabled={busy}
+        variant="contained"
+        onClick={() => {
+          if (p.steps.includes("hq")) return save(p);
+          if (
+            (p.employment === "off" && p.deduction === "off") ||
+            window.confirm("ارجاع دفتر مرکزی برای هر دو گواهی غیرفعال شود؟")
+          ) {
+            const next = { ...p, employment: "off", deduction: "off" };
+            save(next).then((ok) => {
+              if (ok) set(next);
+            });
+          }
+        }}
+      >
         ذخیره تنظیمات
       </Button>
     </Stack>
   );
 }
 
-function MessageTab({ sid }) {
+function MessageTab({ sid, onDirty }) {
   const url = api + "/settings/" + sid + "/notification-templates";
   const load = useCallback(async () => (await apiClient.get(url)).data, [url]);
   const save = useCallback(
@@ -536,7 +611,13 @@ function MessageTab({ sid }) {
     [url],
   );
   return (
-    <NotificationTemplatesEditor load={load} save={save} example="{name}" />
+    <NotificationTemplatesEditor
+      grouped
+      onDirty={onDirty}
+      load={load}
+      save={save}
+      example="{name}"
+    />
   );
 }
 
@@ -598,6 +679,51 @@ function present(r) {
     })),
   };
 }
+const actionLabels = {
+  ...labels,
+  active: "ثبت تعهد",
+  settled: "ثبت تسویه",
+  deliver: "ثبت تحویل به پرسنل",
+};
+function consequence({ r, k }) {
+  return {
+    withdraw:
+      "این درخواست از فهرست شما و کارتابل مسئولان حذف می‌شود. سابقه مدیریتی می‌ماند.",
+    receive:
+      "نسخهٔ فیزیکی به " +
+      stageNames(r).hr +
+      " رسیده است. پیام آمادهٔ تحویل برای متقاضی ثبت می‌شود.",
+    issue:
+      r.step === "issueHQ"
+        ? "فقط مسئول دریافت در مبدأ مطلع می‌شود. نسخه کاغذی را به مبدأ بفرستید."
+        : "پیام آمادهٔ تحویل برای متقاضی ثبت می‌شود.",
+    deliver: "فقط در صورت تحویل اصل گواهی به خود پرسنل تأیید کنید.",
+    reject: "پرونده بسته می‌شود.",
+    return: "متقاضی می‌تواند همین درخواست را اصلاح کند.",
+    request_void: "تا بررسی ابطال، ادامهٔ گردش متوقف می‌شود.",
+    approve_void: "گواهی باطل و گردش بسته می‌شود.",
+    deny_void: "پرونده به وضعیت پیشین برمی‌گردد.",
+    void: "گواهی باطل می‌شود.",
+    transfer: "مسئولیت‌های باقی‌مانده در همین درخواست منتقل می‌شوند.",
+    refer: "صدور به دفتر مرکزی واگذار می‌شود.",
+  }[k];
+}
+function actionAllowed(r, d) {
+  if (!r) return false;
+  const k = d.k;
+  if (k === "withdraw") return r.mine && r.withdrawable;
+  if (k === "request_void") return r.mine && r.voidable;
+  if (k === "transfer") return !!r.assigned?.[d.old] && !r.mine;
+  if (k === "redirect") return r.redirectable && !r.mine;
+  if (["active", "settled", "void"].includes(k))
+    return !r.mine && r.state === d.r.state && r.commitment === d.r.commitment;
+  return (
+    r.can &&
+    r.state === d.r.state &&
+    r.step === d.r.step &&
+    (k !== "refer" || r.refer)
+  );
+}
 const eventLabel = (e) => labels[e.action] || "به‌روزرسانی درخواست";
 function RequestCard({
   r,
@@ -611,6 +737,7 @@ function RequestCard({
   past,
 }) {
   const vertical = useMediaQuery("(max-width:600px)");
+  const compact = admin && !detail;
   const item = present(r),
     i = r.info;
   const issuing = ["issue", "issueHQ"].includes(r.step);
@@ -632,12 +759,19 @@ function RequestCard({
       disabled={busy}
       onClick={() => decide({ r, k })}
     >
-      {labels[k]}
+      {actionLabels[k]}
     </Button>
   );
 
   return (
-    <Card variant="outlined" sx={{ borderRadius: 3 }}>
+    <Card
+      variant="outlined"
+      sx={{
+        borderRadius: 3,
+        containerType: "inline-size",
+        "& .MuiChip-colorWarning": { bgcolor: "#854509", color: "#fff" },
+      }}
+    >
       <CardContent sx={{ overflowWrap: "anywhere", "&:last-child": { pb: 2 } }}>
         <Box
           {...(!detail
@@ -666,6 +800,10 @@ function RequestCard({
             sx={{
               display: "grid",
               gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+              "@container (max-width: 520px)": {
+                gridTemplateColumns: "1fr",
+                "& > :last-child": { alignItems: "flex-start" },
+              },
               gap: 1,
             }}
           >
@@ -698,7 +836,7 @@ function RequestCard({
           </Box>
 
           <Typography variant="body2" sx={{ mt: 1 }}>
-            جهت ارائه به: <b>{i.recipient}</b>
+            جهت ارائه به: <bdi dir="auto">{i.recipient}</bdi>
           </Typography>
           <Typography
             variant="body2"
@@ -718,20 +856,56 @@ function RequestCard({
           )}
           {!own && !detail && (
             <Typography variant="body2" sx={{ mt: 1 }}>
-              {i.name} ({i.code})
+              {i.name} (<bdi>{i.code}</bdi>)
             </Typography>
           )}
           {i.issued && (
-            <Typography variant="caption">تاریخ صدور {i.issued}</Typography>
-          )}
-          {!detail && (
-            <Typography
-              aria-hidden="true"
-              color="text.secondary"
-              align="center"
-            >
-              {showFlow ? "⌃" : "⌄"}
+            <Typography variant="caption">
+              تاریخ صدور{" "}
+              <bdi dir="ltr">
+                {String(i.issued).replace(/[0-9]/g, (x) => fa(Number(x)))}
+              </bdi>
             </Typography>
+          )}
+          <ReturnReason r={r} />
+          {r.orphan && (
+            <Alert severity="warning">
+              مسئول فعال ندارد. از جزئیات، مسئول تعیین کنید.
+            </Alert>
+          )}
+          {own && r.state === "transit" && (
+            <Alert severity="info">
+              در حال انتقال به {stageNames(r).hr}، هنوز برای دریافت مراجعه
+              نکنید.
+            </Alert>
+          )}
+          {own &&
+            r.state === "issued" &&
+            !r.redirectable &&
+            r.commitment !== "void" && (
+              <Typography variant="body2">
+                برای دریافت به {stageNames(r).hr} مراجعه کنید.
+              </Typography>
+            )}
+          {!detail && (
+            <Stack
+              direction="row"
+              alignItems="center"
+              sx={{
+                mt: 1,
+                pt: 1,
+                borderTop: 1,
+                borderColor: "divider",
+                color: "primary.main",
+              }}
+            >
+              <ExpandMore
+                sx={{ transform: showFlow ? "rotate(180deg)" : "none" }}
+              />
+              <Typography variant="body2">
+                {admin ? "جزئیات و اقدام" : "گردش درخواست"}
+              </Typography>
+            </Stack>
           )}
         </Box>
         {showFlow && !own && (
@@ -768,16 +942,19 @@ function RequestCard({
           spacing={1}
           sx={{ mt: 1.5 }}
         >
-          {!past && r.mine && r.state === "returned" && (
-            <Button size="small" variant="contained" onClick={() => edit(r)}>
-              اصلاح درخواست
-            </Button>
-          )}
-          {r.can && r.state === "pending" && (
+          {!compact &&
+            !past &&
+            (r.mine || r.proxy_edit) &&
+            r.state === "returned" && (
+              <Button size="small" variant="contained" onClick={() => edit(r)}>
+                {r.proxy_edit ? "اصلاح ثبت دستی" : "اصلاح درخواست"}
+              </Button>
+            )}
+          {!compact && r.can && r.state === "pending" && (
             <>
               {action(issuing ? "issue" : "approve")}
-              {action("reject", "outlined", "error")}
-              {action("return", "outlined", "warning")}
+              {!own && action("reject", "outlined", "error")}
+              {!own && action("return", "outlined", "warning")}
               {r.refer && action("refer", "outlined")}
             </>
           )}
@@ -791,37 +968,36 @@ function RequestCard({
             !past &&
             r.voidable &&
             action("request_void", "outlined", "warning")}
-          {r.can && r.state === "void_pending" && (
+          {!compact && r.can && r.state === "void_pending" && (
             <>
               {action("approve_void", "contained", "error")}
               {action("deny_void", "outlined")}
             </>
           )}
-          {r.can && r.state === "transit" && action("receive")}
-          {admin && detail && r.redirectable && action("redirect")}
-          {r.can &&
+          {!compact && r.can && r.state === "transit" && action("receive")}
+          {admin && detail && !own && r.redirectable && action("redirect")}
+          {!compact &&
+            r.can &&
             r.state === "issued" &&
             !r.redirectable &&
             action("deliver")}
           {admin &&
             detail &&
+            !own &&
             i.kind === "deduction" &&
             !r.redirectable &&
             ["issued", "delivered"].includes(r.state) && (
               <>
                 {!r.commitment && action("active")}
-                {r.commitment === "active" && action("settled")}
+                {r.state === "delivered" &&
+                  r.commitment === "active" &&
+                  action("settled")}
                 {(!r.commitment || r.commitment === "active") &&
                   action("void", "outlined", "error")}
               </>
             )}
-          {!detail && !own && (
-            <Button size="small" onClick={() => openDetail(r)}>
-              جزئیات
-            </Button>
-          )}
         </Stack>
-        {admin && detail && !!Object.keys(r.assigned || {}).length && (
+        {admin && detail && !own && !!Object.keys(r.assigned || {}).length && (
           <Transfer r={r} decide={decide} />
         )}
       </CardContent>
@@ -853,7 +1029,9 @@ function Transfer({ r, decide }) {
   }, [old, r.assigned]);
   return (
     <Accordion>
-      <AccordionSummary>جایگزینی مسئول در این درخواست ▾</AccordionSummary>
+      <AccordionSummary>
+        {r.orphan ? "تعیین مسئول" : "جایگزینی مسئول در این درخواست"} ▾
+      </AccordionSummary>
       <AccordionDetails>
         <Stack spacing={2}>
           <Alert severity="info">
@@ -901,7 +1079,20 @@ function Transfer({ r, decide }) {
 function AdminTable({ items, openDetail }) {
   return (
     <Box sx={{ overflowX: "auto" }}>
-      <Table size="small">
+      <Table
+        size="small"
+        sx={{
+          tableLayout: "fixed",
+          "& td,& th": {
+            overflowWrap: "anywhere",
+            whiteSpace: "normal !important",
+            px: 1,
+          },
+          "& .MuiChip-root": { height: "auto", maxWidth: "100%" },
+          "& .MuiChip-label": { whiteSpace: "normal", py: 0.5 },
+          "& .MuiChip-colorWarning": { bgcolor: "#854509", color: "#fff" },
+        }}
+      >
         <TableHead>
           <TableRow>
             {[
@@ -922,23 +1113,26 @@ function AdminTable({ items, openDetail }) {
           {items.map((r) => (
             <TableRow key={r.id} hover>
               <TableCell sx={{ whiteSpace: "nowrap" }}>
-                {r.info.name} ({r.info.code})
+                {r.info.name} (<bdi>{r.info.code}</bdi>)
               </TableCell>
               <TableCell>{r.info.unit || "—"}</TableCell>
               <TableCell>{kinds[r.info.kind]}</TableCell>
               <TableCell sx={{ overflowWrap: "anywhere", maxWidth: 220 }}>
-                {r.info.recipient}
+                <bdi>{r.info.recipient}</bdi>
               </TableCell>
               <TableCell sx={{ whiteSpace: "nowrap" }}>
                 {formatDateTime(r.created)}
               </TableCell>
               <TableCell>
                 <LoanStatusChip item={present(r)} />
+                {r.orphan && (
+                  <Typography color="error">نیازمند تعیین مسئول</Typography>
+                )}
               </TableCell>
 
               <TableCell>
                 <Button size="small" onClick={() => openDetail(r)}>
-                  جزئیات
+                  جزئیات و اقدام
                 </Button>
               </TableCell>
             </TableRow>
@@ -969,6 +1163,38 @@ export default function CertificatesPage({ admin = false }) {
     [result, show] = useState(null),
     [detail, openDetail] = useState(null);
   const small = useMediaQuery("(max-width:600px)");
+  const [dirty, onDirty] = useState(false);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const [status, setStatus] = useState(""),
+    [kind, setKind] = useState("");
+  const [listError, setListError] = useState(""),
+    [listRetry, retryList] = useState(0);
+  const [countError, countFail] = useState(false),
+    [countRetry, retryCount] = useState(0);
+  const [cards, setCards] = useState(true);
+  const container = useRef(null);
+  useEffect(() => {
+    if (!admin || !container.current || !window.ResizeObserver) return;
+    const obs = new ResizeObserver(([e]) =>
+      setCards(e.contentRect.width < 960),
+    );
+    obs.observe(container.current);
+    return () => obs.disconnect();
+  }, [admin]);
+  function mayLeave() {
+    return (
+      !dirty ||
+      window.confirm("متن اعلان‌ها ذخیره نشده است. تغییرات کنار گذاشته شود؟")
+    );
+  }
   const s = sites?.find((x) => x.id === sid);
   const allowed = sites?.filter((x) => x.manage || x.settings);
   const view = admin
@@ -982,7 +1208,12 @@ export default function CertificatesPage({ admin = false }) {
         : "mine";
   const mine = !admin && !id && view === "mine";
   const fail = (e) => setError(errorText(e));
-  function change(v) {
+  function change(v, force = false) {
+    if (admin && v === view && !force && dirty) return;
+    if (!force && !mayLeave()) return;
+    onDirty(false);
+    setStatus("");
+    setKind("");
     go(1);
     filter("");
     search("");
@@ -1032,33 +1263,54 @@ export default function CertificatesPage({ admin = false }) {
     let active = true;
     apiClient
       .get(api + "/count")
-      .then((r) => active && count(r.data))
-      .catch(fail);
+      .then((r) => {
+        if (active) {
+          count(r.data);
+          countFail(false);
+        }
+      })
+      .catch(() => active && countFail(true));
     return () => {
       active = false;
     };
-  }, [admin, revision]);
+  }, [admin, revision, countRetry]);
   useEffect(() => {
     let live = true;
     rows(null);
+    setListError("");
     if (view === "settings" || view === "notify" || (admin && !sid)) return;
     apiClient
-      .get(api, { params: { view, sid: sid || undefined, id, page, q } })
+      .get(api, {
+        params: {
+          view,
+          sid: sid || undefined,
+          id,
+          page,
+          q,
+          kind: kind || undefined,
+          status: status || undefined,
+        },
+      })
       .then(({ data }) => {
         if (!live) return;
         if (page > 1 && !data.items.length) {
-          go(1);
+          go(
+            Math.max(
+              1,
+              Math.min(page - 1, Math.ceil(data.total / data.page_size) || 1),
+            ),
+          );
           return;
         }
         rows(data);
       })
       .catch((e) => {
-        if (live) fail(e);
+        if (live) setListError(errorText(e));
       });
     return () => {
       live = false;
     };
-  }, [id, view, page, sid, q, revision, admin]);
+  }, [id, view, page, sid, q, revision, admin, status, kind, listRetry]);
   async function write(fn, text, after) {
     if (busy) return;
     lock(true);
@@ -1071,20 +1323,32 @@ export default function CertificatesPage({ admin = false }) {
       setError("");
       show({ severity: "success", text });
       reload((x) => x + 1);
+      return true;
     } finally {
       lock(false);
     }
   }
-  const FormDialog = request?.edit ? EditWithGate : RequestDialog;
+  const FormDialog =
+    request?.edit && !request.edit.proxy_edit ? EditWithGate : RequestDialog;
   const props = {
     admin,
     busy,
     past: view === "past",
     openDetail,
     decide,
-    edit: (r) => setRequest({ edit: r }),
+    edit: (r) =>
+      setRequest({
+        edit: r,
+        refresh: () => {
+          if (window.confirm("فرم بسته و وضعیت جدید دریافت شود؟")) {
+            setRequest(null);
+            openDetail(null);
+            retryList((v) => v + 1);
+          }
+        },
+      }),
   };
-  function send(form, eid) {
+  function send(form, eid, submission) {
     const edit = request.edit;
     return write(
       () =>
@@ -1094,9 +1358,13 @@ export default function CertificatesPage({ admin = false }) {
               action: "resubmit",
               form,
             })
-          : apiClient.post(api, form, { params: { eid: eid || undefined } }),
+          : apiClient.post(api, form, {
+              params: { eid: eid || undefined, submission },
+            }),
       "درخواست گواهی ثبت شد.",
-      () => change(admin ? "admin" : "mine"),
+      () => {
+        if (!edit || id) change(admin ? "admin" : "mine");
+      },
     );
   }
   function confirm(note) {
@@ -1109,7 +1377,12 @@ export default function CertificatesPage({ admin = false }) {
           note,
           ...fields,
         }),
-      "عملیات ثبت شد.",
+      {
+        withdraw: "درخواست از فهرست شما حذف شد.",
+        receive: "دریافت ثبت شد و پیام آمادگی در صف قرار گرفت.",
+        deliver: "تحویل به پرسنل ثبت شد.",
+        issue: "صدور گواهی ثبت شد.",
+      }[k] || actionLabels[k] + " ثبت شد.",
       () => {
         if (id) change(r.mine ? "mine" : "past");
         else if (view === "inbox" && data?.items.length === 1 && page > 1)
@@ -1117,19 +1390,42 @@ export default function CertificatesPage({ admin = false }) {
       },
     );
   }
+  async function refreshDecision() {
+    const { r } = decision;
+    const res = await apiClient.get(api, {
+      params: {
+        id: r.id,
+        view: admin ? "admin" : "mine",
+        sid: admin ? sid : undefined,
+      },
+    });
+    const fresh = res.data.items[0];
+    openDetail(null);
+    reload((x) => x + 1);
+    if (!actionAllowed(fresh, decision)) return false;
+    decide({ ...decision, r: fresh });
+    return true;
+  }
   const tabs = admin
     ? [
-        ...(s?.manage ? [{ key: "admin", label: "درخواست‌ها و تعهدات" }] : []),
+        ...(s?.manage
+          ? [
+              {
+                key: "admin",
+                label: small ? "درخواست‌ها" : "درخواست‌ها و تعهدات",
+              },
+            ]
+          : []),
         ...(s?.settings
           ? [
               { key: "settings", label: "تنظیمات" },
-              { key: "notify", label: "متن اعلان و اطلاعیه" },
+              { key: "notify", label: "متن اعلان‌ها" },
             ]
           : []),
       ]
     : [
         { key: "mine", label: "درخواست‌های من" },
-        ...(inbox.count || inbox.history || view !== "mine"
+        ...(inbox.can_approve || inbox.count || inbox.history || view !== "mine"
           ? [
               {
                 key: "inbox",
@@ -1141,7 +1437,10 @@ export default function CertificatesPage({ admin = false }) {
           : []),
       ];
   return (
-    <Box sx={admin ? {} : { maxWidth: 900, mx: "auto" }}>
+    <Box
+      ref={container}
+      sx={admin ? { minWidth: 0 } : { maxWidth: 900, mx: "auto" }}
+    >
       {!admin && <BackLink to="/requests" label="بازگشت به کارتابل درخواست" />}
       <Typography variant="h5" fontWeight={700} sx={{ mb: 2 }}>
         {admin ? "مدیریت گواهی‌ها" : "درخواست گواهی"}
@@ -1154,9 +1453,13 @@ export default function CertificatesPage({ admin = false }) {
           value={sid ?? ""}
           onChange={(e) => {
             const n = Number(e.target.value);
+            if (n === sid || !mayLeave()) return;
             site(n);
             list([]);
-            change(sites.find((x) => x.id === n).manage ? "admin" : "settings");
+            change(
+              sites.find((x) => x.id === n).manage ? "admin" : "settings",
+              true,
+            );
           }}
           sx={{ minWidth: 220, mb: 2 }}
         >
@@ -1173,15 +1476,39 @@ export default function CertificatesPage({ admin = false }) {
         </Alert>
       )}
       {id ? (
-        <Button sx={{ mb: 2 }} onClick={() => change("mine")}>
+        <Button
+          sx={{ mb: 2 }}
+          onClick={() => {
+            const r = data?.items[0];
+            change(r?.can ? "inbox" : r?.acted && !r.mine ? "past" : "mine");
+          }}
+        >
           بازگشت به درخواست‌ها
         </Button>
       ) : (
         <PillTabs
+          sx={{
+            "& button": {
+              minWidth: 0,
+              px: 0.25,
+              whiteSpace: "normal",
+              lineHeight: 1.35,
+            },
+          }}
           tabs={tabs}
           value={view === "past" ? "inbox" : view}
           onChange={change}
         />
+      )}
+      {countError && (
+        <Alert
+          severity="warning"
+          action={
+            <Button onClick={() => retryCount((x) => x + 1)}>تلاش مجدد</Button>
+          }
+        >
+          دریافت وضعیت کارتابل ناموفق بود.
+        </Alert>
       )}
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
@@ -1189,7 +1516,7 @@ export default function CertificatesPage({ admin = false }) {
         </Alert>
       )}
       {view === "notify" && s?.settings ? (
-        <MessageTab key={sid} sid={sid} />
+        <MessageTab key={sid} sid={sid} onDirty={onDirty} />
       ) : view === "settings" && s?.settings ? (
         <Settings
           key={sid}
@@ -1242,8 +1569,51 @@ export default function CertificatesPage({ admin = false }) {
                 label="نام یا کد پرسنلی"
                 value={query}
                 onChange={(e) => search(e.target.value)}
-                sx={{ minWidth: 220 }}
+                sx={{ minWidth: 180, flex: small ? "1 1 100%" : "0 1 auto" }}
               />
+              <TextField
+                select
+                size="small"
+                sx={{ minWidth: 155, flex: small ? "1 1 100%" : "0 1 auto" }}
+                label="وضعیت"
+                value={status}
+                onChange={(e) => {
+                  go(1);
+                  setStatus(e.target.value);
+                }}
+              >
+                {Object.entries({
+                  "": "همه",
+                  pending: "در انتظار تأیید",
+                  issue: "در انتظار صدور",
+                  transit: "منتظر دریافت",
+                  issued: "آماده تحویل",
+                  returned: "نیازمند اصلاح",
+                  void_pending: "درخواست ابطال",
+                  closed: "پایان‌یافته",
+                }).map(([v, t]) => (
+                  <MenuItem key={v} value={v}>
+                    {t}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                select
+                size="small"
+                sx={{ minWidth: 155, flex: small ? "1 1 100%" : "0 1 auto" }}
+                label="نوع گواهی"
+                value={kind}
+                onChange={(e) => {
+                  go(1);
+                  setKind(e.target.value);
+                }}
+              >
+                {Object.entries({ "": "همه", ...kinds }).map(([v, t]) => (
+                  <MenuItem key={v} value={v}>
+                    {t}
+                  </MenuItem>
+                ))}
+              </TextField>
               <Button type="submit" variant="outlined">
                 جست‌وجو
               </Button>
@@ -1256,7 +1626,21 @@ export default function CertificatesPage({ admin = false }) {
               </Button>
             </Stack>
           )}
-          {!data && !error && (!admin || !sites || sid) && <CircularProgress />}
+          {listError && (
+            <Alert
+              severity="error"
+              action={
+                <Button onClick={() => retryList((x) => x + 1)}>
+                  تلاش مجدد
+                </Button>
+              }
+            >
+              {listError}
+            </Alert>
+          )}
+          {!data && !listError && !error && (!admin || !sites || sid) && (
+            <CircularProgress />
+          )}
           {data && !data.items.length && (
             <Alert severity="info">
               {mine
@@ -1266,7 +1650,7 @@ export default function CertificatesPage({ admin = false }) {
                   : "درخواستی برای نمایش وجود ندارد."}
             </Alert>
           )}
-          {data && admin && !small && data.items.length > 0 ? (
+          {data && admin && !cards && data.items.length > 0 ? (
             <AdminTable items={data.items} openDetail={openDetail} />
           ) : (
             data?.items.map((r) => (
@@ -1281,7 +1665,24 @@ export default function CertificatesPage({ admin = false }) {
           )}
           {data &&
             data.total > data.page_size &&
-            (admin ? (
+            (small ? (
+              <Stack
+                direction="row"
+                justifyContent="center"
+                alignItems="center"
+                gap={1}
+              >
+                <Button disabled={page === 1} onClick={() => go(page - 1)}>
+                  قبلی
+                </Button>
+                <Typography>
+                  {fa(page)} از {fa(Math.ceil(data.total / data.page_size))}
+                </Typography>
+                <Button disabled={!data.more} onClick={() => go(page + 1)}>
+                  بعدی
+                </Button>
+              </Stack>
+            ) : admin ? (
               <TablePagination
                 component="div"
                 count={data.total}
@@ -1341,7 +1742,10 @@ export default function CertificatesPage({ admin = false }) {
               (decision.r.mine ? "" : " · " + decision.r.info.name)
             : ""
         }
-        confirmLabel={labels[decision?.k]}
+        confirmLabel={actionLabels[decision?.k]}
+        warning={decision && consequence(decision)}
+        hideNote={decision?.k === "withdraw"}
+        onRefresh={refreshDecision}
         required={["reject", "return", "request_void", "deny_void"].includes(
           decision?.k,
         )}

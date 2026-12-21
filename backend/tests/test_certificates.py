@@ -431,3 +431,188 @@ def test_old_messages_and_name():
     assert "نمونه" in render(
         texts["issued"], Obj(id=1, info={"kind": "employment", "name": "نمونه"})
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["employment", "deduction"])
+async def test_single_hr_duties_and_optional_fallback(monkeypatch, kind):
+    p = c.Settings(
+        enabled=True,
+        hr=[1],
+        manager=4,
+        destination=2,
+        employment="optional",
+        deduction="optional",
+    )
+    central = c.Settings(enabled=False, hr=[9])
+    monkeypatch.setattr(
+        c, "policy", AsyncMock(side_effect=lambda db, sid: p if sid == 1 else central)
+    )
+    monkeypatch.setattr(
+        c, "available", AsyncMock(side_effect=lambda db, ids, sid=None: sorted(ids))
+    )
+    monkeypatch.setattr(
+        c.LoanService, "resolve_unit_manager", AsyncMock(return_value=2)
+    )
+    monkeypatch.setattr(c, "enqueue_event_push", AsyncMock())
+    emp = c.E(id=1, site_id=1)
+    route = await c.workflow(None, emp, kind, p)
+    assert [s["key"] for s in route] == ["unit", "manager", "issue"]
+    assert route[-1]["ids"] == [1] and not route[-1]["remote"]
+    r = c.C(
+        id=11,
+        site_id=1,
+        employee_id=1,
+        route=route,
+        actors=[2],
+        history=[],
+        state="pending",
+        info={"kind": kind, "name": "متقاضی"},
+    )
+    db = Obj(
+        add=Mock(),
+        scalar=AsyncMock(return_value=r),
+        scalars=AsyncMock(return_value=[1]),
+        flush=AsyncMock(),
+        commit=AsyncMock(),
+    )
+
+    async def act(i, k):
+        await c.act(
+            11,
+            c.Action(version=len(r.history), action=k, note="علت"),
+            db,
+            c.User(id=i, employee_id=i),
+        )
+
+    with pytest.raises(HTTPException):
+        await act(1, "approve")
+    await act(2, "approve")
+    await act(4, "approve")
+    for action in ("reject", "return", "approve", "refer"):
+        with pytest.raises(HTTPException):
+            await act(1, action)
+    await act(1, "issue")
+    await act(1, "deliver")
+    await act(1, "request_void")
+    assert r.actors == [4]
+    with pytest.raises(HTTPException):
+        await act(1, "approve_void")
+    await act(4, "approve_void")
+    p.hr = [1, 3]
+    assert (await c.workflow(None, emp, kind, p))[-1]["ids"] == [3]
+    setattr(p, kind, "required")
+    with pytest.raises(HTTPException):
+        await c.workflow(None, emp, kind, p)
+    central.enabled = True
+    p.hr = [1]
+    r.route = await c.workflow(None, emp, kind, p)
+    assert [s["key"] for s in r.route] == ["unit", "manager", "hq", "issueHQ"]
+    r.route = r.route[-1:]
+    r.actors = [9]
+    r.state = "pending"
+    r.commitment = None
+    await act(9, "issue")
+    assert r.actors == [1] and r.state == "transit"
+    await act(1, "receive")
+    await act(1, "deliver")
+    assert r.state == "delivered"
+
+
+@pytest.mark.asyncio
+async def test_form_replay_bound_to_employee(monkeypatch):
+    from uuid import uuid4
+
+    actor = Obj(id=8, employee_id=8)
+    form = c.Form(kind="employment", recipient="بانک", reason="ارائه")
+    monkeypatch.setattr(
+        c, "employee", AsyncMock(side_effect=lambda db, u, i: Obj(id=i, site_id=1))
+    )
+    monkeypatch.setattr(c, "identity", AsyncMock(return_value={"father": "نمونه"}))
+    monkeypatch.setattr(c, "policy", AsyncMock(return_value=c.Settings()))
+    monkeypatch.setattr(
+        c, "workflow", AsyncMock(return_value=[{"ids": [9], "key": "issue"}])
+    )
+    record = AsyncMock()
+    monkeypatch.setattr(c, "record", record)
+    db = Obj(
+        execute=AsyncMock(),
+        scalar=AsyncMock(return_value=None),
+        commit=AsyncMock(),
+        add=Mock(),
+    )
+    token = uuid4()
+    await c.submit(form, db, actor, 1, token)
+    r = db.add.call_args.args[0]
+    r.id = 15
+    db.scalar.return_value = r
+    assert await c.submit(form, db, actor, 1, token) == {"id": 15}
+    with pytest.raises(HTTPException) as ex:
+        await c.submit(form, db, actor, 2, token)
+    assert ex.value.status_code == 409
+    record.assert_awaited_once()
+
+
+def test_pickup_message_only_when_ready():
+    from app.services.certificate_messages import render, normalized
+
+    r = Obj(
+        id=1,
+        state="issued",
+        info={"kind": "employment", "origin_delivery": True},
+        history=[],
+    )
+    texts = normalized(
+        {"issued": "متن سفارشی {pickup_office}", "issued_title": "عنوان من"}
+    )
+    assert texts["issued_title"] == "عنوان من"
+    assert render(texts["issued"], r, "دفتر") == "متن سفارشی دفتر"
+    for state in ("issued", "pending", "transit", "delivered"):
+        r.state = state
+        assert ("صفادشت" in render(texts["denied"], r, "صفادشت", "denied")) == (
+            state == "issued"
+        )
+
+
+@pytest.mark.asyncio
+async def test_replace_moved_receiver(monkeypatch):
+    r = c.C(
+        id=4,
+        site_id=1,
+        employee_id=5,
+        route=[{"key": "receive", "ids": [8]}],
+        actors=[8],
+        history=[],
+        state="transit",
+        info={"kind": "employment"},
+    )
+    db = Obj(
+        scalar=AsyncMock(return_value=r),
+        get=AsyncMock(
+            side_effect=lambda model, i: Obj(
+                site_id=3 if i == 8 else 1, first_name="نام", last_name="نمونه"
+            )
+        ),
+        commit=AsyncMock(),
+        flush=AsyncMock(),
+        scalars=AsyncMock(return_value=[6]),
+    )
+    monkeypatch.setattr(
+        c, "scope", AsyncMock(side_effect=lambda db, u, key, sid: sid == 1)
+    )
+    monkeypatch.setattr(
+        c,
+        "available",
+        AsyncMock(
+            side_effect=lambda db, ids, sid=None: [6] if sid == 1 and 6 in ids else []
+        ),
+    )
+    monkeypatch.setattr(c, "policy", AsyncMock(return_value=c.Settings()))
+    monkeypatch.setattr(c, "enqueue_event_push", AsyncMock())
+    await c.act(
+        4,
+        c.Action(version=0, action="transfer", old=8, new=6),
+        db,
+        c.User(id=2, employee_id=2),
+    )
+    assert r.actors == [6]

@@ -5,10 +5,30 @@
  * والد برای هر سایت key جدا می‌دهد (key={siteId}) تا با عوض شدن سایت، پاسخ دیررس سایت قبلی جای سایت جدید ننشیند.
  */
 import { useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Stack, TextField, Typography } from "@mui/material";
+import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  CircularProgress,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
 import ResultDialog from "./ResultDialog";
 
-export default function NotificationTemplatesEditor({ load, save, example = "{amount}" }) {
+export default function NotificationTemplatesEditor({
+  load,
+  save,
+  example = "{amount}",
+  grouped = false,
+  onDirty,
+}) {
   const [items, setItems] = useState(null);
   const [texts, setTexts] = useState({});
   const [error, setError] = useState("");
@@ -19,11 +39,22 @@ export default function NotificationTemplatesEditor({ load, save, example = "{am
   const loadRef = useRef(load);
   loadRef.current = load;
 
+  const dirty = !!items?.some((t) => texts[t.key] !== t.text);
+  useEffect(() => {
+    onDirty?.(dirty);
+  }, [dirty, onDirty]);
   const apply = (rows) => {
-    if (!Array.isArray(rows) || !rows.every((row) => typeof row?.key === "string" && typeof row.text === "string")) {
+    if (
+      !Array.isArray(rows) ||
+      !rows.every(
+        (row) => typeof row?.key === "string" && typeof row.text === "string",
+      )
+    ) {
       throw new Error("invalid notification templates");
     }
-    const nextTexts = Object.fromEntries(rows.map((row) => [row.key, row.text]));
+    const nextTexts = Object.fromEntries(
+      rows.map((row) => [row.key, row.text]),
+    );
     setItems(rows);
     setTexts(nextTexts);
   };
@@ -34,7 +65,13 @@ export default function NotificationTemplatesEditor({ load, save, example = "{am
     setError("");
     load()
       .then((rows) => alive && apply(rows))
-      .catch((e) => alive && setError(e?.response?.data?.detail || "دریافت متن اعلان‌ها ناموفق بود"));
+      .catch(
+        (e) =>
+          alive &&
+          setError(
+            e?.response?.data?.detail || "دریافت متن اعلان‌ها ناموفق بود",
+          ),
+      );
     return () => {
       alive = false;
     };
@@ -77,7 +114,11 @@ export default function NotificationTemplatesEditor({ load, save, example = "{am
       <Alert
         severity="error"
         action={
-          <Button color="inherit" size="small" onClick={() => setReloadKey((k) => k + 1)}>
+          <Button
+            color="inherit"
+            size="small"
+            onClick={() => setReloadKey((k) => k + 1)}
+          >
             تلاش مجدد
           </Button>
         }
@@ -87,55 +128,149 @@ export default function NotificationTemplatesEditor({ load, save, example = "{am
     );
   }
   if (!items) return <CircularProgress />;
+  function field(t) {
+    const value = texts[t.key] ?? "";
+    const isDefault = value.trim() === t.default || !value.trim();
+    const limit = t.max_length || 500;
+    return (
+      <Card
+        key={t.key}
+        variant="outlined"
+        sx={
+          grouped
+            ? {
+                border: 0,
+                boxShadow: "none",
+                "& > .MuiCardContent-root": { px: 0, py: 1 },
+              }
+            : { borderRadius: 3 }
+        }
+      >
+        <CardContent>
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            flexWrap="wrap"
+            useFlexGap
+            sx={{ mb: 0.5 }}
+          >
+            <Typography fontWeight={800}>
+              {grouped
+                ? {
+                    push: "متن اعلان گوشی",
+                    title: "عنوان اطلاعیهٔ شخصی",
+                    body: "متن اطلاعیهٔ شخصی",
+                  }[t.part] || t.label
+                : t.label}
+            </Typography>
+            {!isDefault && (
+              <Chip size="small" color="info" label="تغییریافته" />
+            )}
+          </Stack>
+          {!grouped && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              component="div"
+              sx={{ mb: 1 }}
+            >
+              گیرنده: {t.recipient} — زمان ارسال: {t.when}
+            </Typography>
+          )}
+          <TextField
+            disabled={saving}
+            value={value}
+            onChange={(e) =>
+              setTexts((prev) => ({ ...prev, [t.key]: e.target.value }))
+            }
+            multiline
+            minRows={limit < 500 ? 1 : 2}
+            fullWidth
+            inputRef={(el) => {
+              inputs.current[t.key] = el;
+            }}
+            inputProps={{ maxLength: limit, "aria-label": t.label }}
+            placeholder={t.default}
+            helperText={`${value.length.toLocaleString("fa-IR")} از ${limit.toLocaleString("fa-IR")} نویسه`}
+          />
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            flexWrap="wrap"
+            useFlexGap
+            sx={{ mt: 1 }}
+          >
+            {Object.entries(t.vars || {}).map(([name, desc]) => (
+              <Chip
+                key={name}
+                size="small"
+                variant="outlined"
+                label={`{${name}} = ${desc}`}
+                disabled={saving}
+                onClick={() => insertVar(t, name)}
+              />
+            ))}
+            <Box sx={{ flex: 1 }} />
+            <Button
+              size="small"
+              disabled={saving || isDefault}
+              onClick={() =>
+                setTexts((prev) => ({ ...prev, [t.key]: t.default }))
+              }
+            >
+              متن پیش‌فرض
+            </Button>
+          </Stack>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Stack spacing={2}>
       <Typography variant="body2" color="text.secondary">
-        متن هر اعلان را می‌توانید تغییر دهید. متغیرهای داخل آکولاد (مثل {example}) هنگام ارسال با مقدار واقعی جایگزین
-        می‌شوند؛ برای درج، مکان‌نما را بگذارید و روی متغیر بزنید. متن خالی یعنی متن پیش‌فرض.
+        متن هر اعلان را می‌توانید تغییر دهید. متغیرهای داخل آکولاد (مثل{" "}
+        {example}) هنگام ارسال با مقدار واقعی جایگزین می‌شوند؛ برای درج،
+        مکان‌نما را بگذارید و روی متغیر بزنید. متن خالی یعنی متن پیش‌فرض.
       </Typography>
-      {items.map((t) => {
-        const value = texts[t.key] ?? "";
-        const isDefault = value.trim() === t.default || !value.trim();
-        const limit = t.max_length || 500;
-        return (
-          <Card key={t.key} variant="outlined" sx={{ borderRadius: 3 }}>
-            <CardContent>
-              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mb: 0.5 }}>
-                <Typography fontWeight={800}>{t.label}</Typography>
-                {!isDefault && <Chip size="small" color="info" label="تغییریافته" />}
-              </Stack>
-              <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1 }}>
-                گیرنده: {t.recipient} — زمان ارسال: {t.when}
-              </Typography>
-              <TextField
-                value={value}
-                onChange={(e) => setTexts((prev) => ({ ...prev, [t.key]: e.target.value }))}
-                multiline
-                minRows={limit < 500 ? 1 : 2}
-                fullWidth
-                inputRef={(el) => {
-                  inputs.current[t.key] = el;
-                }}
-                inputProps={{ maxLength: limit }}
-                placeholder={t.default}
-                helperText={`${value.length.toLocaleString("fa-IR")} از ${limit.toLocaleString("fa-IR")} نویسه`}
-              />
-              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 1 }}>
-                {Object.entries(t.vars || {}).map(([name, desc]) => (
-                  <Chip key={name} size="small" variant="outlined" label={`{${name}} = ${desc}`} onClick={() => insertVar(t, name)} />
-                ))}
-                <Box sx={{ flex: 1 }} />
-                <Button size="small" disabled={isDefault} onClick={() => setTexts((prev) => ({ ...prev, [t.key]: t.default }))}>
-                  متن پیش‌فرض
-                </Button>
-              </Stack>
-            </CardContent>
-          </Card>
-        );
-      })}
+      {grouped && dirty && (
+        <Alert severity="warning">تغییرات ذخیره نشده است.</Alert>
+      )}
+      {grouped
+        ? items
+            .filter((t) => !t.part || t.part === "push")
+            .map((t) => (
+              <Accordion
+                key={t.key}
+                disableGutters
+                variant="outlined"
+                sx={{ borderRadius: 3, "&:before": { display: "none" } }}
+              >
+                <AccordionSummary expandIcon={<span>⌄</span>}>
+                  <Box>
+                    <Typography fontWeight={800}>
+                      {t.when || t.label}
+                    </Typography>
+                    <Typography variant="caption">{t.recipient}</Typography>
+                  </Box>
+                </AccordionSummary>
+                <AccordionDetails>
+                  {items
+                    .filter((x) => (x.event || x.key) === (t.event || t.key))
+                    .map(field)}
+                </AccordionDetails>
+              </Accordion>
+            ))
+        : items.map(field)}
       {error && <Alert severity="error">{error}</Alert>}
-      <Button variant="contained" onClick={onSave} disabled={saving} sx={{ alignSelf: "flex-start" }}>
+      <Button
+        variant="contained"
+        onClick={onSave}
+        disabled={saving || (grouped && !dirty)}
+        sx={{ alignSelf: "flex-start" }}
+      >
         ذخیره
       </Button>
       <ResultDialog result={result} onClose={() => setResult(null)} />

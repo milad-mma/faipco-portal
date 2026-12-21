@@ -46,6 +46,7 @@ async def restrict_business_audience(db, job):
         # Do not send queued ready-for-pickup messages from the old HQ workflow.
         if (kind=="issued" and request.history[int(event_id)-1].get("stage")=="issueHQ"):
             return set()
+        required_site=None
         later=request.history[int(event_id):]
         if kind in {"pending","transit","review"}:
             states={"pending":{"pending","issued"},"transit":{"transit"},"review":{"void_pending"}}
@@ -53,6 +54,9 @@ async def restrict_business_audience(db, job):
                 or any(h["action"] not in ("transfer","active","settled") for h in later)):
                 return set()
             employees=request.actors
+            if getattr(request,"route",None):
+                step=request.route[0]
+                required_site=(request.site_id if step["key"] in {"issue","receive","delivery","hr","manager","voidReview"} else step.get("site"))
         else:
             if kind not in {"returned","rejected","issued","delivered","void","denied"}:
                 return set()
@@ -63,8 +67,11 @@ async def restrict_business_audience(db, job):
             if any(h["action"] not in ("transfer","active","settled") for h in later):
                 return set()
             employees = [request.employee_id]
-        return set(await db.scalars(select(User.id).join(Employee,Employee.id == User.employee_id)
-            .where(User.id.in_(ids),User.is_active,Employee.id.in_(employees),Employee.is_active,Employee.is_enabled)))
+        query=select(User.id).join(Employee,Employee.id==User.employee_id).where(
+            User.id.in_(ids),User.is_active,Employee.id.in_(employees),Employee.is_active,Employee.is_enabled)
+        if required_site:
+            query=query.where(Employee.site_id==required_site)
+        return set(await db.scalars(query))
     if module == "evaluation" and kind == "catchup":
         from app.services.evaluation_alerts import retry_audience
         return await retry_audience(db, job, ids)

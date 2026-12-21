@@ -35,7 +35,10 @@ from app.services.certificate_messages import (
     publish_result,
     normalized,
 )
-import re
+import re, hashlib, json
+from uuid import UUID
+from app.models.notice import Notice
+from sqlalchemy import update
 
 
 class Input(BaseModel):
@@ -219,7 +222,11 @@ async def save(sid: int, p: Settings, db: DB, u: Actor):
             "سایت مقصد و مرحله دفتر مرکزی را انتخاب کنید.",
         )
         dest = await policy(db, p.destination)
-        valid(dest.enabled and dest.hr, "ابتدا منابع انسانی سایت مقصد را فعال کنید.")
+        if p.enabled and "required" in (p.employment, p.deduction):
+            valid(
+                dest.enabled and await available(db, dest.hr, p.destination),
+                "برای ارجاع اجباری مسئول فعال دفتر مرکزی لازم است.",
+            )
     row = await locked_policy(db, sid)
     p.messages = normalized(row.policy.get("messages", {}))
     row.policy = p.model_dump()
@@ -291,29 +298,63 @@ async def profile(db: DB, u: Actor, eid: int | None = None):
     return dict(**await identity(db, e), enabled=(await policy(db, e.site_id)).enabled)
 
 
+def inbox_condition(eid):
+    home = select(E.site_id).where(E.id == eid).scalar_subquery()
+    role = C.route[0]["key"].astext
+    expected = C.route[0]["site"].as_integer()
+    return C.actors.contains([eid]) & or_(
+        role.in_(["receive", "delivery", "voidReview", "issue", "hr", "manager"])
+        & (C.site_id == home),
+        role.notin_(["receive", "delivery", "voidReview", "issue", "hr", "manager"])
+        & or_(expected.is_(None), expected == home),
+    )
+
+
 @router.get("/count")
 async def count(db: DB, u: Actor, summary: bool = False):
     if not u.employee_id:
         return dict(count=0, history=False)
-    inbox = C.actors.contains([u.employee_id])
+    inbox = inbox_condition(u.employee_id)
     history = C.history.contains([{"user": u.id, "decision": True}])
-    return dict(
-        count=await db.scalar(select(func.count()).select_from(C).where(inbox)),
-        history=not summary
-        and bool(await db.scalar(select(C.id).where(history).limit(1))),
-    )
+    total = await db.scalar(select(func.count()).select_from(C).where(inbox))
+    if summary:
+        return dict(count=total, history=False)
+    acted = bool(await db.scalar(select(C.id).where(history).limit(1)))
+    capable = bool(total or acted)
+    if not capable:
+        e = await db.get(E, u.employee_id)
+        if e:
+            p = await policy(db, e.site_id)
+            if p.enabled:
+                capable = e.id in p.hr or ("manager" in p.steps and p.manager == e.id)
+                if not capable and "unit" in p.steps:
+                    from app.services.my_staff_service import is_supervisor
+
+                    capable = await is_supervisor(db, e)
+    return dict(count=total, history=acted, can_approve=capable)
+
+
+async def local_staff(db, p, eid, sid):
+    staff = await available(db, set(p.hr), sid)
+    others = [i for i in staff if i != eid]
+    return others or staff
 
 
 async def workflow(db, e, kind, p):
     valid(p.enabled, "درخواست گواهی در این سایت فعال نیست.")
     mode = getattr(p, kind)
-    local = await available(db, set(p.hr) - {e.id}, e.site_id)
+    local = await local_staff(db, p, e.id, e.site_id)
     remote = []
     if mode != "off":
-        dest = await policy(db, p.destination)
-        if dest.enabled:
+        dest = (
+            await policy(db, p.destination)
+            if p.destination and p.destination != e.site_id
+            else None
+        )
+        if dest and dest.enabled:
             remote = await available(db, set(dest.hr) - {e.id}, p.destination)
-        valid(remote, "مسئول دفتر مرکزی در دسترس نیست.")
+        if mode == "required":
+            valid(remote, "ارجاع اجباری است و مسئول دفتر مرکزی در دسترس نیست.")
     valid(local, "مسئول منابع انسانی سایت مبدأ برای تحویل لازم است.")
     steps = []
     for step in p.steps:
@@ -331,6 +372,8 @@ async def workflow(db, e, kind, p):
                 continue
             ids = await available(db, [p.manager], e.site_id)
         elif step == "hr":
+            if local == [e.id]:
+                continue
             ids = local
         elif mode == "required":
             ids = remote
@@ -347,6 +390,11 @@ async def workflow(db, e, kind, p):
     else:
         valid(local, "مسئول دیگری برای صدور انتخاب کنید.")
         steps.append(dict(key="issue", ids=local, remote=remote))
+    for x in steps:
+        if x["key"] in ("hq", "issueHQ"):
+            x["site"] = p.destination
+        if x.get("remote"):
+            x["remote_site"] = p.destination
     return steps
 
 
@@ -444,6 +492,24 @@ async def record(
             time=datetime.now(timezone.utc).isoformat(),
         ),
     ]
+    if r.pickup_notice_id and action in (
+        "redirect",
+        "request_void",
+        "approve_void",
+        "void",
+        "deliver",
+        "receive",
+    ):
+        now = datetime.now(timezone.utc)
+        await db.execute(
+            update(Notice)
+            .where(
+                Notice.id == r.pickup_notice_id,
+                or_(Notice.expire_at.is_(None), Notice.expire_at > now),
+            )
+            .values(expire_at=now)
+        )
+        r.pickup_notice_id = None
     await db.flush()
     if action == "withdraw":
         return
@@ -471,8 +537,16 @@ async def send_event(db, u, r, key, transferred_to=None):
         )
     )
     messages = (await policy(db, r.site_id)).messages
-    publish_result(db, r, u, key, messages)
-    text = render(messages[key], r)
+    office = "منابع انسانی مبدأ"
+    if key in ("issued", "transit", "denied"):
+        site_name = await db.scalar(select(Site.name).where(Site.id == r.site_id))
+        if isinstance(site_name, str):
+            office = "منابع انسانی " + site_name
+    notice = publish_result(db, r, u, key, messages, office)
+    if notice is not None and r.state == "issued" and key in ("issued", "denied"):
+        await db.flush()
+        r.pickup_notice_id = notice.id
+    text = render(messages[key], r, office, key)
     if r.info.get("name") and r.info["name"] not in text:
         text = r.info["name"] + " · " + text
     await enqueue_event_push(
@@ -486,8 +560,28 @@ async def send_event(db, u, r, key, transferred_to=None):
 
 
 @router.post("")
-async def submit(f: Form, db: DB, u: Actor, eid: int | None = None):
+async def submit(
+    f: Form, db: DB, u: Actor, eid: int | None = None, submission: UUID | None = None
+):
     e = await employee(db, u, eid)
+    token = digest = None
+    if submission:
+        token = f"{u.id}:{submission}"
+        digest = hashlib.sha256(
+            json.dumps([e.id, f.model_dump()], sort_keys=True).encode()
+        ).hexdigest()
+        await db.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(token, 0)))
+        )
+        existing = await db.scalar(select(C).where(C.submission_key == token))
+        if existing:
+            require(
+                existing.employee_id == e.id and existing.submission_digest == digest,
+                "اطلاعات با ثبت قبلی متفاوت است. ابتدا درخواست‌های ثبت‌شده را بررسی کنید.",
+                409,
+            )
+            return {"id": existing.id}
+
     if e.id == u.employee_id:
         await check_submission(db, u)
     info = details(await identity(db, e), f)
@@ -496,7 +590,9 @@ async def submit(f: Form, db: DB, u: Actor, eid: int | None = None):
     r = C(
         site_id=e.site_id,
         employee_id=e.id,
-        info=info,
+        info={**info, "manual": e.id != u.employee_id},
+        submission_key=token,
+        submission_digest=digest,
         route=route,
         actors=route[0]["ids"],
         history=[],
@@ -517,9 +613,22 @@ async def listing(
     id: int | None = None,
     page: int = Query(1, ge=1),
     q: str = Query("", max_length=100),
+    kind: Literal["employment", "deduction"] | None = None,
+    status: (
+        Literal[
+            "pending",
+            "issue",
+            "transit",
+            "issued",
+            "returned",
+            "void_pending",
+            "closed",
+        ]
+        | None
+    ) = None,
 ):
     mine = C.employee_id == (u.employee_id or -1)
-    inbox = C.actors.contains([u.employee_id or -1])
+    inbox = inbox_condition(u.employee_id or -1)
     past = C.history.contains([{"user": u.id, "decision": True}])
     admin = view == "admin"
     if admin:
@@ -534,6 +643,24 @@ async def listing(
         stmt = stmt.where(C.state != "withdrawn")
     if id:
         stmt = stmt.where(C.id == id)
+    if admin and kind:
+        stmt = stmt.where(C.info["kind"].astext == kind)
+    if admin and status:
+        issue = C.route[0]["key"].astext.in_(["issue", "issueHQ"])
+        closed = or_(
+            C.state.in_(["withdrawn", "delivered", "voided", "rejected"]),
+            C.commitment == "void",
+        )
+        filters = {
+            "pending": (C.state == "pending") & ~issue,
+            "issue": (C.state == "pending") & issue,
+            "closed": closed,
+        }
+        stmt = stmt.where(
+            filters.get(
+                status, (C.state == status) & C.commitment.is_distinct_from("void")
+            )
+        )
     if q:
         stmt = stmt.where(
             or_(
@@ -592,6 +719,15 @@ async def listing(
         for step in r.route
         for i in step.get("ids", []) + (step.get("remote", []) if admin else [])
     }
+    unregistered = set()
+    if admin:
+        returned = {r.employee_id for r in rows if r.state == "returned"}
+        if returned:
+            unregistered = returned - set(
+                await db.scalars(
+                    select(User.employee_id).where(User.employee_id.in_(returned))
+                )
+            )
     staff = {}
     if assigned:
         staff = {
@@ -602,9 +738,40 @@ async def listing(
             }
             for e in await db.scalars(select(E).where(E.id.in_(assigned)))
         }
+    live = set(await available(db, assigned)) if assigned else set()
+    for r in rows:
+        for x in r.route:
+            home = stage_site(r, x)
+            if home:
+                for i in x["ids"]:
+                    staff.setdefault(
+                        i, dict(site=home, name="مسئول قبلی", label="مسئول قبلی")
+                    )
+    sole_sites = {}
+    destinations = {}
     for r in rows[:10]:
-        can = u.employee_id in r.actors and u.employee_id != r.employee_id
         step = r.route[0] if r.route else {}
+        expected = stage_site(r, step)
+        eligible = [
+            i
+            for i in r.actors
+            if i in live and (not expected or staff.get(i, {}).get("site") == expected)
+        ]
+        can = u.employee_id in eligible and (
+            u.employee_id != r.employee_id or step.get("key") in SELF
+        )
+        if can and u.employee_id == r.employee_id:
+            if r.site_id not in sole_sites:
+                sole_sites[r.site_id] = await sole(db, r)
+            can = sole_sites[r.site_id]
+        can_refer = bool(step.get("remote"))
+        if can_refer and can:
+            cache_key = (r.site_id, step.get("remote_site"), tuple(step["remote"]))
+            if cache_key not in destinations:
+                destinations[cache_key] = bool(await destination(db, r, step))
+            can_refer = destinations[cache_key]
+
+        own_only = eligible == [r.employee_id] and u.employee_id == r.employee_id
         item = dict(
             id=r.id,
             info=r.info,
@@ -617,7 +784,9 @@ async def listing(
             commitment=r.commitment,
             step=step.get("key"),
             can=can and view != "past",
-            refer=bool(step.get("remote")),
+            refer=can_refer,
+            orphan=bool(admin and r.route and (not eligible or (own_only and not can))),
+            acted=any(h.get("user") == u.id and h.get("decision") for h in r.history),
             version=len(r.history),
             created=r.created_at,
             mine=u.employee_id == r.employee_id,
@@ -634,9 +803,22 @@ async def listing(
         )
         if admin:
             item["subject_id"] = r.employee_id
+            item["proxy_edit"] = (
+                r.state == "returned"
+                and r.employee_id in unregistered
+                and r.info.get("manual", False)
+            )
             item["assigned"] = {
                 i: {
                     **staff[i],
+                    "site": next(
+                        (
+                            stage_site(r, x)
+                            for x in r.route
+                            if i in x["ids"] and stage_site(r, x)
+                        ),
+                        staff[i]["site"],
+                    ),
                     "roles": [
                         s["key"] if i in s["ids"] else "issueHQ"
                         for s in r.route
@@ -678,10 +860,51 @@ def legacy_hq(r):
     )
 
 
-async def home_hr(db, r):
+SELF = {"issue", "delivery", "receive"}
+
+
+def stage_site(r, step):
+    return (
+        r.site_id
+        if step.get("key") in SELF | {"hr", "manager", "voidReview"}
+        else step.get("site")
+    )
+
+
+async def sole(db, r):
     p = await policy(db, r.site_id)
-    ids = await available(db, set(p.hr) - {r.employee_id}, r.site_id)
-    valid(ids, "ابتدا مسئول فعال منابع انسانی سایت مبدأ را تعیین کنید.")
+    return await available(db, p.hr, r.site_id) == [r.employee_id]
+
+
+async def destination(db, r, step):
+    sid = step.get("remote_site") or (await policy(db, r.site_id)).destination
+    if not sid or sid == r.site_id:
+        return []
+    p = await policy(db, sid)
+    return (
+        await available(db, set(step.get("remote", [])) - {r.employee_id}, sid)
+        if p.enabled
+        else []
+    )
+
+
+async def home_hr(db, r, review=False):
+    p = await policy(db, r.site_id)
+    ids = await local_staff(db, p, r.employee_id, r.site_id)
+    if review and ids == [r.employee_id]:
+        ids = (
+            await available(db, [p.manager], r.site_id)
+            if p.manager and p.manager != r.employee_id
+            else []
+        )
+    valid(
+        ids,
+        (
+            "مسئول مستقلی برای بررسی ابطال تعیین کنید."
+            if review
+            else "ابتدا مسئول فعال منابع انسانی سایت مبدأ را تعیین کنید."
+        ),
+    )
     return ids
 
 
@@ -692,26 +915,42 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
     action = a.action
     note = a.note
     decision = False
+    own = u.employee_id == r.employee_id
+    route = r.route
+    current = route[0] if route else {}
+    step = current.get("key")
+    require(len(r.history) == a.version, "وضعیت درخواست تغییر کرده است.", 409)
     if action in ("transfer", "active", "settled", "void", "redirect"):
-        require(await scope(db, u, "manage", r.site_id))
+        require(not own and await scope(db, u, "manage", r.site_id))
     elif action in ("withdraw", "request_void"):
         require(r.employee_id == u.employee_id)
     elif action == "resubmit":
-        require(r.employee_id == u.employee_id and r.state == "returned")
+        require(r.state == "returned")
+        if not own:
+            require(
+                await scope(db, u, "manage", r.site_id) and r.info.get("manual", False)
+            )
+            require(
+                not await db.scalar(
+                    select(User.id).where(User.employee_id == r.employee_id).limit(1)
+                ),
+                "اصلاح پرونده با خود متقاضی است.",
+            )
     else:
-        require(u.employee_id in r.actors and u.employee_id != r.employee_id)
-        require(await available(db, [u.employee_id]))
+        require(u.employee_id in r.actors)
+        if own:
+            require(
+                (step, action)
+                in {
+                    ("issue", "issue"),
+                    ("issue", "refer"),
+                    ("delivery", "deliver"),
+                    ("receive", "receive"),
+                }
+                and await sole(db, r)
+            )
+        require(await available(db, [u.employee_id], stage_site(r, current)))
         decision = True
-    require(
-        len(r.history) == a.version, "درخواست تغییر کرده است. صفحه را تازه کنید.", 409
-    )
-    route = r.route
-    step = route[0]["key"] if route else None
-    if step in ("receive", "delivery", "voidReview") and decision:
-        require(
-            await available(db, [u.employee_id], r.site_id),
-            "این اقدام فقط در سایت مبدأ مجاز است.",
-        )
     if action == "withdraw":
         valid(withdrawable(r), "پس از اولین تأیید، حذف مجاز نیست.")
         r.route = []
@@ -719,7 +958,7 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
     elif action == "request_void":
         valid(voidable(r) and note, "برای درخواست ابطال، وضعیت و دلیل را بررسی کنید.")
         r.route = [
-            dict(key="voidReview", ids=await home_hr(db, r), previous=r.state),
+            dict(key="voidReview", ids=await home_hr(db, r, True), previous=r.state),
             *route,
         ]
         r.state = "void_pending"
@@ -751,10 +990,22 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
             "انتقال امکان‌پذیر نیست.",
         )
         old = await db.get(E, a.old)
+        expected_sites = {
+            stage_site(r, x) or getattr(old, "site_id", None)
+            for x in route
+            if a.old in x["ids"]
+        }
+        expected_sites.update(
+            x.get("remote_site") or getattr(old, "site_id", None)
+            for x in route
+            if a.old in x.get("remote", [])
+        )
+        valid(len(expected_sites) == 1, "سایت مرحله را بررسی کنید.")
+        sid = expected_sites.pop()
         valid(
-            old
-            and await scope(db, u, "manage", old.site_id)
-            and await available(db, [a.new], old.site_id),
+            sid
+            and await scope(db, u, "manage", sid)
+            and await available(db, [a.new], sid),
             "مسئول جایگزین باید فعال و متعلق به همان سایت باشد.",
         )
         valid(
@@ -780,8 +1031,13 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
             merged.append(entry)
         r.route = merged
         replacement = await db.get(E, a.new)
-        note = f"{old.first_name} {old.last_name} ← {replacement.first_name} {replacement.last_name}"
+        previous = f"{old.first_name} {old.last_name}" if old else "مسئول قبلی"
+        note = f"{previous} ← {replacement.first_name} {replacement.last_name}"
     elif action in ("active", "settled", "void"):
+        valid(
+            action != "settled" or r.state == "delivered",
+            "تسویه پس از تحویل به پرسنل مجاز است.",
+        )
         valid(
             r.info["kind"] == "deduction"
             and not legacy_hq(r)
@@ -794,13 +1050,14 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
         )
         r.commitment = action
     elif action == "resubmit":
-        await check_submission(db, u)
+        if own:
+            await check_submission(db, u)
         valid(a.form, "فرم را تکمیل کنید.")
-        e = await employee(db, u)
+        e = await employee(db, u, r.employee_id)
         require(e.site_id == r.site_id)
         valid(a.form.kind == r.info["kind"], "نوع گواهی را تغییر ندهید.")
         p = await policy(db, e.site_id)
-        r.info = details(await identity(db, e), a.form)
+        r.info = {**details(await identity(db, e), a.form), "manual": not own}
         r.route = await workflow(db, e, a.form.kind, p)
         r.state = "pending"
     elif action == "deliver":
@@ -832,7 +1089,16 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
             ]
         elif action == "refer":
             valid(step == "issue" and route[0].get("remote"), "ارجاع مجاز نیست.")
-            r.route = [dict(key="issueHQ", ids=route[0]["remote"])]
+            remote = await destination(db, r, current)
+            valid(remote, "دفتر مرکزی در دسترس نیست. صدور محلی امکان‌پذیر است.")
+            r.route = [
+                dict(
+                    key="issueHQ",
+                    ids=remote,
+                    site=current.get("remote_site")
+                    or (await policy(db, r.site_id)).destination,
+                )
+            ]
         elif action == "issue":
             valid(step in ("issue", "issueHQ"), "تأییدهای لازم کامل نشده است.")
             year, m, d = get_current_jalali_date()
