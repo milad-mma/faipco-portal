@@ -33,7 +33,7 @@ async def pending_menu_counts(db, user):
                   select(func.count(LoanRequest.id)).where(LoanRequest.status == loan_rules.STATUS_WAITING_FINANCE)),
         "certificates": ("certificates.manage", Certificate.site_id,
                          select(func.count(Certificate.id)).where(
-                             Certificate.state.in_(("pending", "issued")),
+                             Certificate.state.in_(("pending", "issued","transit","void_pending")),
                              Certificate.commitment.is_distinct_from("void"))),
         "advances": ("advances.finance", AdvanceRequest.site_id,
                      select(func.count(AdvanceRequest.id)).where(AdvanceRequest.status.in_(

@@ -58,6 +58,8 @@ const kinds = {
   deduction: "گواهی کسر از حقوق",
 };
 const steps = {
+  receive: "دریافت نسخه فیزیکی",
+  voidReview: "بررسی ابطال",
   unit: "سرپرست واحد",
   hr: "منابع انسانی سایت",
   manager: "مدیر سایت",
@@ -67,6 +69,16 @@ const steps = {
   delivery: "تحویل حضوری",
 };
 const labels = {
+  receive: "ثبت دریافت نسخه فیزیکی",
+  transit: "در انتظار دریافت نسخه فیزیکی",
+  redirect: "ارجاع تحویل به سایت مبدأ",
+  withdraw: "حذف درخواست",
+  withdrawn: "حذف‌شده توسط متقاضی",
+  request_void: "درخواست ابطال",
+  void_pending: "در انتظار بررسی ابطال",
+  approve_void: "تأیید ابطال",
+  deny_void: "رد ابطال",
+  voided: "باطل شده",
   pending: "در انتظار اقدام",
   issued: "آماده تحویل",
   delivered: "تحویل شده",
@@ -155,11 +167,13 @@ function Identity({ info: i }) {
         "کد ملی": i.national,
         "تاریخ استخدام": i.hire,
         واحد: i.unit,
-      }).map(([k, v]) => (
-        <Typography variant="body2" key={k}>
-          {k}‌ ‌ <b>{v || "—"}</b>
-        </Typography>
-      ))}
+      })
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => (
+          <Typography variant="body2" key={k}>
+            {k}‌ ‌ <b>{v || "—"}</b>
+          </Typography>
+        ))}
     </Box>
   );
 }
@@ -194,11 +208,9 @@ function StartCard({ open }) {
         <Typography fontWeight={800}>
           گواهی اشتغال به کار و کسر از حقوق
         </Typography>
-        <Typography variant="caption" color="text.secondary">
-          {p.name} {p.unit && " — " + p.unit}
-        </Typography>
         <Typography variant="body2" sx={{ mt: 1.5 }}>
-          پس از صدور، گواهی را حضوری از منابع انسانی دریافت کنید.
+          پس از اعلام آمادگی، گواهی را حضوری از منابع انسانی محل کارتان دریافت
+          کنید.
         </Typography>
         <Button
           variant="contained"
@@ -353,7 +365,7 @@ function RequestDialog({ request, close, send, busy, people }) {
                   </RadioGroup>
                 </Box>
               )}
-              <Identity info={p} />
+              {request.manual && <Identity info={p} />}
               {!p.father &&
                 field("father", "نام پدر پرسنل برای این درخواست", 100)}
               {bank && (
@@ -367,7 +379,11 @@ function RequestDialog({ request, close, send, busy, people }) {
               {bank &&
                 f.guarantee &&
                 field("borrower", "نام و نام خانوادگی وام‌گیرنده", 150)}
-              {field("recipient", bank ? "نام بانک" : "جهت ارائه به", 180)}
+              {field(
+                "recipient",
+                bank ? "نام بانک یا مؤسسه" : "جهت ارائه به",
+                180,
+              )}
               {bank && field("branch", "کد شعبه (اختیاری)", 30, false)}
               {field("reason", "توضیحات درخواست", 1500)}
             </>
@@ -439,7 +455,11 @@ function Settings({ sid, sites, people, save, busy }) {
         <Stack direction="row" alignItems="center" key={k}>
           <FormControlLabel
             sx={{ flex: 1 }}
-            label={steps[k]}
+            label={
+              stageNames({ site_name: sites.find((x) => x.id === sid)?.name })[
+                k
+              ]
+            }
             control={
               <Switch
                 checked={p.steps.includes(k)}
@@ -501,12 +521,6 @@ function Settings({ sid, sites, people, save, busy }) {
           </Alert>
         </>
       )}
-      <Choice
-        label="شماره گواهی"
-        value={p.numbering}
-        options={{ auto: "خودکار", manual: "دستی" }}
-        change={(numbering) => update({ numbering })}
-      />
       <Button disabled={busy} variant="contained" onClick={() => save(p)}>
         ذخیره تنظیمات
       </Button>
@@ -521,18 +535,35 @@ function MessageTab({ sid }) {
     async (texts) => (await apiClient.put(url, texts)).data,
     [url],
   );
-  return <NotificationTemplatesEditor load={load} save={save} example="{id}" />;
+  return (
+    <NotificationTemplatesEditor load={load} save={save} example="{name}" />
+  );
 }
 
+function stageNames(r) {
+  const hr = "منابع انسانی " + (r.site_name || "مبدأ");
+  return {
+    ...steps,
+    hr,
+    issue: "صدور توسط " + hr,
+    receive: "دریافت نسخه فیزیکی توسط " + hr,
+    delivery: "تحویل توسط " + hr,
+    voidReview: "بررسی ابطال توسط " + hr,
+  };
+}
 function present(r) {
   const names = {
-    ...steps,
+    ...stageNames(r),
     submit: "ثبت درخواست",
     approval: "تأیید",
     refer: "ارجاع به دفتر مرکزی",
   };
   const status = {
     pending: "in_review",
+    transit: "in_review",
+    void_pending: "in_review",
+    withdrawn: "rejected",
+    voided: "rejected",
     returned: "rejected",
     issued: "approved",
     delivered: "paid",
@@ -542,10 +573,16 @@ function present(r) {
     status: r.commitment === "void" ? "rejected" : status[r.state],
     status_label:
       r.commitment === "void"
-        ? labels.void
-        : r.state === "pending"
-          ? "در انتظار " + steps[r.step]
-          : labels[r.state],
+        ? "باطل شده"
+        : r.redirectable
+          ? "نیازمند ارجاع به سایت مبدأ"
+          : r.state === "pending"
+            ? "در انتظار " +
+              (["issue", "issueHQ"].includes(r.step) ? "" : "تأیید ") +
+              names[r.step]
+            : r.state === "transit" || r.state === "void_pending"
+              ? "در انتظار " + names[r.step]
+              : labels[r.state],
     events: r.history.map((h) => ({ ...h, created_at: h.time })),
     steps: r.progress.map(({ role, state, person, decision }, idx) => ({
       person,
@@ -577,86 +614,131 @@ function RequestCard({
   const item = present(r),
     i = r.info;
   const issuing = ["issue", "issueHQ"].includes(r.step);
-  const [serial, number] = useState("");
+  const [expanded, toggle] = useState(false);
+  const own = personal || r.mine;
+  const showFlow = detail || expanded;
+  const toggleCard = () => (admin ? openDetail(r) : toggle((x) => !x));
+  if (own)
+    item.events = item.events.map((h) =>
+      ["submit", "resubmit", "request_void"].includes(h.action)
+        ? { ...h, actor: "" }
+        : h,
+    );
   const action = (k, variant = "contained", color = "primary") => (
     <Button
       size="small"
       variant={variant}
       color={color}
-      disabled={
-        busy || (k === "issue" && i.numbering === "manual" && !serial.trim())
-      }
-      onClick={() => decide({ r, k, serial })}
+      disabled={busy}
+      onClick={() => decide({ r, k })}
     >
       {labels[k]}
     </Button>
   );
-  const title = personal ? kinds[i.kind] : i.name + " (" + i.code + ")";
+
   return (
     <Card variant="outlined" sx={{ borderRadius: 3 }}>
       <CardContent sx={{ overflowWrap: "anywhere", "&:last-child": { pb: 2 } }}>
         <Box
+          {...(!detail
+            ? {
+                role: "button",
+                tabIndex: 0,
+                "aria-expanded": !!showFlow,
+                onClick: toggleCard,
+                onKeyDown: (e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleCard();
+                  }
+                },
+              }
+            : {})}
           sx={{
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-            alignItems: "start",
-            gap: 1,
+            cursor: detail ? "default" : "pointer",
+            "&:focus-visible": {
+              outline: "2px solid",
+              outlineColor: "primary.main",
+            },
           }}
         >
-          <Box>
-            <Typography fontWeight={800}>{title}</Typography>
-            <Typography variant="body2" color="text.secondary">
-              {!personal && kinds[i.kind] + " — "}
-              {i.recipient}
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              ثبت: {formatDateTime(r.created)} · #{fa(r.id)}
-            </Typography>
-          </Box>
           <Box
             sx={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "flex-end",
-              gap: 0.5,
-              "& .MuiChip-root": {
-                height: "auto",
-                minHeight: 24,
-                maxWidth: "100%",
-              },
-              "& .MuiChip-label": {
-                whiteSpace: "normal",
-                textAlign: "center",
-                py: 0.25,
-              },
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+              gap: 1,
             }}
           >
-            <LoanStatusChip item={item} />
+            <Box>
+              <Typography fontWeight={800}>{kinds[i.kind]}</Typography>
+              <Typography variant="caption" color="text.secondary">
+                {formatDateTime(r.created)}
+              </Typography>
+            </Box>
+            <Box
+              sx={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-end",
+                gap: 0.5,
+                "& .MuiChip-root": {
+                  height: "auto",
+                  minHeight: 24,
+                  maxWidth: "100%",
+                },
+                "& .MuiChip-label": {
+                  whiteSpace: "normal",
+                  textAlign: "center",
+                  py: 0.25,
+                },
+              }}
+            >
+              <LoanStatusChip item={item} />
+            </Box>
           </Box>
-        </Box>
 
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}
-        >
-          توضیح: {i.reason}
-        </Typography>
-        {i.kind === "deduction" && (
-          <Typography variant="body2">
-            {i.guarantee ? "ضمانت " + i.borrower : "برای خود پرسنل"}{" "}
-            {i.branch && " · کد شعبه " + i.branch}{" "}
-            {r.commitment && " · " + labels[r.commitment]}
+          <Typography variant="body2" sx={{ mt: 1 }}>
+            جهت ارائه به: <b>{i.recipient}</b>
           </Typography>
-        )}
-        {r.serial && (
-          <Typography variant="body2" sx={{ mt: 0.5 }}>
-            شماره گواهی {r.serial} · تاریخ صدور {i.issued}
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}
+          >
+            توضیحات: {i.reason}
           </Typography>
-        )}
-        {detail && (
-          <Box sx={{ mt: 1.5 }}>
-            <Identity info={i} />
+          {i.kind === "deduction" && (
+            <Typography variant="body2">
+              {i.guarantee ? "ضمانت " + i.borrower : "برای خود"}{" "}
+              {i.branch && " · کد شعبه " + i.branch}{" "}
+              {r.commitment &&
+                r.commitment !== "void" &&
+                " · " + labels[r.commitment]}
+            </Typography>
+          )}
+          {!own && !detail && (
+            <Typography variant="body2" sx={{ mt: 1 }}>
+              {i.name} ({i.code})
+            </Typography>
+          )}
+          {i.issued && (
+            <Typography variant="caption">تاریخ صدور {i.issued}</Typography>
+          )}
+          {!detail && (
+            <Typography
+              aria-hidden="true"
+              color="text.secondary"
+              align="center"
+            >
+              {showFlow ? "⌃" : "⌄"}
+            </Typography>
+          )}
+        </Box>
+        {showFlow && !own && (
+          <Box sx={{ mt: 1 }}>
+            <Identity
+              info={detail ? i : { ...i, name: undefined, code: undefined }}
+            />
           </Box>
         )}
         {!!r.active && (
@@ -664,21 +746,20 @@ function RequestCard({
             تعهدات فعال ثبت‌شده در این سایت‌ {fa(r.active)}
           </Alert>
         )}
-        {(personal || detail || past) && (
+        {showFlow && (
           <>
             <LoanSteps item={item} vertical={vertical} />
             <LoanHistory item={item} labelFor={eventLabel} />
           </>
         )}
-        {r.can && issuing && i.numbering === "manual" && (
-          <TextField
-            label="شماره گواهی"
-            size="small"
-            fullWidth
-            sx={{ mt: 2 }}
-            value={serial}
-            onChange={(e) => number(e.target.value)}
-          />
+        {r.state === "void_pending" && r.can && !showFlow && (
+          <Alert severity="warning">
+            دلیل ابطال ‌
+            {
+              [...r.history].reverse().find((x) => x.action === "request_void")
+                ?.note
+            }
+          </Alert>
         )}
         <Stack
           direction="row"
@@ -700,16 +781,41 @@ function RequestCard({
               {r.refer && action("refer", "outlined")}
             </>
           )}
-          {r.can && r.state === "issued" && action("deliver")}
-          {admin && detail && i.kind === "deduction" && r.serial && (
+          {own &&
+            !admin &&
+            !past &&
+            r.withdrawable &&
+            action("withdraw", "outlined", "error")}
+          {own &&
+            !admin &&
+            !past &&
+            r.voidable &&
+            action("request_void", "outlined", "warning")}
+          {r.can && r.state === "void_pending" && (
             <>
-              {!r.commitment && action("active")}
-              {r.commitment === "active" && action("settled")}
-              {(!r.commitment || r.commitment === "active") &&
-                action("void", "outlined", "error")}
+              {action("approve_void", "contained", "error")}
+              {action("deny_void", "outlined")}
             </>
           )}
-          {!detail && (
+          {r.can && r.state === "transit" && action("receive")}
+          {admin && detail && r.redirectable && action("redirect")}
+          {r.can &&
+            r.state === "issued" &&
+            !r.redirectable &&
+            action("deliver")}
+          {admin &&
+            detail &&
+            i.kind === "deduction" &&
+            !r.redirectable &&
+            ["issued", "delivered"].includes(r.state) && (
+              <>
+                {!r.commitment && action("active")}
+                {r.commitment === "active" && action("settled")}
+                {(!r.commitment || r.commitment === "active") &&
+                  action("void", "outlined", "error")}
+              </>
+            )}
+          {!detail && !own && (
             <Button size="small" onClick={() => openDetail(r)}>
               جزئیات
             </Button>
@@ -726,30 +832,44 @@ function Transfer({ r, decide }) {
   const [old, from] = useState(null),
     [next, to] = useState(null);
   const [choices, setChoices] = useState([]);
+  const [problem, setProblem] = useState("");
   useEffect(() => {
     let live = true;
     const site = r.assigned?.[old]?.site;
     setChoices([]);
+    setProblem("");
     if (site)
       apiClient
         .get(api + "/people/" + site)
         .then((res) => {
           if (live) setChoices(res.data);
         })
-        .catch(() => {});
+        .catch((e) => {
+          if (live) setProblem(errorText(e));
+        });
     return () => {
       live = false;
     };
   }, [old, r.assigned]);
   return (
     <Accordion>
-      <AccordionSummary>انتقال مسئول این درخواست ▾</AccordionSummary>
+      <AccordionSummary>جایگزینی مسئول در این درخواست ▾</AccordionSummary>
       <AccordionDetails>
         <Stack spacing={2}>
+          <Alert severity="info">
+            اگر مسئولی تغییر کرده، ابتدا نام قبلی و سپس جایگزین فعال همان سایت
+            را انتخاب کنید. فقط مسئولیت‌های باقی‌مانده این پرونده منتقل می‌شوند.
+            تصمیم‌های قبلی و تنظیمات درخواست‌های جدید تغییر نمی‌کنند.
+          </Alert>
           <Choice
             label="مسئول فعلی یا مرحله بعد"
             options={Object.fromEntries(
-              Object.entries(r.assigned).map(([id, e]) => [id, e.name]),
+              Object.entries(r.assigned).map(([id, e]) => [
+                id,
+                e.name +
+                  " · " +
+                  (e.roles || []).map((k) => stageNames(r)[k]).join("، "),
+              ]),
             )}
             value={old}
             change={(v) => {
@@ -757,7 +877,16 @@ function Transfer({ r, decide }) {
               from(Number(v));
             }}
           />
-          <Person people={choices} label="جایگزین" value={next} change={to} />
+          {problem && <Alert severity="warning">{problem}</Alert>}
+          <Person
+            people={choices.filter(
+              (e) =>
+                e.id !== old && e.id !== r.subject_id && e.assignable !== false,
+            )}
+            label="جایگزین"
+            value={next}
+            change={to}
+          />
           <Button
             disabled={!next || !old || next === old}
             onClick={() => decide({ r, k: "transfer", old, new: next })}
@@ -782,7 +911,7 @@ function AdminTable({ items, openDetail }) {
               "جهت ارائه به",
               "تاریخ ثبت",
               "وضعیت",
-              "شماره گواهی",
+
               "",
             ].map((t) => (
               <TableCell key={t}>{t}</TableCell>
@@ -806,7 +935,7 @@ function AdminTable({ items, openDetail }) {
               <TableCell>
                 <LoanStatusChip item={present(r)} />
               </TableCell>
-              <TableCell>{r.serial || "—"}</TableCell>
+
               <TableCell>
                 <Button size="small" onClick={() => openDetail(r)}>
                   جزئیات
@@ -982,7 +1111,7 @@ export default function CertificatesPage({ admin = false }) {
         }),
       "عملیات ثبت شد.",
       () => {
-        if (id) change("past");
+        if (id) change(r.mine ? "mine" : "past");
         else if (view === "inbox" && data?.items.length === 1 && page > 1)
           go(page - 1);
       },
@@ -1110,7 +1239,7 @@ export default function CertificatesPage({ admin = false }) {
             >
               <TextField
                 size="small"
-                label="نام، کد پرسنلی یا شماره گواهی"
+                label="نام یا کد پرسنلی"
                 value={query}
                 onChange={(e) => search(e.target.value)}
                 sx={{ minWidth: 220 }}
@@ -1181,7 +1310,7 @@ export default function CertificatesPage({ admin = false }) {
       )}
       {detail && (
         <Dialog open fullWidth maxWidth="sm" onClose={() => openDetail(null)}>
-          <DialogTitle>درخواست گواهی #{fa(detail.id)}</DialogTitle>
+          <DialogTitle>جزئیات درخواست گواهی</DialogTitle>
           <DialogContent>
             <RequestCard
               {...props}
@@ -1206,11 +1335,16 @@ export default function CertificatesPage({ admin = false }) {
         open={!!decision}
         title={
           decision
-            ? labels[decision.k] + " گواهی شماره " + fa(decision.r.id)
+            ? labels[decision.k] +
+              " · " +
+              kinds[decision.r.info.kind] +
+              (decision.r.mine ? "" : " · " + decision.r.info.name)
             : ""
         }
         confirmLabel={labels[decision?.k]}
-        required={["reject", "return"].includes(decision?.k)}
+        required={["reject", "return", "request_void", "deny_void"].includes(
+          decision?.k,
+        )}
         onClose={() => decide(null)}
         onConfirm={confirm}
       />

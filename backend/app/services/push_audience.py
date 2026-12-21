@@ -43,19 +43,24 @@ async def restrict_business_audience(db, job):
         request = await db.get(Certificate, int(object_id))
         if not request or not 1 <= int(event_id) <= len(request.history):
             return set()
-        if kind == "pending":
-            # A transfer keeps unrelated peers eligible. A new stage invalidates old tasks.
-            if (request.state not in ("pending","issued") or request.commitment == "void"
-                or any(h["action"] != "transfer" for h in request.history[int(event_id):])):
+        # Do not send queued ready-for-pickup messages from the old HQ workflow.
+        if (kind=="issued" and request.history[int(event_id)-1].get("stage")=="issueHQ"):
+            return set()
+        later=request.history[int(event_id):]
+        if kind in {"pending","transit","review"}:
+            states={"pending":{"pending","issued"},"transit":{"transit"},"review":{"void_pending"}}
+            if (request.state not in states[kind] or request.commitment=="void"
+                or any(h["action"] not in ("transfer","active","settled") for h in later)):
                 return set()
-            employees = request.actors
+            employees=request.actors
         else:
-            if kind not in {"returned","rejected","issued","delivered","void"}:
+            if kind not in {"returned","rejected","issued","delivered","void","denied"}:
                 return set()
-            if kind != ("void" if request.commitment == "void" else request.state):
+            if kind=="denied":
+                if request.history[int(event_id)-1]["action"]!="deny_void":return set()
+            elif kind != ("void" if request.commitment == "void" else request.state):
                 return set()
-            if any(h["action"] in ("resubmit","reject","return","issue","deliver","void")
-                   for h in request.history[int(event_id):]):
+            if any(h["action"] not in ("transfer","active","settled") for h in later):
                 return set()
             employees = [request.employee_id]
         return set(await db.scalars(select(User.id).join(Employee,Employee.id == User.employee_id)

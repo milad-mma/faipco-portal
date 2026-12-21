@@ -66,6 +66,8 @@ def message_reference(source, key):
     elif len(parts) == 5 and parts[0] == "dispatch":
         module = MODULES.get(parts[1], parts[1])
         kind = KINDS.get(parts[4], parts[4])
+        if parts[1]=="certificate":
+            kind={"transit":"دریافت نسخه فیزیکی","review":"بررسی ابطال","denied":"رد ابطال","issued":"آماده تحویل"}.get(parts[4],kind)
         record = parts[2] if parts[2] != "unknown" else None
         event = parts[3]
     elif len(parts) >= 2:
