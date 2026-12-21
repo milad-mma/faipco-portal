@@ -28,13 +28,13 @@ router = APIRouter()
 DB = Annotated[AsyncSession, Depends(get_db)]
 Actor = Annotated[User, Depends(get_current_user)]
 Mode = Literal["off", "optional", "required"]
-DEFAULTS = {
-    "pending": "درخواست گواهی شماره {id} در انتظار اقدام شماست.",
-    "rejected": "درخواست گواهی شماره {id} رد شد. دلیل را در درخواست ببینید.",
-    "issued": "گواهی شماره {id} آماده تحویل حضوری است.",
-    "delivered": "تحویل گواهی درخواست {id} ثبت شد.",
-    "returned": "درخواست گواهی شماره {id} نیاز به اصلاح دارد.",
-}
+from app.services.certificate_messages import (
+    DEFAULTS,
+    templates,
+    render,
+    publish_result,
+)
+import re
 
 
 class Input(BaseModel):
@@ -106,7 +106,9 @@ async def scope(db, u, key, site):
 
 async def policy(db, sid):
     row = await db.get(Policy, sid)
-    return Settings(**row.policy) if row else Settings()
+    p = Settings(**row.policy) if row else Settings()
+    p.messages = {**DEFAULTS, **p.messages}
+    return p
 
 
 async def employee(db, u, eid=None):
@@ -212,14 +214,54 @@ async def save(sid: int, p: Settings, db: DB, u: Actor):
         )
         dest = await policy(db, p.destination)
         valid(dest.enabled and dest.hr, "ابتدا منابع انسانی سایت مقصد را فعال کنید.")
-    valid(
-        set(p.messages) == set(DEFAULTS)
-        and all(0 < len(m.strip()) <= 300 for m in p.messages.values()),
-        "متن اعلان‌ها را تکمیل کنید.",
-    )
-    await db.merge(Policy(site_id=sid, policy=p.model_dump()))
+    row = await locked_policy(db, sid)
+    p.messages = {**DEFAULTS, **row.policy.get("messages", {})}
+    row.policy = p.model_dump()
     await db.commit()
     return p
+
+
+async def locked_policy(db, sid):
+    from sqlalchemy.dialects.postgresql import insert
+
+    await db.execute(
+        insert(Policy)
+        .values(site_id=sid, policy=Settings().model_dump())
+        .on_conflict_do_nothing(index_elements=["site_id"])
+    )
+    return await db.scalar(
+        select(Policy)
+        .where(Policy.site_id == sid)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+@router.get("/settings/{sid}/notification-templates")
+async def read_messages(sid: int, db: DB, u: Actor):
+    require(await scope(db, u, "settings", sid))
+    return templates((await policy(db, sid)).messages)
+
+
+@router.put("/settings/{sid}/notification-templates")
+async def save_messages(sid: int, texts: dict[str, str], db: DB, u: Actor):
+    require(await scope(db, u, "settings", sid))
+    valid(await db.get(Site, sid), "سایت نامعتبر است.")
+    row = await locked_policy(db, sid)
+    messages = {**DEFAULTS, **row.policy.get("messages", {})}
+    valid(set(texts) <= set(DEFAULTS), "قالب نامعتبر است.")
+    for t in templates(messages):
+        k = t["key"]
+        if k not in texts:
+            continue
+        value = texts[k].strip() or t["default"]
+        valid(len(value) <= t["max_length"], "متن طولانی است.")
+        rest = re.sub(r"\{(\w+)\}", lambda m: "" if m[1] in t["vars"] else m[0], value)
+        valid("{" not in rest and "}" not in rest, "متغیر نامعتبر در " + t["label"])
+        messages[k] = value
+    row.policy = {**row.policy, "messages": messages}
+    await db.commit()
+    return templates(messages)
 
 
 @router.get("/people/{sid}")
@@ -302,7 +344,26 @@ async def check_submission(db, u):
         raise HTTPException(403, str(exc)) from exc
 
 
-def progress(r):
+def action_name(event, names):
+    actor = event.get("actor") or ""
+    if not actor or actor == "کاربر " + str(event.get("user")):
+        return names.get(event.get("user"), actor or "کاربر قبلی")
+    return actor
+
+
+async def actor_name(db, u):
+    if u.employee_id:
+        name = await db.scalar(
+            select(E.first_name + " " + E.last_name).where(E.id == u.employee_id)
+        )
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return "مدیر سامانه" if u.is_superuser else "کاربر " + str(u.id)
+
+
+def progress(r, names=None, staff=None):
+    names = names or {}
+    staff = staff or {}
     # Older records only saved actions, not the role at the time of each decision.
     done = []
     for event in r.history:
@@ -325,21 +386,31 @@ def progress(r):
                     state="current" if action in ("reject", "return") else "done",
                 )
             )
+            person = action_name(event, names)
+            if event.get("actor") or event.get("user"):
+                done[-1]["person"] = person
+            if action in ("reject", "return"):
+                done[-1]["decision"] = action
     for index, step in enumerate(r.route):
         done.append(dict(role=step["key"], state="current" if not index else "waiting"))
+        people = [staff[i]["label"] for i in step.get("ids", []) if i in staff]
+        if people:
+            done[-1]["person"] = "، ".join(people)
     if r.state == "pending":
         done.append(dict(role="delivery", state="waiting"))
     return done
 
 
-async def record(db, u, r, action, note="", decision=False, stage=None):
+async def record(
+    db, u, r, action, note="", decision=False, stage=None, transferred_to=None
+):
     r.actors = r.route[0]["ids"] if r.route else []
     r.history = [
         *r.history,
         dict(
             action=action,
             user=u.id,
-            actor="کاربر " + str(u.id),
+            actor=await actor_name(db, u),
             decision=decision,
             stage=stage,
             note=note,
@@ -350,21 +421,32 @@ async def record(db, u, r, action, note="", decision=False, stage=None):
     key = "pending" if r.state == "pending" else r.state
     if key not in DEFAULTS or (action == "transfer" and not r.actors):
         return
+    if action == "void":
+        key = "void"
     if action == "transfer":
         key = "pending"
-    ids = r.actors if key == "pending" else [r.employee_id]
+    ids = (
+        [transferred_to]
+        if action == "transfer"
+        else r.actors if key == "pending" else [r.employee_id]
+    )
     users = list(
         await db.scalars(
             select(User.id).where(User.employee_id.in_(ids), User.is_active)
         )
     )
-    text = (await policy(db, r.site_id)).messages[key].replace("{id}", str(r.id))
+    messages = (await policy(db, r.site_id)).messages
+    publish_result(db, r, u, key, messages)
+    text = render(messages[key], r)
     await enqueue_event_push(
         db,
         users,
         f"/certificates?id={r.id}",
         text,
         event_key=business_event_key("certificate", r.id, len(r.history), key),
+        certificate_employee_id=(
+            r.employee_id if key != "pending" and not users else None
+        ),
     )
 
 
@@ -423,9 +505,14 @@ async def listing(
                 C.serial_no.contains(q, autoescape=True),
             )
         )
-    page_rows = (await db.execute(
-        stmt.add_columns(func.count().over()).order_by(C.id.desc()).offset((page-1)*10).limit(10)
-    )).all()
+    page_rows = (
+        await db.execute(
+            stmt.add_columns(func.count().over())
+            .order_by(C.id.desc())
+            .offset((page - 1) * 10)
+            .limit(10)
+        )
+    ).all()
     rows = [r for r, _ in page_rows]
     total = page_rows[0][1] if page_rows else 0
     result = []
@@ -444,20 +531,34 @@ async def listing(
                 .group_by(C.site_id, C.employee_id)
             )
         }
-    assigned = (
-        {
-            i
-            for r in rows[:10]
-            for step in r.route
-            for i in step["ids"] + step.get("remote", [])
+    legacy = {
+        h["user"]
+        for r in rows
+        for h in r.history
+        if h.get("user")
+        and (not h.get("actor") or h.get("actor") == "کاربر " + str(h["user"]))
+    }
+    names = {}
+    if legacy:
+        names = {
+            uid: name
+            for uid, name in await db.execute(
+                select(User.id, E.first_name + " " + E.last_name)
+                .join(E, E.id == User.employee_id)
+                .where(User.id.in_(legacy))
+            )
         }
-        if admin
-        else set()
-    )
+    assigned = {
+        i
+        for r in rows
+        for step in r.route
+        for i in step.get("ids", []) + (step.get("remote", []) if admin else [])
+    }
     staff = {}
     if assigned:
         staff = {
             e.id: {
+                "label": f"{e.first_name} {e.last_name}",
                 "site": e.site_id,
                 "name": f"{e.first_name} {e.last_name} · {e.personnel_code}",
             }
@@ -469,7 +570,7 @@ async def listing(
         item = dict(
             id=r.id,
             info=r.info,
-            progress=progress(r),
+            progress=progress(r, names, staff),
             state=r.state,
             serial=r.serial_no,
             commitment=r.commitment,
@@ -480,7 +581,13 @@ async def listing(
             created=r.created_at,
             mine=u.employee_id == r.employee_id,
             history=[
-                {k: h[k] for k in ("action", "note", "time", "actor")}
+                dict(
+                    action=h["action"],
+                    note=h["note"],
+                    time=h["time"],
+                    actor=action_name(h, names),
+                    stage=h.get("stage"),
+                )
                 for h in r.history
             ],
         )
@@ -494,7 +601,7 @@ async def listing(
         if (admin or can) and r.info["kind"] == "deduction":
             item["active"] = totals.get((r.site_id, r.employee_id), 0)
         result.append(item)
-    return dict(items=result, total=total, page_size=10, more=page*10 < total)
+    return dict(items=result, total=total, page_size=10, more=page * 10 < total)
 
 
 @router.post("/{rid}/action")
@@ -596,25 +703,25 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
         else:
             valid(False, "عملیات نامعتبر است.")
     try:
-        if action in ("active", "settled", "void") or (
-            action == "transfer" and a.old not in r.actors
+        if action in ("active", "settled") or (
+            action == "transfer" and (a.old not in r.actors or a.new in r.actors)
         ):
+            r.actors = r.route[0]["ids"] if r.route else []
             r.history = [
                 *r.history,
                 dict(
                     action=action,
                     user=u.id,
-                    actor="کاربر " + str(u.id),
+                    actor=await actor_name(db, u),
                     decision=False,
                     note=note,
                     time=datetime.now(timezone.utc).isoformat(),
                 ),
             ]
+        else:
             if action == "void":
                 r.route = []
-                r.actors = []
-        else:
-            await record(db, u, r, action, note, decision, step)
+            await record(db, u, r, action, note, decision, step, a.new)
         await db.commit()
     except IntegrityError:
         await db.rollback()

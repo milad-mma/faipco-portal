@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Stack, TextField, Typography } from "@mui/material";
 import ResultDialog from "./ResultDialog";
 
-export default function NotificationTemplatesEditor({ load, save }) {
+export default function NotificationTemplatesEditor({ load, save, example = "{amount}" }) {
   const [items, setItems] = useState(null);
   const [texts, setTexts] = useState({});
   const [error, setError] = useState("");
@@ -91,7 +91,7 @@ export default function NotificationTemplatesEditor({ load, save }) {
   return (
     <Stack spacing={2}>
       <Typography variant="body2" color="text.secondary">
-        متن هر اعلان را می‌توانید تغییر دهید. متغیرهای داخل آکولاد (مثل {"{amount}"}) هنگام ارسال با مقدار واقعی جایگزین
+        متن هر اعلان را می‌توانید تغییر دهید. متغیرهای داخل آکولاد (مثل {example}) هنگام ارسال با مقدار واقعی جایگزین
         می‌شوند؛ برای درج، مکان‌نما را بگذارید و روی متغیر بزنید. متن خالی یعنی متن پیش‌فرض.
       </Typography>
       {items.map((t) => {

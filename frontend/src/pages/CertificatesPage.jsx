@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import NotificationTemplatesEditor from "../components/NotificationTemplatesEditor";
+import { useCallback, useEffect, useState } from "react";
 import {
   Box,
   Stack,
@@ -506,32 +507,21 @@ function Settings({ sid, sites, people, save, busy }) {
         options={{ auto: "خودکار", manual: "دستی" }}
         change={(numbering) => update({ numbering })}
       />
-      <Accordion>
-        <AccordionSummary>
-          متن اعلان‌ها و متغیر شماره درخواست {"{id}"} ‌ ▾
-        </AccordionSummary>
-        <AccordionDetails>
-          <Stack spacing={2}>
-            {Object.entries(p.messages).map(([k, v]) => (
-              <TextField
-                key={k}
-                multiline
-                label={labels[k]}
-                value={v}
-                inputProps={{ maxLength: 300 }}
-                onChange={(e) =>
-                  update({ messages: { ...p.messages, [k]: e.target.value } })
-                }
-              />
-            ))}
-          </Stack>
-        </AccordionDetails>
-      </Accordion>
       <Button disabled={busy} variant="contained" onClick={() => save(p)}>
         ذخیره تنظیمات
       </Button>
     </Stack>
   );
+}
+
+function MessageTab({ sid }) {
+  const url = api + "/settings/" + sid + "/notification-templates";
+  const load = useCallback(async () => (await apiClient.get(url)).data, [url]);
+  const save = useCallback(
+    async (texts) => (await apiClient.put(url, texts)).data,
+    [url],
+  );
+  return <NotificationTemplatesEditor load={load} save={save} example="{id}" />;
 }
 
 function present(r) {
@@ -557,9 +547,16 @@ function present(r) {
           ? "در انتظار " + steps[r.step]
           : labels[r.state],
     events: r.history.map((h) => ({ ...h, created_at: h.time })),
-    steps: r.progress.map(({ role, state }, idx) => ({
+    steps: r.progress.map(({ role, state, person, decision }, idx) => ({
+      person,
       key: role + idx,
-      label: names[role] || role,
+      label:
+        (names[role] || role) +
+        (decision === "reject"
+          ? " · رد شد"
+          : decision === "return"
+            ? " · برگشت برای اصلاح"
+            : ""),
       state,
     })),
   };
@@ -915,7 +912,7 @@ export default function CertificatesPage({ admin = false }) {
   useEffect(() => {
     let live = true;
     rows(null);
-    if (view === "settings" || (admin && !sid)) return;
+    if (view === "settings" || view === "notify" || (admin && !sid)) return;
     apiClient
       .get(api, { params: { view, sid: sid || undefined, id, page, q } })
       .then(({ data }) => {
@@ -994,7 +991,12 @@ export default function CertificatesPage({ admin = false }) {
   const tabs = admin
     ? [
         ...(s?.manage ? [{ key: "admin", label: "درخواست‌ها و تعهدات" }] : []),
-        ...(s?.settings ? [{ key: "settings", label: "تنظیمات" }] : []),
+        ...(s?.settings
+          ? [
+              { key: "settings", label: "تنظیمات" },
+              { key: "notify", label: "متن اعلان و اطلاعیه" },
+            ]
+          : []),
       ]
     : [
         { key: "mine", label: "درخواست‌های من" },
@@ -1057,7 +1059,9 @@ export default function CertificatesPage({ admin = false }) {
           {error}
         </Alert>
       )}
-      {view === "settings" && s?.settings ? (
+      {view === "notify" && s?.settings ? (
+        <MessageTab key={sid} sid={sid} />
+      ) : view === "settings" && s?.settings ? (
         <Settings
           key={sid}
           {...{ sid, people, sites, busy }}

@@ -35,7 +35,7 @@ DEVICE_WAIT_INTERVAL = timedelta(minutes=5)
 DEVICE_REGISTRATION_GRACE = timedelta(seconds=30)
 # Explicit producers only. Legacy generic jobs have no trusted object/recipient
 # context for historical replay; keep their original one-shot policy.
-DEFERRED_MODULES = frozenset({"advance", "loan", "leave", "photo", "family",
+DEFERRED_MODULES = frozenset({"certificate", "advance", "loan", "leave", "photo", "family",
                               "insurance", "evaluation", "feedback", "birthday",
                               "login_security", "careers"})
 
@@ -79,11 +79,17 @@ async def wake_waiting_jobs(db, user_id: int, *, ready=False):
         # already-due explicit events, but never early publication or retries.
         waiting = or_(waiting, and_(PushDispatchJob.initialized.is_(False),
             PushDispatchJob.last_error.is_(None), PushDispatchJob.next_attempt_at <= now))
+    account = select(User.employee_id).where(User.id == user_id).scalar_subquery()
+    unbound_certificate = and_(
+        PushDispatchJob.key.like("dispatch:certificate:%"),
+        PushDispatchJob.initialized.is_(False),
+        PushDispatchJob.last_error == "certificate_account:" + cast(account, String),
+    )
     jobs = select(PushDispatchJob.id).where(
         PushDispatchJob.origin == dispatch_origin(),
-        PushDispatchJob.status == "pending", waiting,
+        PushDispatchJob.status == "pending",
         PushDispatchJob.deadline_at > due,
-        cast(PushDispatchJob.user_ids, JSONB).contains([user_id]),
+        or_(unbound_certificate, and_(waiting, cast(PushDispatchJob.user_ids, JSONB).contains([user_id]))),
     )
     if ready:
         # A public notice may remain open for hundreds of other accounts.
@@ -207,7 +213,7 @@ def business_event_key(module: str, object_id, event_id, kind: str) -> str:
 
 
 async def enqueue_event_push(db, user_ids, url, body=None, priority="normal", notice_type="normal", *,
-                             event_key, lifetime=RETRY_WINDOW):
+                             event_key, lifetime=RETRY_WINDOW, certificate_employee_id=None):
     """Add a job in the caller's PostgreSQL transaction; NEVER commit here.
 
     No provider I/O. A rollback of the domain operation rolls back its job.
@@ -217,14 +223,16 @@ async def enqueue_event_push(db, user_ids, url, body=None, priority="normal", no
         raise ValueError("Invalid internal push event key")
     ids = sorted(set(user_ids))
     now = utcnow()
+    wait = bool(not ids and certificate_employee_id and event_key.startswith("dispatch:certificate:"))
+    pending = bool(ids) or wait
     await db.execute(insert(PushDispatchJob).values(
         key=event_key, origin=dispatch_origin(), user_ids=ids,
-        url=url, body=body if ids else None, priority=priority, notice_type=notice_type,
-        status="pending" if ids else "no_targets", initialized=not ids,
+        url=url, body=body if pending else None, priority=priority, notice_type=notice_type,
+        status="pending" if pending else "no_targets", initialized=not pending,
         target_count=len(ids), no_device_count=0,
         next_attempt_at=now, deadline_at=now + lifetime,
-        finished_at=None if ids else now,
-        last_error=None if ids else "no_recipient_account",
+        finished_at=None if pending else now,
+        last_error=(f"certificate_account:{certificate_employee_id}" if wait else None if ids else "no_recipient_account"),
     ).on_conflict_do_nothing(index_elements=[PushDispatchJob.key]))
 
 
@@ -417,6 +425,16 @@ async def process_job(db, job, now):
         job.last_error = "retry_window_elapsed"
         job.body = None
         return
+    if (not job.initialized and not job.user_ids and job.key.startswith("dispatch:certificate:")
+            and (job.last_error or "").startswith("certificate_account:")):
+        employee_id = int(job.last_error.partition(":")[2])
+        recipients = list(await db.scalars(select(User.id).join(Employee, Employee.id == User.employee_id)
+            .where(User.employee_id == employee_id, User.is_active, Employee.is_active, Employee.is_enabled)))
+        if not recipients:
+            job.next_attempt_at = min(now + DEVICE_WAIT_INTERVAL, job.deadline_at)
+            return
+        job.user_ids = recipients
+        job.last_error = None
     audience = await current_audience(db, job, now)
     if audience is None:
         await db.execute(update(PushDispatchDelivery).where(
@@ -513,6 +531,9 @@ async def drain_push_dispatch_jobs(limit=12, *, job_ids=None, prepare_notices=Fa
             if job is None:
                 break
             job_id = job.id
+            # Keep the first-login binding if initialization or commit rolls back.
+            account_wait = (job.last_error if job.key.startswith("dispatch:certificate:")
+                            and (job.last_error or "").startswith("certificate_account:") else None)
             try:
                 await process_job(db, job, now)
                 await db.commit()
@@ -524,7 +545,7 @@ async def drain_push_dispatch_jobs(limit=12, *, job_ids=None, prepare_notices=Fa
                 await db.execute(update(PushDispatchJob).where(
                     PushDispatchJob.id == job_id, PushDispatchJob.status == "pending"
                 ).values(next_attempt_at=utcnow() + timedelta(minutes=1),
-                         last_error=type(exc).__name__[:120]))
+                         last_error=account_wait or type(exc).__name__[:120]))
                 await db.commit()
             processed += 1
     return processed

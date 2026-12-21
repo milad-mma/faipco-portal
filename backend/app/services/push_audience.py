@@ -36,6 +36,30 @@ async def restrict_business_audience(db, job):
     if len(parts) != 5 or parts[0] != "dispatch":
         return ids
     _, module, object_id, event_id, kind = parts
+    if module == "certificate":
+        from app.models.certificate import Certificate
+        if not object_id.isdigit() or not event_id.isdigit():
+            return set()
+        request = await db.get(Certificate, int(object_id))
+        if not request or not 1 <= int(event_id) <= len(request.history):
+            return set()
+        if kind == "pending":
+            # A transfer keeps unrelated peers eligible. A new stage invalidates old tasks.
+            if (request.state not in ("pending","issued") or request.commitment == "void"
+                or any(h["action"] != "transfer" for h in request.history[int(event_id):])):
+                return set()
+            employees = request.actors
+        else:
+            if kind not in {"returned","rejected","issued","delivered","void"}:
+                return set()
+            if kind != ("void" if request.commitment == "void" else request.state):
+                return set()
+            if any(h["action"] in ("resubmit","reject","return","issue","deliver","void")
+                   for h in request.history[int(event_id):]):
+                return set()
+            employees = [request.employee_id]
+        return set(await db.scalars(select(User.id).join(Employee,Employee.id == User.employee_id)
+            .where(User.id.in_(ids),User.is_active,Employee.id.in_(employees),Employee.is_active,Employee.is_enabled)))
     if module == "evaluation" and kind == "catchup":
         from app.services.evaluation_alerts import retry_audience
         return await retry_audience(db, job, ids)

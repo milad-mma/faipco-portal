@@ -29,11 +29,13 @@ def page(rows, size):
 
 
 MODULES = {
+    "certificate": "درخواست گواهی",
     "family": "مشخصات خانوادگی", "leave": "مرخصی و تردد", "loan": "وام", "advance": "مساعده",
     "feedback": "بازخورد", "insurance": "بیمه", "careers": "استخدام", "birthday": "تولد",
     "photo": "عکس پرسنلی", "evaluation": "ارزیابی", "login_security": "امنیت ورود",
 }
 KINDS = {
+    "pending":"در انتظار اقدام", "issued":"صدور گواهی", "delivered":"تحویل حضوری", "void":"ابطال گواهی",
     "new_letter": "نامه جدید", "cc": "رونوشت", "referral": "ارجاع", "cancelled": "لغو",
     "transfer": "انتقال", "approval": "درخواست تأیید", "returned": "بازگشت برای اصلاح",
     "reply": "پاسخ", "new_message": "پیام جدید", "follow_up": "پیگیری",
