@@ -48,6 +48,7 @@ export default function FamilySummary({ profile, formSettings, onOpenDoc }) {
   return (
     <Stack spacing={1.5}>
       <Box>
+        <ReadRow label="نام پدر پرسنل" value={profile.employee_father_name || "ثبت نشده"} />
         <ReadRow label="وضعیت تاهل" value={formSettings.marital_statuses[profile.marital_status]} />
         {profile.marriage_date && <ReadRow label="تاریخ ازدواج" value={profile.marriage_date} />}
         {profile.separation_date && <ReadRow label="تاریخ طلاق / فوت همسر" value={profile.separation_date} />}

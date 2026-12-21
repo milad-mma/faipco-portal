@@ -27,6 +27,7 @@ class FamilyProfile(Base, TimestampMixin):
     )
     # draft (فقط مدرک آپلود شده، فرم ثبت نشده) / pending / approved / rejected / returned
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    employee_father_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     marital_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     marriage_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
     separation_date: Mapped[str | None] = mapped_column(String(10), nullable=True)

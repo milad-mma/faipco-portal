@@ -39,6 +39,7 @@ class FamilyMemberIn(BaseModel):
 class FamilyProfileIn(BaseModel):
     """بدنه ثبت فرم: جایگزینی کامل پرونده و اعضا؛ document_ids = مدارک کل پرونده."""
 
+    employee_father_name: str | None = Field(default=None, max_length=100)
     marital_status: str | None = None
     marriage_date: str | None = None
     separation_date: str | None = None
@@ -99,6 +100,7 @@ class FamilyProfileOut(BaseModel):
 
     id: int
     status: str
+    employee_father_name: str | None = Field(default=None, max_length=100)
     marital_status: str | None = None
     marriage_date: str | None = None
     separation_date: str | None = None

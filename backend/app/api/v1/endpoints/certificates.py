@@ -1,0 +1,572 @@
+"""Personnel certificates. Only the server chooses the subject and workflow."""
+
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select, func, or_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel, Field, ConfigDict
+from app.core.deps import get_current_user
+from app.core.persian_date import get_current_jalali_date
+from app.core.site_access import get_sites_with_permission
+from app.db.session import get_db
+from app.models.employee import Employee as E, Department
+from app.models.site import Site
+from app.models.user import User
+from app.models.family import FamilyProfile
+from app.models.certificate import Policy, Certificate as C
+from app.services.loan_service import LoanService
+from app.services.push_dispatch import business_event_key, enqueue_event_push
+
+router = APIRouter()
+DB = Annotated[AsyncSession, Depends(get_db)]
+Actor = Annotated[User, Depends(get_current_user)]
+Mode = Literal["off", "optional", "required"]
+DEFAULTS = {
+    "pending": "درخواست گواهی شماره {id} در انتظار اقدام شماست.",
+    "rejected": "درخواست گواهی شماره {id} رد شد. دلیل را در درخواست ببینید.",
+    "issued": "گواهی شماره {id} آماده تحویل حضوری است.",
+    "delivered": "تحویل گواهی درخواست {id} ثبت شد.",
+    "returned": "درخواست گواهی شماره {id} نیاز به اصلاح دارد.",
+}
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+
+class Settings(Input):
+    enabled: bool = False
+    steps: list[Literal["unit", "hr", "manager", "hq"]] = [
+        "unit",
+        "hr",
+        "manager",
+        "hq",
+    ]
+    hr: list[int] = []
+    manager: int | None = None
+    destination: int | None = None
+    employment: Mode = "off"
+    deduction: Mode = "off"
+    numbering: Literal["auto", "manual"] = "auto"
+    messages: dict[str, str] = DEFAULTS
+
+
+class Form(Input):
+    kind: Literal["employment", "deduction"]
+    father: str = Field(default="", max_length=100)
+    recipient: str = Field(min_length=1, max_length=180)
+    reason: str = Field(min_length=1, max_length=1500)
+    branch: str = Field(default="", max_length=30)
+    guarantee: bool = False
+    borrower: str = Field(default="", max_length=150)
+
+
+class Action(Input):
+    version: int
+    action: Literal[
+        "approve",
+        "reject",
+        "refer",
+        "issue",
+        "deliver",
+        "active",
+        "settled",
+        "void",
+        "transfer",
+        "return",
+        "resubmit",
+    ]
+    note: str = Field(default="", max_length=1000)
+    serial: str = Field(default="", max_length=80)
+    old: int | None = None
+    new: int | None = None
+    form: Form | None = None
+
+
+def require(test, detail="دسترسی ندارید.", code=403):
+    if not test:
+        raise HTTPException(code, detail)
+
+
+def valid(condition, message):
+    require(condition, message, 400)
+
+
+async def scope(db, u, key, site):
+    allowed = await get_sites_with_permission(db, u, "certificates." + key)
+    return allowed is None or site in allowed
+
+
+async def policy(db, sid):
+    row = await db.get(Policy, sid)
+    return Settings(**row.policy) if row else Settings()
+
+
+async def employee(db, u, eid=None):
+    eid = eid or u.employee_id
+    e = await db.get(E, eid) if eid else None
+    require(e and e.is_active and e.is_enabled, "پرسنل فعال پیدا نشد.", 404)
+    if eid != u.employee_id:
+        require(await scope(db, u, "manage", e.site_id))
+    return e
+
+
+async def identity(db, e):
+    profile = await db.scalar(
+        select(FamilyProfile).where(FamilyProfile.employee_id == e.id)
+    )
+    father = ""
+    if profile:
+        father = (
+            (profile.approved_data or {}).get("employee_father_name")
+            or (
+                profile.employee_father_name
+                if profile.status not in ("returned", "rejected")
+                else ""
+            )
+            or ""
+        ).strip()
+    return dict(
+        name=f"{e.first_name} {e.last_name}",
+        code=e.personnel_code,
+        national=e.national_code,
+        hire=e.hire_date_jalali,
+        father=father,
+        unit=await db.scalar(
+            select(Department.name).where(Department.id == e.department_id)
+        ),
+    )
+
+
+def details(person, f):
+    data = f.model_dump()
+    father = person["father"] or f.father
+    valid(any(c.isalpha() for c in father), "نام پدر پرسنل را وارد کنید.")
+    if f.kind == "employment":
+        data.update(branch="", guarantee=False)
+    if not data["guarantee"]:
+        data["borrower"] = ""
+    else:
+        valid(f.borrower, "نام وام‌گیرنده را وارد کنید.")
+    return {**data, **person, "father": father}
+
+
+async def available(db, ids, sid=None):
+    q = (
+        select(E.id)
+        .join(User, User.employee_id == E.id)
+        .where(E.id.in_(ids), E.is_active, E.is_enabled, User.is_active)
+    )
+    if sid:
+        q = q.where(E.site_id == sid)
+    return sorted(set(await db.scalars(q)))
+
+
+@router.get("/sites")
+async def sites(db: DB, u: Actor):
+    rights = {
+        k: await get_sites_with_permission(db, u, "certificates." + k)
+        for k in ("settings", "manage")
+    }
+    return [
+        dict(
+            id=s.id,
+            name=s.name,
+            **{k: v is None or s.id in v for k, v in rights.items()},
+        )
+        for s in await db.scalars(select(Site).where(Site.is_active))
+    ]
+
+
+@router.get("/settings/{sid}")
+async def settings(sid: int, db: DB, u: Actor):
+    require(await scope(db, u, "settings", sid))
+    return await policy(db, sid)
+
+
+@router.put("/settings/{sid}")
+async def save(sid: int, p: Settings, db: DB, u: Actor):
+    require(await scope(db, u, "settings", sid))
+    valid(await db.get(Site, sid), "سایت نامعتبر است.")
+    valid(len(set(p.steps)) == len(p.steps), "مرحله تکراری است.")
+    valid(not p.enabled or p.hr, "مسئول صدور منابع انسانی انتخاب شود.")
+    valid(
+        not p.enabled or "manager" not in p.steps or p.manager, "مدیر سایت انتخاب شود."
+    )
+    ids = set(p.hr + ([p.manager] if p.manager else []))
+    valid(
+        set(await available(db, ids, sid)) == ids,
+        "مسئولان باید فعال و دارای حساب در همین سایت باشند.",
+    )
+    if {p.employment, p.deduction} != {"off"}:
+        valid(
+            p.destination and p.destination != sid and "hq" in p.steps,
+            "سایت مقصد و مرحله دفتر مرکزی را انتخاب کنید.",
+        )
+        dest = await policy(db, p.destination)
+        valid(dest.enabled and dest.hr, "ابتدا منابع انسانی سایت مقصد را فعال کنید.")
+    valid(
+        set(p.messages) == set(DEFAULTS)
+        and all(0 < len(m.strip()) <= 300 for m in p.messages.values()),
+        "متن اعلان‌ها را تکمیل کنید.",
+    )
+    await db.merge(Policy(site_id=sid, policy=p.model_dump()))
+    await db.commit()
+    return p
+
+
+@router.get("/people/{sid}")
+async def people(sid: int, db: DB, u: Actor):
+    require(await scope(db, u, "settings", sid) or await scope(db, u, "manage", sid))
+    return [
+        dict(id=e.id, label=f"{e.first_name} {e.last_name} · {e.personnel_code}")
+        for e in await db.scalars(
+            select(E)
+            .where(E.site_id == sid, E.is_active, E.is_enabled)
+            .order_by(E.last_name)
+        )
+    ]
+
+
+@router.get("/profile")
+async def profile(db: DB, u: Actor, eid: int | None = None):
+    e = await employee(db, u, eid)
+    return dict(**await identity(db, e), enabled=(await policy(db, e.site_id)).enabled)
+
+
+@router.get("/count")
+async def count(db: DB, u: Actor):
+    if not u.employee_id:
+        return dict(count=0, history=False)
+    inbox = C.actors.contains([u.employee_id])
+    history = C.history.contains([{"user": u.id, "decision": True}])
+    return dict(
+        count=await db.scalar(select(func.count()).select_from(C).where(inbox)),
+        history=bool(await db.scalar(select(C.id).where(history).limit(1))),
+    )
+
+
+async def workflow(db, e, kind, p):
+    valid(p.enabled, "درخواست گواهی در این سایت فعال نیست.")
+    mode = getattr(p, kind)
+    local = await available(db, set(p.hr) - {e.id}, e.site_id)
+    remote = []
+    if mode != "off":
+        dest = await policy(db, p.destination)
+        if dest.enabled:
+            remote = await available(db, set(dest.hr) - {e.id}, p.destination)
+        valid(remote, "مسئول دفتر مرکزی در دسترس نیست.")
+    steps = []
+    for step in p.steps:
+        if step == "unit":
+            manager = await LoanService(db).resolve_unit_manager(e)
+            if (not manager or manager == e.id) and e.id == p.manager:
+                continue
+            valid(
+                manager and manager != e.id,
+                "سرپرست معتبر یافت نشد. با منابع انسانی هماهنگ کنید.",
+            )
+            ids = await available(db, [manager])
+        elif step == "manager":
+            if e.id == p.manager:
+                continue
+            ids = await available(db, [p.manager], e.site_id)
+        elif step == "hr":
+            ids = local
+        elif mode == "required":
+            ids = remote
+        else:
+            continue
+        valid(ids, "یکی از مراحل مسئول فعال ندارد.")
+        steps.append(dict(key=step, ids=ids))
+    if mode == "required":
+        steps.append(dict(key="issueHQ", ids=remote))
+    else:
+        valid(local, "مسئول دیگری برای صدور انتخاب کنید.")
+        steps.append(dict(key="issue", ids=local, remote=remote))
+    return steps
+
+
+async def record(db, u, r, action, note="", decision=False):
+    r.actors = r.route[0]["ids"] if r.route else []
+    r.history = [
+        *r.history,
+        dict(
+            action=action,
+            user=u.id,
+            actor="کاربر " + str(u.id),
+            decision=decision,
+            note=note,
+            time=datetime.now(timezone.utc).isoformat(),
+        ),
+    ]
+    await db.flush()
+    key = "pending" if r.state == "pending" else r.state
+    if key not in DEFAULTS or (action == "transfer" and not r.actors):
+        return
+    if action == "transfer":
+        key = "pending"
+    ids = r.actors if key == "pending" else [r.employee_id]
+    users = list(
+        await db.scalars(
+            select(User.id).where(User.employee_id.in_(ids), User.is_active)
+        )
+    )
+    text = (await policy(db, r.site_id)).messages[key].replace("{id}", str(r.id))
+    await enqueue_event_push(
+        db,
+        users,
+        f"/certificates?id={r.id}",
+        text,
+        event_key=business_event_key("certificate", r.id, len(r.history), key),
+    )
+
+
+@router.post("")
+async def submit(f: Form, db: DB, u: Actor, eid: int | None = None):
+    e = await employee(db, u, eid)
+    info = details(await identity(db, e), f)
+    p = await policy(db, e.site_id)
+    route = await workflow(db, e, f.kind, p)
+    r = C(
+        site_id=e.site_id,
+        employee_id=e.id,
+        info={**info, "numbering": p.numbering},
+        route=route,
+        actors=route[0]["ids"],
+        history=[],
+        state="pending",
+    )
+    db.add(r)
+    await record(db, u, r, "submit")
+    await db.commit()
+    return {"id": r.id}
+
+
+@router.get("")
+async def listing(
+    db: DB,
+    u: Actor,
+    view: Literal["mine", "inbox", "past", "admin"] = "mine",
+    sid: int | None = None,
+    id: int | None = None,
+    page: int = Query(1, ge=1),
+    q: str = Query("", max_length=100),
+):
+    mine = C.employee_id == (u.employee_id or -1)
+    inbox = C.actors.contains([u.employee_id or -1])
+    past = C.history.contains([{"user": u.id, "decision": True}])
+    admin = view == "admin"
+    if admin:
+        require(sid and await scope(db, u, "manage", sid))
+        match = C.site_id == sid
+    elif id:
+        match = or_(mine, inbox, past)
+    else:
+        match = {"mine": mine, "inbox": inbox, "past": past}[view]
+    stmt = select(C).where(match)
+    if id:
+        stmt = stmt.where(C.id == id)
+    if q:
+        stmt = stmt.where(
+            or_(
+                C.info["name"].astext.contains(q, autoescape=True),
+                C.info["code"].astext.contains(q, autoescape=True),
+                C.serial_no.contains(q, autoescape=True),
+            )
+        )
+    rows = list(
+        await db.scalars(stmt.order_by(C.id.desc()).offset((page - 1) * 10).limit(11))
+    )
+    result = []
+    subject_ids = {
+        r.employee_id
+        for r in rows[:10]
+        if r.info["kind"] == "deduction" and (admin or u.employee_id in r.actors)
+    }
+    totals = {}
+    if subject_ids:
+        totals = {
+            (site, eid): n
+            for site, eid, n in await db.execute(
+                select(C.site_id, C.employee_id, func.count())
+                .where(C.employee_id.in_(subject_ids), C.commitment == "active")
+                .group_by(C.site_id, C.employee_id)
+            )
+        }
+    assigned = (
+        {
+            i
+            for r in rows[:10]
+            for step in r.route
+            for i in step["ids"] + step.get("remote", [])
+        }
+        if admin
+        else set()
+    )
+    staff = {}
+    if assigned:
+        staff = {
+            e.id: {
+                "site": e.site_id,
+                "name": f"{e.first_name} {e.last_name} · {e.personnel_code}",
+            }
+            for e in await db.scalars(select(E).where(E.id.in_(assigned)))
+        }
+    for r in rows[:10]:
+        can = u.employee_id in r.actors and u.employee_id != r.employee_id
+        step = r.route[0] if r.route else {}
+        item = dict(
+            id=r.id,
+            info=r.info,
+            state=r.state,
+            serial=r.serial_no,
+            commitment=r.commitment,
+            step=step.get("key"),
+            can=can,
+            refer=bool(step.get("remote")),
+            version=len(r.history),
+            created=r.created_at,
+            mine=u.employee_id == r.employee_id,
+            history=[
+                {k: h[k] for k in ("action", "note", "time", "actor")}
+                for h in r.history
+            ],
+        )
+        if admin:
+            item["assigned"] = {
+                i: staff[i]
+                for s in r.route
+                for i in s["ids"] + s.get("remote", [])
+                if i in staff
+            }
+        if (admin or can) and r.info["kind"] == "deduction":
+            item["active"] = totals.get((r.site_id, r.employee_id), 0)
+        result.append(item)
+    return dict(items=result, more=len(rows) > 10)
+
+
+@router.post("/{rid}/action")
+async def act(rid: int, a: Action, db: DB, u: Actor):
+    r = await db.scalar(select(C).where(C.id == rid).with_for_update())
+    require(r, "درخواست پیدا نشد.", 404)
+    action = a.action
+    note = a.note
+    decision = False
+    if action in ("transfer", "active", "settled", "void"):
+        require(await scope(db, u, "manage", r.site_id))
+    elif action == "resubmit":
+        require(r.employee_id == u.employee_id and r.state == "returned")
+    else:
+        require(u.employee_id in r.actors and u.employee_id != r.employee_id)
+        require(await available(db, [u.employee_id]))
+        decision = True
+    require(
+        len(r.history) == a.version, "درخواست تغییر کرده است. صفحه را تازه کنید.", 409
+    )
+    route = r.route
+    step = route[0]["key"] if route else None
+    if action == "transfer":
+        valid(
+            a.old and a.new and a.old != a.new and a.new != r.employee_id and route,
+            "انتقال امکان‌پذیر نیست.",
+        )
+        old = await db.get(E, a.old)
+        valid(
+            old
+            and await scope(db, u, "manage", old.site_id)
+            and await available(db, [a.new], old.site_id),
+            "مسئول جایگزین باید فعال و متعلق به همان سایت باشد.",
+        )
+        valid(
+            any(a.old in s["ids"] + s.get("remote", []) for s in route),
+            "مسئول قبلی یافت نشد.",
+        )
+
+        def replace(ids):
+            return sorted({a.new if i == a.old else i for i in ids})
+
+        r.route = [
+            {**s, "ids": replace(s["ids"]), "remote": replace(s.get("remote", []))}
+            for s in route
+        ]
+        replacement = await db.get(E, a.new)
+        note = f"{old.first_name} {old.last_name} ← {replacement.first_name} {replacement.last_name}"
+    elif action in ("active", "settled", "void"):
+        valid(
+            r.info["kind"] == "deduction"
+            and r.state in ("issued", "delivered")
+            and (
+                (r.commitment == "active" and action in ("void", "settled"))
+                or (not r.commitment and action in ("active", "void"))
+            ),
+            "تغییر وضعیت مجاز نیست.",
+        )
+        r.commitment = action
+    elif action == "resubmit":
+        valid(a.form, "فرم را تکمیل کنید.")
+        e = await employee(db, u)
+        require(e.site_id == r.site_id)
+        valid(a.form.kind == r.info["kind"], "نوع گواهی را تغییر ندهید.")
+        p = await policy(db, e.site_id)
+        r.info = {**details(await identity(db, e), a.form), "numbering": p.numbering}
+        r.route = await workflow(db, e, a.form.kind, p)
+        r.state = "pending"
+    elif action == "deliver":
+        valid(
+            r.state == "issued" and step == "delivery" and r.commitment != "void",
+            "تحویل مجاز نیست.",
+        )
+        r.state = "delivered"
+        r.route = []
+    else:
+        valid(r.state == "pending", "این درخواست در انتظار اقدام نیست.")
+        if action in ("reject", "return"):
+            valid(note, "دلیل را وارد کنید.")
+            r.state = "rejected" if action == "reject" else "returned"
+            r.route = []
+        elif action == "approve":
+            valid(len(route) > 1, "مرحله تأیید پایان یافته است.")
+            r.route = route[1:]
+        elif action == "refer":
+            valid(step == "issue" and route[0].get("remote"), "ارجاع مجاز نیست.")
+            r.route = [dict(key="issueHQ", ids=route[0]["remote"])]
+        elif action == "issue":
+            valid(step in ("issue", "issueHQ"), "تأییدهای لازم کامل نشده است.")
+            year, m, d = get_current_jalali_date()
+            r.serial_no = (
+                f"{year}/{r.id}" if r.info["numbering"] == "auto" else a.serial
+            )
+            valid(r.serial_no, "شماره گواهی را وارد کنید.")
+            r.info = {**r.info, "issued": f"{year}/{m:02}/{d:02}"}
+            r.route = [dict(key="delivery", ids=route[0]["ids"])]
+            r.state = "issued"
+        else:
+            valid(False, "عملیات نامعتبر است.")
+    try:
+        if action in ("active", "settled", "void") or (
+            action == "transfer" and a.old not in r.actors
+        ):
+            r.history = [
+                *r.history,
+                dict(
+                    action=action,
+                    user=u.id,
+                    actor="کاربر " + str(u.id),
+                    decision=False,
+                    note=note,
+                    time=datetime.now(timezone.utc).isoformat(),
+                ),
+            ]
+            if action == "void":
+                r.route = []
+                r.actors = []
+        else:
+            await record(db, u, r, action, note, decision)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "شماره تکراری یا اطلاعات نامعتبر است.")
+    return {"ok": True}

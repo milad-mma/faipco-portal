@@ -65,6 +65,7 @@ function profileToForm(profile, formSettings) {
     return { marital_status: "", marriage_date: "", separation_date: "", is_head_of_household: null, has_children: null, prior_insurance_days: "", documents: unlinked, members: [] };
   }
   return {
+    employee_father_name: profile.employee_father_name || "",
     marital_status: profile.marital_status || "",
     marriage_date: profile.marriage_date || "",
     separation_date: profile.separation_date || "",
@@ -358,9 +359,11 @@ export default function FamilyPage() {
   }
 
   async function handleSubmit() {
+    if (!form.employee_father_name?.trim()) return setDialog({ severity: "error", text: "نام پدر خود را وارد کنید." });
     setSaving(true);
     try {
       const payload = {
+        employee_father_name: form.employee_father_name?.trim() || "",
         marital_status: form.marital_status || null,
         marriage_date: form.marriage_date || null,
         separation_date: form.separation_date || null,
@@ -481,7 +484,8 @@ export default function FamilyPage() {
       {/* حالت ویرایش */}
       {editing && (
         <>
-          <SectionCard num={1} title="وضعیت تاهل">
+          <SectionCard num={1} title="مشخصات فردی و وضعیت تأهل">
+            <TextField fullWidth required size="small" sx={{ my: 2 }} label="نام پدر شما" value={form.employee_father_name || ""} onChange={(e) => set({ employee_father_name: e.target.value })} inputProps={{ maxLength: 100 }} />
             <RadioGroup row value={form.marital_status} onChange={(e) => setMarital(e.target.value)}>
               {Object.entries(formSettings.marital_statuses).map(([k, v]) => (
                 <FormControlLabel key={k} value={k} control={<Radio />} label={v} />

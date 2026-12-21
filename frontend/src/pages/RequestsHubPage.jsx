@@ -1,3 +1,5 @@
+import {apiClient} from "../api/client";
+import ArticleOutlinedIcon from "@mui/icons-material/ArticleOutlined";
 /**
  * «کارتابل درخواست» پرسنل (مسیر /requests؛ کاشی «کارتابل درخواست» داشبورد شخصی به این‌جا می‌آید). کارت‌ها:
  * - درخواست مرخصی/ماموریت ← /leave-requests (با شمارنده‌ی درخواست‌های منتظر تصمیم همین کاربر؛ اگر ماژول برای سایت
@@ -22,6 +24,7 @@ import { fetchAdvanceInboxCount } from "../api/advances";
 export default function RequestsHubPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [certs,setCerts]=useState(0);
   const leaveDisabled = Boolean(user?.leave_requests_disabled);
   const [pendingLeave, setPendingLeave] = useState(0);
   const [pendingLoans, setPendingLoans] = useState(0);
@@ -30,6 +33,7 @@ export default function RequestsHubPage() {
   const [pendingAdvances, setPendingAdvances] = useState(0);
 
   useEffect(() => {
+    apiClient.get("/certificates/count").then(({data})=>setCerts(data.count)).catch(()=>{});
     fetchPendingLeaveRequestCount()
       .then((data) => setPendingLeave(data?.pending_count || 0))
       .catch(() => {});
@@ -103,6 +107,7 @@ export default function RequestsHubPage() {
             }
           />
         </Grid>
+        <Grid item xs={12} sm={6}><HubCard icon={<ArticleOutlinedIcon />} title="درخواست گواهی" description="گواهی اشتغال به کار، کسر از حقوق و پیگیری صدور" badge={certs} onClick={()=>navigate("/certificates")} /></Grid>
       </Grid>
     </Box>
   );

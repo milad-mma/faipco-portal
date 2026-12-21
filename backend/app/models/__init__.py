@@ -127,3 +127,5 @@ from app.models.office_automation import (  # noqa: F401
 )
 from app.models.profile_photo import ProfilePhotoRequest  # noqa: F401
 from app.models.careers import CareerApplication, CareerPageSetting  # noqa: F401
+
+from app.models.certificate import Policy as CertificatePolicy, Certificate  # noqa: F401

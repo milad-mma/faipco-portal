@@ -218,6 +218,7 @@ class FamilyService:
         return {
             "id": profile.id,
             "status": profile.status,
+            "employee_father_name": profile.employee_father_name,
             "marital_status": profile.marital_status,
             "marriage_date": profile.marriage_date,
             "separation_date": profile.separation_date,
@@ -250,6 +251,7 @@ class FamilyService:
             ]
 
         return {
+            "employee_father_name": profile.employee_father_name,
             "marital_status": profile.marital_status,
             "marriage_date": profile.marriage_date,
             "separation_date": profile.separation_date,
@@ -442,6 +444,9 @@ class FamilyService:
         except rules.FamilyRuleError as e:
             raise FamilyError(str(e)) from e
 
+        father = (payload.get("employee_father_name") or "").strip()
+        if not father or not any(c.isalpha() for c in father):
+            raise FamilyError("نام پدر خود را وارد کنید.")
         profile = profile or await self._get_or_create_shell(employee)
         own_docs = {d.id: d for d in profile.documents}
 
@@ -505,6 +510,7 @@ class FamilyService:
         if stale:
             await self.db.execute(delete(FamilyDocument).where(FamilyDocument.id.in_(stale)))
 
+        profile.employee_father_name = father
         profile.marital_status = normalized["marital_status"]
         profile.marriage_date = normalized["marriage_date"]
         profile.separation_date = normalized["separation_date"]

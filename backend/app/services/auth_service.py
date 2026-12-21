@@ -468,6 +468,7 @@ class AuthService:
             {"loans.policy", "loans.finance", "loans.view"} & set(permission_codes)
         )
         base.can_manage_careers = user.is_superuser or "careers.manage" in permission_codes
+        base.can_admin_certificates = user.is_superuser or bool({"certificates.manage", "certificates.settings"} & set(permission_codes))
         base.can_admin_advances = user.is_superuser or bool(
             {"advances.policy", "advances.finance", "advances.view"} & set(permission_codes)
         )

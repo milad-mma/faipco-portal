@@ -19,6 +19,7 @@ const PERSONNEL_PAGES = {
   "/bank-info": "اطلاعات بانکی",
   "/requests": "کارتابل درخواست",
   "/loans": "درخواست وام",
+  "/certificates": "درخواست گواهی",
   "/advances": "درخواست مساعده",
   "/leave-requests": "درخواست مرخصی/ماموریت",
   "/my-performance": "ارزیابی عملکرد من",

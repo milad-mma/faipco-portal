@@ -42,6 +42,7 @@ const MyVehiclesPage = lazyPage(() => import("./pages/MyVehiclesPage"));
 const InsurancePage = lazyPage(() => import("./pages/InsurancePage"));
 const InsuranceHubPage = lazyPage(() => import("./pages/InsuranceHubPage"));
 const RequestsHubPage = lazyPage(() => import("./pages/RequestsHubPage"));
+const CertificatesPage = lazyPage(() => import("./pages/CertificatesPage"));
 const LoanRequestPage = lazyPage(() => import("./pages/LoanRequestPage"));
 const AdvanceRequestPage = lazyPage(() => import("./pages/AdvanceRequestPage"));
 const AdvancesAdminPage = lazyPage(() => import("./pages/AdvancesAdminPage"));
@@ -536,6 +537,8 @@ export default function App() {
               }
             />
             <Route path="/requests" element={<RequestsHubPage />} />
+            <Route path="/certificates" element={<CertificatesPage />} />
+            <Route path="/certificates/admin" element={<PermissionRoute check={(u)=>u?.can_admin_certificates}><CertificatesPage admin /></PermissionRoute>} />
             <Route path="/loans" element={<LoanRequestPage />} />
             <Route
               path="/loans/admin"

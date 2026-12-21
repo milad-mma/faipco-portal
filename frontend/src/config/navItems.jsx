@@ -131,6 +131,9 @@ export const NAV_ITEMS = [
         badge: (_, counts) => counts.loans,
       },
       {
+        label: "مدیریت گواهی‌ها", path: "/certificates/admin", icon: <AccountBalanceOutlinedIcon />, check: (u) => u?.can_admin_certificates,
+      },
+      {
         label: "مساعده پرسنل",
         path: "/advances/admin",
         icon: <PaymentsOutlinedIcon />,
