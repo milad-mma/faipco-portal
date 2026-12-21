@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { apiClient } from "../api/client";
 
-const modules = /^\/(careers|family|loans|advances|feedback)(\/|$)/;
+const modules = /^\/(careers|family|loans|certificates|advances|feedback)(\/|$)/;
 
 export function useMenuCounts(user, online) {
   const [result, setResult] = useState(null);
   const owner = user?.id;
   const eligible = Boolean(user?.can_manage_careers || user?.can_manage_family || user?.can_reply_feedback
-    || user?.can_admin_loans || user?.can_admin_advances);
+    || user?.can_admin_certificates || user?.can_admin_loans || user?.can_admin_advances);
 
   useEffect(() => {
     if (!owner || !eligible || !online) return;

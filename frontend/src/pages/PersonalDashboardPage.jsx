@@ -43,6 +43,7 @@ import {
   fetchEmployeePhotoThumbnailBlob,
   fetchTodayBirthdays,
 } from "../api/employees";
+import { apiClient } from "../api/client";
 import { fetchPendingLeaveRequestCount } from "../api/leaveRequests";
 import { fetchLoanInboxCount } from "../api/loans";
 import { fetchAdvanceInboxCount } from "../api/advances";
@@ -161,11 +162,12 @@ export default function PersonalDashboardPage() {
   const [photoOpen, setPhotoOpen] = useState(false); // نمایش بزرگ عکس وسط صفحه
   const [pendingLeaveCount, setPendingLeaveCount] = useState(0);
   const [pendingLoanCount, setPendingLoanCount] = useState(0); // ضمانت‌ها و تأییدهای وام منتظر این کاربر
+  const [pendingCertificates, setPendingCertificates] = useState(0);
   const [pendingAdvanceCount, setPendingAdvanceCount] = useState(0); // تأییدهای مساعده منتظر این کاربر
   // شمارنده‌ی کاشی «کارتابل درخواست» = جمع شمارنده‌ی ماژول‌های داخل آن
   const requestsBadge =
     (leaveDisabled ? 0 : pendingLeaveCount) +
-    pendingLoanCount +
+    pendingLoanCount + pendingCertificates +
     pendingAdvanceCount; // تعداد درخواست‌های مرخصی/ماموریت منتظر تصمیم این کاربر
   const [feedbackUnread, setFeedbackUnread] = useState(0); // پیام‌های انتقادات و پیشنهادات کاربر با پاسخ دیده‌نشده
   const [receiptUnread, setReceiptUnread] = useState({ payroll: 0, attendance_card: 0 }); // فیش‌های دیده‌نشده (شمارنده‌ی کارت‌ها)
@@ -212,6 +214,10 @@ export default function PersonalDashboardPage() {
     // شمارنده‌ی کارتابل وام (ضمانت‌ها + تأییدهای مدیر واحد/سایت منتظر این کاربر)
     swr("dashboard:pendingLoanCount", fetchLoanInboxCount, (data) =>
       setPendingLoanCount(data?.count || 0),
+    ).catch(() => {});
+    swr("dashboard:pendingCertificates", () =>
+      apiClient.get("/certificates/count", {params:{summary:true}}).then(r=>r.data),
+      data => setPendingCertificates(data?.count || 0),
     ).catch(() => {});
     swr("dashboard:pendingAdvanceCount", fetchAdvanceInboxCount, (data) =>
       setPendingAdvanceCount(data?.count || 0),

@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from app.core import advance_rules, loan_rules
 from app.core.permission_grants import grants_subquery
 from app.core.site_access import all_site_ids, covers_all_sites
+from app.models.certificate import Certificate
 from app.models.advance import AdvanceRequest
 from app.services.career_access import visible_cases
 from app.models.careers import CareerApplication
@@ -30,6 +31,10 @@ async def pending_menu_counts(db, user):
                    .where(FamilyProfile.status == "pending", Employee.is_active.is_(True))),
         "loans": ("loans.finance", LoanRequest.site_id,
                   select(func.count(LoanRequest.id)).where(LoanRequest.status == loan_rules.STATUS_WAITING_FINANCE)),
+        "certificates": ("certificates.manage", Certificate.site_id,
+                         select(func.count(Certificate.id)).where(
+                             Certificate.state.in_(("pending", "issued")),
+                             Certificate.commitment.is_distinct_from("void"))),
         "advances": ("advances.finance", AdvanceRequest.site_id,
                      select(func.count(AdvanceRequest.id)).where(AdvanceRequest.status.in_(
                          (advance_rules.STATUS_WAITING_FINANCE, advance_rules.STATUS_APPROVED)))),

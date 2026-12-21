@@ -2,7 +2,7 @@
 
 import pytest
 from types import SimpleNamespace as Obj
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException
 from unittest.mock import patch
 from cryptography.fernet import Fernet
@@ -155,3 +155,56 @@ async def test_flow(monkeypatch):
     e.id = 10
     with pytest.raises(HTTPException):
         await c.workflow(None, e, "deduction", p)
+
+
+def test_progress_including_old_requests():
+    r = Obj(
+        history=[{"action": "submit"}, {"action": "approve"}],
+        route=[{"key": "hr"}, {"key": "issue"}],
+        state="pending",
+    )
+    assert [s["role"] for s in c.progress(r)] == [
+        "submit",
+        "approval",
+        "hr",
+        "issue",
+        "delivery",
+    ]
+    r.history.extend(
+        [
+            {"action": "return", "stage": "hr"},
+            {"action": "resubmit"},
+            {"action": "reject", "stage": "unit"},
+        ]
+    )
+    r.state = "rejected"
+    r.route = []
+    assert c.progress(r) == [
+        dict(role="submit", state="done"),
+        dict(role="unit", state="current"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_certificate_gate(monkeypatch):
+    emp = Obj(id=31)
+    monkeypatch.setattr(c, "employee", AsyncMock(return_value=emp))
+    check = AsyncMock(
+        side_effect=c.AccessGateBlocked("ابتدا اطلاعیه‌ها را بخوانید", "unread_notices")
+    )
+    monkeypatch.setattr(c.AccessGateService, "check", check)
+    user = Obj(employee_id=31)
+    form = c.Form(kind="employment", recipient="بانک", reason="تست")
+    with pytest.raises(HTTPException) as exc:
+        await c.submit(form, Mock(), user, 31)
+    assert exc.value.status_code == 403
+    check.assert_awaited_once_with(user, "certificate_request")
+    r = Obj(employee_id=31, state="returned", history=[], route=[])
+    with pytest.raises(HTTPException) as exc:
+        await c.act(
+            9,
+            c.Action(version=0, action="resubmit", form=form),
+            Obj(scalar=AsyncMock(return_value=r)),
+            user,
+        )
+    assert exc.value.status_code == 403

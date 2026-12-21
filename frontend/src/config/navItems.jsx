@@ -132,6 +132,7 @@ export const NAV_ITEMS = [
       },
       {
         label: "مدیریت گواهی‌ها", path: "/certificates/admin", icon: <AccountBalanceOutlinedIcon />, check: (u) => u?.can_admin_certificates,
+        badge: (_, counts) => counts.certificates,
       },
       {
         label: "مساعده پرسنل",

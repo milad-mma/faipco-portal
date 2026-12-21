@@ -17,6 +17,11 @@ from app.models.user import User
 from app.models.family import FamilyProfile
 from app.models.certificate import Policy, Certificate as C
 from app.services.loan_service import LoanService
+from app.services.access_gate_service import (
+    AccessGateBlocked,
+    AccessGateService,
+    FEATURE_CERTIFICATE_REQUEST,
+)
 from app.services.push_dispatch import business_event_key, enqueue_event_push
 
 router = APIRouter()
@@ -237,14 +242,15 @@ async def profile(db: DB, u: Actor, eid: int | None = None):
 
 
 @router.get("/count")
-async def count(db: DB, u: Actor):
+async def count(db: DB, u: Actor, summary: bool = False):
     if not u.employee_id:
         return dict(count=0, history=False)
     inbox = C.actors.contains([u.employee_id])
     history = C.history.contains([{"user": u.id, "decision": True}])
     return dict(
         count=await db.scalar(select(func.count()).select_from(C).where(inbox)),
-        history=bool(await db.scalar(select(C.id).where(history).limit(1))),
+        history=not summary
+        and bool(await db.scalar(select(C.id).where(history).limit(1))),
     )
 
 
@@ -289,7 +295,44 @@ async def workflow(db, e, kind, p):
     return steps
 
 
-async def record(db, u, r, action, note="", decision=False):
+async def check_submission(db, u):
+    try:
+        await AccessGateService(db).check(u, FEATURE_CERTIFICATE_REQUEST)
+    except AccessGateBlocked as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+def progress(r):
+    # Older records only saved actions, not the role at the time of each decision.
+    done = []
+    for event in r.history:
+        action = event["action"]
+        if action in ("submit", "resubmit"):
+            done = [dict(role="submit", state="done")]
+        elif action in ("approve", "issue", "deliver", "refer", "reject", "return"):
+            fallback = {
+                "approve": "approval",
+                "issue": "issue",
+                "deliver": "delivery",
+                "refer": "refer",
+            }.get(action, "approval")
+            role = event.get("stage") or fallback
+            if action == "refer":
+                role = "refer"
+            done.append(
+                dict(
+                    role=role,
+                    state="current" if action in ("reject", "return") else "done",
+                )
+            )
+    for index, step in enumerate(r.route):
+        done.append(dict(role=step["key"], state="current" if not index else "waiting"))
+    if r.state == "pending":
+        done.append(dict(role="delivery", state="waiting"))
+    return done
+
+
+async def record(db, u, r, action, note="", decision=False, stage=None):
     r.actors = r.route[0]["ids"] if r.route else []
     r.history = [
         *r.history,
@@ -298,6 +341,7 @@ async def record(db, u, r, action, note="", decision=False):
             user=u.id,
             actor="کاربر " + str(u.id),
             decision=decision,
+            stage=stage,
             note=note,
             time=datetime.now(timezone.utc).isoformat(),
         ),
@@ -327,6 +371,8 @@ async def record(db, u, r, action, note="", decision=False):
 @router.post("")
 async def submit(f: Form, db: DB, u: Actor, eid: int | None = None):
     e = await employee(db, u, eid)
+    if e.id == u.employee_id:
+        await check_submission(db, u)
     info = details(await identity(db, e), f)
     p = await policy(db, e.site_id)
     route = await workflow(db, e, f.kind, p)
@@ -363,7 +409,7 @@ async def listing(
         require(sid and await scope(db, u, "manage", sid))
         match = C.site_id == sid
     elif id:
-        match = or_(mine, inbox, past)
+        match = {"mine": or_(mine, inbox, past), "inbox": inbox, "past": past}[view]
     else:
         match = {"mine": mine, "inbox": inbox, "past": past}[view]
     stmt = select(C).where(match)
@@ -421,11 +467,12 @@ async def listing(
         item = dict(
             id=r.id,
             info=r.info,
+            progress=progress(r),
             state=r.state,
             serial=r.serial_no,
             commitment=r.commitment,
             step=step.get("key"),
-            can=can,
+            can=can and view != "past",
             refer=bool(step.get("remote")),
             version=len(r.history),
             created=r.created_at,
@@ -506,6 +553,7 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
         )
         r.commitment = action
     elif action == "resubmit":
+        await check_submission(db, u)
         valid(a.form, "فرم را تکمیل کنید.")
         e = await employee(db, u)
         require(e.site_id == r.site_id)
@@ -564,7 +612,7 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
                 r.route = []
                 r.actors = []
         else:
-            await record(db, u, r, action, note, decision)
+            await record(db, u, r, action, note, decision, step)
         await db.commit()
     except IntegrityError:
         await db.rollback()

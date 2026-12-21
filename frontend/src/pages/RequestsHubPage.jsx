@@ -33,7 +33,7 @@ export default function RequestsHubPage() {
   const [pendingAdvances, setPendingAdvances] = useState(0);
 
   useEffect(() => {
-    apiClient.get("/certificates/count").then(({data})=>setCerts(data.count)).catch(()=>{});
+    apiClient.get("/certificates/count",{params:{summary:true}}).then(({data})=>setCerts(data.count)).catch(()=>{});
     fetchPendingLeaveRequestCount()
       .then((data) => setPendingLeave(data?.pending_count || 0))
       .catch(() => {});
@@ -98,7 +98,7 @@ export default function RequestsHubPage() {
                 ? "درخواست وام برای سایت شما فعال نیست؛ ضمانت‌ها و تأییدهای منتظر شما این‌جاست."
                 : "ثبت درخواست وام طبق دستورالعمل سایت شما، پیگیری نوبت و اقساط."
             }
-            disabled={loansDisabled}
+            disabled={loansDisabled && !pendingLoans}
             badge={pendingLoans}
             onClick={() =>
               navigate(
@@ -107,7 +107,7 @@ export default function RequestsHubPage() {
             }
           />
         </Grid>
-        <Grid item xs={12} sm={6}><HubCard icon={<ArticleOutlinedIcon />} title="درخواست گواهی" description="گواهی اشتغال به کار، کسر از حقوق و پیگیری صدور" badge={certs} onClick={()=>navigate("/certificates")} /></Grid>
+        <Grid item xs={12} sm={6}><HubCard icon={<ArticleOutlinedIcon />} title="درخواست گواهی" description="گواهی اشتغال به کار، کسر از حقوق و پیگیری صدور" badge={certs} onClick={()=>navigate(certs ? "/certificates?tab=inbox" : "/certificates")} /></Grid>
       </Grid>
     </Box>
   );

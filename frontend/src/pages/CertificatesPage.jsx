@@ -9,8 +9,8 @@ import {
   Autocomplete,
   MenuItem,
   Alert,
-  Tabs,
-  Tab,
+  useMediaQuery,
+  useTheme,
   Checkbox,
   FormControlLabel,
   Chip,
@@ -21,6 +21,11 @@ import {
   LinearProgress,
 } from "@mui/material";
 import { useSearchParams } from "react-router-dom";
+import { LoanSteps } from "../components/loans/LoanShared";
+import PillTabs from "../components/PillTabs";
+import AccessGateDialog from "../components/AccessGateDialog";
+import { useAccessGateStatus } from "../hooks/useAccessGateStatus";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import BackLink from "../components/BackLink";
 import { apiClient } from "../api/client";
 const api = "/certificates";
@@ -136,7 +141,55 @@ function Identity({ info: i }) {
     </Box>
   );
 }
-function Form({ eid, send, busy, initial }) {
+function Form(props) {
+  return props.eid ? (
+    <CertificateForm {...props} />
+  ) : (
+    <GuardedForm {...props} />
+  );
+}
+
+function GuardedForm(props) {
+  const { status, refresh } = useAccessGateStatus();
+  const gate = status?.blocked_features?.certificate_request;
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    setOpen(Boolean(gate));
+  }, [gate]);
+  return (
+    <>
+      <AccessGateDialog
+        open={open}
+        gate={gate}
+        count={
+          gate === "pending_evaluations"
+            ? status?.pending_evaluations
+            : status?.unread_notices
+        }
+        byPeriod={status?.pending_by_period}
+        onClose={() => setOpen(false)}
+      />
+      {gate ? (
+        <Alert
+          severity="warning"
+          action={<Button onClick={() => setOpen(true)}>مشاهده</Button>}
+        >
+          ابتدا پیش‌نیاز ثبت درخواست را تکمیل کنید.
+        </Alert>
+      ) : (
+        <CertificateForm
+          {...props}
+          send={async (f) => {
+            const current = await refresh();
+            if (!current?.blocked_features?.certificate_request) props.send(f);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function CertificateForm({ eid, send, busy, initial }) {
   const [p, setP] = useState(null),
     [f, setF] = useState(() =>
       Object.fromEntries(
@@ -354,7 +407,33 @@ function Settings({ sid, sites, people, save, busy }) {
     </Stack>
   );
 }
-function Item({ r, people, admin, busy, doAction, open }) {
+function Progress({ r }) {
+  const theme = useTheme();
+  const narrow = useMediaQuery(theme.breakpoints.down("sm"));
+  const titles = {
+    ...steps,
+    submit: "ثبت درخواست",
+    approval: "تأیید",
+    refer: "ارجاع به دفتر مرکزی",
+  };
+  const flow = (r.progress || []).map(({ role, state }, idx) => ({
+    key: role + idx,
+    label: titles[role] || role,
+    state,
+  }));
+  return (
+    <Box sx={{ width: "100%", minWidth: 0 }}>
+      <LoanSteps
+        item={{
+          steps: flow,
+          status: r.state === "returned" ? "rejected" : r.state,
+        }}
+        vertical={narrow || flow.length > 6}
+      />
+    </Box>
+  );
+}
+function Item({ r, people, admin, busy, doAction, open, mine, past }) {
   const [note, setNote] = useState(""),
     [serial, setSerial] = useState(""),
     [old, from] = useState(null),
@@ -402,10 +481,16 @@ function Item({ r, people, admin, busy, doAction, open }) {
     <Accordion
       defaultExpanded={open}
       disableGutters
-      sx={{ borderRadius: 2, overflow: "hidden" }}
+      sx={{
+        borderRadius: 2,
+        overflow: "hidden",
+        "&:before": { display: "none" },
+        border: 1,
+        borderColor: "divider",
+      }}
     >
-      <AccordionSummary>
-        <Stack width="100%" gap={1}>
+      <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+        <Stack width="100%" minWidth={0} gap={1.5}>
           <Stack
             direction="row"
             justifyContent="space-between"
@@ -428,12 +513,15 @@ function Item({ r, people, admin, busy, doAction, open }) {
             />
           </Stack>
           <Typography variant="body2">
-            {i.name} · {i.recipient} · {date(r.created)} ▾
+            {!mine && i.name + " · "}
+            {i.recipient} · {date(r.created)}
           </Typography>
+          {mine && <Progress r={r} />}
         </Stack>
       </AccordionSummary>
       <AccordionDetails>
         <Stack spacing={2} sx={{ overflowWrap: "anywhere" }}>
+          {!mine && <Progress r={r} />}
           <Identity info={i} />
           {i.kind === "deduction" && (
             <Typography>
@@ -453,7 +541,7 @@ function Item({ r, people, admin, busy, doAction, open }) {
               شماره گواهی {r.serial} · تاریخ صدور {i.issued}
             </Typography>
           )}
-          {r.mine && r.state === "returned" && (
+          {!past && r.mine && r.state === "returned" && (
             <Form initial={i} busy={busy} send={(f) => act("resubmit", f)} />
           )}
           {r.can && r.state === "pending" && (
@@ -532,7 +620,15 @@ function Item({ r, people, admin, busy, doAction, open }) {
 export default function CertificatesPage({ admin = false }) {
   const [params, setParams] = useSearchParams(),
     id = Number(params.get("id")) || undefined;
-  const [view, viewAs] = useState(admin ? "admin" : id ? "mine" : "new"),
+  const [view, viewAs] = useState(
+      admin
+        ? "admin"
+        : id
+          ? "mine"
+          : params.get("tab") === "inbox"
+            ? "inbox"
+            : "new",
+    ),
     [sites, setSites] = useState([]),
     [sid, site] = useState(null),
     [people, list] = useState([]),
@@ -551,7 +647,7 @@ export default function CertificatesPage({ admin = false }) {
     viewAs(v);
     go(1);
     rows(null);
-    setParams({});
+    setParams({}, { replace: true });
     filter("");
     search("");
     show(null);
@@ -582,11 +678,15 @@ export default function CertificatesPage({ admin = false }) {
     };
   }, [sid]);
   useEffect(() => {
+    let active = true;
     if (!admin)
       apiClient
         .get(api + "/count")
-        .then((r) => count(r.data))
+        .then((r) => active && count(r.data))
         .catch(fail);
+    return () => {
+      active = false;
+    };
   }, [admin, revision]);
   useEffect(() => {
     let live = true;
@@ -647,7 +747,7 @@ export default function CertificatesPage({ admin = false }) {
       };
   return (
     <Stack spacing={2} sx={{ maxWidth: 900, mx: "auto", pb: 5 }}>
-      <BackLink to={admin ? "/my-dashboard" : "/requests"} />
+      {!admin && <BackLink to="/requests" label="بازگشت به کارتابل درخواست" />}
       <Typography variant="h5" fontWeight={700}>
         {admin ? "مدیریت گواهی‌ها" : "درخواست گواهی"}
       </Typography>
@@ -673,15 +773,11 @@ export default function CertificatesPage({ admin = false }) {
         <Button onClick={() => change("mine")}>بازگشت به درخواست‌ها</Button>
       ) : (
         tabs[view] && (
-          <Tabs
-            variant="scrollable"
+          <PillTabs
+            tabs={Object.entries(tabs).map(([key, label]) => ({ key, label }))}
             value={view}
-            onChange={(_, v) => change(v)}
-          >
-            {Object.entries(tabs).map(([v, label]) => (
-              <Tab value={v} label={label} key={v} />
-            ))}
-          </Tabs>
+            onChange={change}
+          />
         )
       )}
       {msg && (
@@ -767,10 +863,33 @@ export default function CertificatesPage({ admin = false }) {
           key={r.id + "-" + r.version}
           {...{ r, admin, people, busy }}
           open={!!id}
+          mine={r.mine && !admin}
+          past={view === "past"}
           doAction={(rid, a) =>
             write(
               () => apiClient.post(api + "/" + rid + "/action", a),
               "عملیات ثبت شد.",
+              () => {
+                if (
+                  !admin &&
+                  ["approve", "reject", "return", "deliver", "refer"].includes(
+                    a.action,
+                  )
+                ) {
+                  if (id) change("past");
+                  else if (view === "inbox") {
+                    rows((old) =>
+                      old
+                        ? {
+                            ...old,
+                            items: old.items.filter((x) => x.id !== rid),
+                          }
+                        : old,
+                    );
+                    if (data?.items.length === 1 && page > 1) go(page - 1);
+                  }
+                }
+              },
             )
           }
         />

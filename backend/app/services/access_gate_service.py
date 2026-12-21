@@ -29,6 +29,7 @@ from app.services.system_settings_service import SystemSettingsService
 FEATURE_PAYROLL = "payroll_receipt"
 FEATURE_ATTENDANCE_CARD = "attendance_card"
 FEATURE_ATTENDANCE_REPORT = "attendance_report"
+FEATURE_CERTIFICATE_REQUEST = "certificate_request"
 FEATURE_LEAVE_REQUEST = "leave_request"
 FEATURE_EVALUATION_RESULT = "evaluation_result"
 
@@ -37,6 +38,7 @@ ALL_FEATURES = [
     FEATURE_ATTENDANCE_CARD,
     FEATURE_ATTENDANCE_REPORT,
     FEATURE_LEAVE_REQUEST,
+    FEATURE_CERTIFICATE_REQUEST,
     FEATURE_EVALUATION_RESULT,
 ]
 

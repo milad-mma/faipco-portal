@@ -27,6 +27,7 @@ const FEATURE_LABELS = {
   payroll_receipt: "مشاهده فیش حقوقی",
   attendance_card: "مشاهده فیش کارکرد",
   attendance_report: "مشاهده گزارش تردد",
+  certificate_request: "ثبت درخواست گواهی اشتغال به کار و کسر از حقوق",
   leave_request: "ثبت درخواست مرخصی/ماموریت",
   evaluation_result: "مشاهده نتیجه ارزیابی عملکرد",
 };
@@ -46,6 +47,7 @@ const FEATURES = [
   "attendance_card",
   "attendance_report",
   "leave_request",
+  "certificate_request",
   "evaluation_result",
 ];
 
