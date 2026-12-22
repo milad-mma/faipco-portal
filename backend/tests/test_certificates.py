@@ -714,3 +714,77 @@ def test_request_card_limits(data):
 
     with pytest.raises(ValidationError):
         c.Settings(**data)
+
+
+def test_worklist_filters():
+    assert c.work_day("1405/01/01").isoformat() == "2026-03-21T00:00:00+03:30"
+    assert c.work_day("1405/01/01", True).day == 22
+    with pytest.raises(HTTPException):
+        c.work_day("1405/13/33")
+    assert [
+        c.task_group(k)
+        for k in ("manager", "unit", "issueHQ", "receive", "delivery", "voidReview")
+    ] == ["approval", "approval", "issue", "receive", "delivery", "void"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stage,version,status",
+    [
+        ("unit", 0, 409),
+        ("issue", 1, 403),
+        ("delivery", 1, 403),
+        ("receive", 1, 403),
+        ("voidReview", 1, 403),
+        ("manager", 1, 200),
+    ],
+)
+async def test_batch_scope_and_atomicity(monkeypatch, stage, version, status):
+    rows = [
+        Obj(id=i, employee_id=12, state="pending", history=[{}], route=[dict(key=k)])
+        for i, k in enumerate(("unit", stage), 1)
+    ]
+    db = AsyncMock()
+    db.scalars.return_value = rows
+    action = AsyncMock()
+    monkeypatch.setattr(c, "perform_action", action)
+    u = Obj(employee_id=3)
+    payload = c.BatchApproval(
+        items=[dict(id=1, version=1), dict(id=2, version=version)]
+    )
+    if status == 200:
+        assert (await c.batch_approve(payload, db, u))["approved"] == 2
+        assert action.await_count == 2 and all(
+            call.kwargs["commit"] is False for call in action.await_args_list
+        )
+        db.commit.assert_awaited_once()
+        db.reset_mock()
+        action.side_effect = [None, HTTPException(409)]
+        with pytest.raises(HTTPException):
+            await c.batch_approve(payload, db, u)
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await c.batch_approve(payload, db, u)
+        assert exc.value.status_code == status
+        action.assert_not_awaited()
+    db.rollback.assert_awaited_once()
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_duplicate_own_or_missing():
+    db = AsyncMock()
+    u = Obj(employee_id=4)
+    ref = dict(id=1, version=1)
+    with pytest.raises(HTTPException) as err:
+        await c.batch_approve(c.BatchApproval(items=[ref, ref]), db, u)
+    assert err.value.status_code == 400
+    for rows, status in [
+        ([], 409),
+        ([Obj(id=1, state="pending", route=[dict(key="manager")], employee_id=4)], 403),
+    ]:
+        db.scalars.return_value = rows
+        with pytest.raises(HTTPException) as err:
+            await c.batch_approve(c.BatchApproval(items=[ref]), db, u)
+        assert err.value.status_code == status
+    db.commit.assert_not_awaited()

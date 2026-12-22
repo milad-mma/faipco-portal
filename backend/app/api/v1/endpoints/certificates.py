@@ -640,6 +640,283 @@ async def submit(
     return {"id": r.id}
 
 
+def work_day(value, end=False):
+    import jdatetime
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    if not value:
+        return None
+    try:
+        if not re.fullmatch(r"1[34]\d\d/\d\d/\d\d", value):
+            raise ValueError
+        day = jdatetime.date(*map(int, value.split("/"))).togregorian()
+        return datetime.combine(
+            day + timedelta(days=int(end)), datetime.min.time(), ZoneInfo("Asia/Tehran")
+        )
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "تاریخ شمسی معتبر انتخاب کنید.")
+
+
+def task_group(step):
+    if step in ("unit", "manager"):
+        return "approval"
+    return {"delivery": "delivery", "receive": "receive", "voidReview": "void"}.get(
+        step, "issue"
+    )
+
+
+@router.get("/worklist")
+async def worklist(
+    db: DB,
+    u: Actor,
+    view: Literal["inbox", "past"],
+    page: int = Query(1, ge=1, le=1000000),
+    q: str = Query("", max_length=100),
+    kind: Literal["employment", "deduction"] | None = None,
+    group: Literal["approval", "issue", "receive", "delivery", "void"] | None = None,
+    sid: int | None = None,
+    state: (
+        Literal[
+            "pending",
+            "issued",
+            "delivered",
+            "returned",
+            "rejected",
+            "transit",
+            "voided",
+            "void_pending",
+        ]
+        | None
+    ) = None,
+    action: (
+        Literal[
+            "approve",
+            "reject",
+            "return",
+            "issue",
+            "refer",
+            "receive",
+            "deliver",
+            "approve_void",
+            "deny_void",
+        ]
+        | None
+    ) = None,
+    since: str | None = None,
+    until: str | None = None,
+    delivery_code: str | None = Query(None, max_length=64),
+):
+    from sqlalchemy import column, DateTime, cast, true, case
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    past = view == "past"
+    eid = u.employee_id or -1
+    start, stop = work_day(since), work_day(until, True)
+    valid(not start or not stop or start < stop, "بازه تاریخ نامعتبر است.")
+    valid(not past or not (group or delivery_code), "فیلتر کارتابل نامعتبر است.")
+    valid(past or not (action or start or stop or state), "فیلتر سوابق نامعتبر است.")
+    scope_clause = (
+        C.history.contains([{"user": u.id, "decision": True}])
+        if past
+        else inbox_condition(eid)
+    )
+    # Scope is identical to the detail API. Only site names within this scope may be listed.
+    role = C.route[0]["key"].astext
+    current_state = case((C.commitment == "void", "voided"), else_=C.state)
+    criteria = []
+    digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    code = C.info["code"].astext
+    if delivery_code is not None:
+        exact = delivery_code.strip().translate(digits)
+        valid(exact and group == "delivery", "کد پرسنلی را برای تحویل وارد کنید.")
+        criteria.append(code == exact)
+    elif q.strip():
+        term = q.strip().translate(digits)
+        criteria.append(
+            or_(
+                code.contains(term, autoescape=True),
+                func.translate(C.info["name"].astext, "يك", "یک").contains(
+                    term.translate(str.maketrans("يك", "یک")), autoescape=True
+                ),
+            )
+        )
+    if kind:
+        criteria.append(C.info["kind"].astext == kind)
+    if state:
+        criteria.append(current_state == state)
+    if sid is not None:
+        criteria.append(C.site_id == sid)
+    # One row per request. With history filters, show the latest matching decision.
+    events = (
+        func.jsonb_array_elements(C.history)
+        .table_valued(column("ev", JSONB), with_ordinality="seq")
+        .render_derived()
+    )
+    ev = events.c.ev
+    instant = cast(ev["time"].astext, DateTime(timezone=True))
+    latest = (
+        select(instant.label("at"), ev["action"].astext.label("action"))
+        .select_from(events)
+        .correlate(C)
+    )
+    if past:
+        latest = latest.where(ev.contains({"user": u.id, "decision": True}))
+        if action:
+            latest = latest.where(ev["action"].astext == action)
+        if start:
+            latest = latest.where(instant >= start)
+        if stop:
+            latest = latest.where(instant < stop)
+    else:
+        latest = latest.where(
+            ev["action"].astext.notin_(["active", "settled"]),
+            ev["future_only"].astext.is_distinct_from("true"),
+        )
+    last = latest.order_by(events.c.seq.desc()).limit(1).lateral()
+    # Grouped totals do not load descriptions, full history, recipient identities or attachments.
+    base = (
+        select(
+            C.site_id,
+            Site.name,
+            role.label("role"),
+            func.count().filter(*criteria).label("amount"),
+        )
+        .select_from(C)
+        .join(Site, Site.id == C.site_id)
+        .where(scope_clause, C.state != "withdrawn")
+    )
+    if past and (action or start or stop):
+        base = base.outerjoin(last, true()).where(last.c.action.is_not(None))
+    meta = (await db.execute(base.group_by(C.site_id, Site.name, role))).all()
+    counts = {k: 0 for k in ("approval", "issue", "receive", "delivery", "void")}
+    sites = {}
+    hr = False
+    for site, name, step, amount in meta:
+        sites[site] = name
+        bucket = task_group(step)
+        counts[bucket] += amount
+        hr |= bucket != "approval"
+    total = counts[group] if group else sum(counts.values())
+    result = dict(
+        items=[],
+        page_size=10,
+        total=total,
+        counts=counts,
+        sites=[dict(id=k, name=v) for k, v in sorted(sites.items())],
+        hr=hr,
+    )
+    if not total or (page - 1) * 10 >= total:
+        return result
+    at = func.coalesce(last.c.at, C.created_at)
+    stmt = (
+        select(
+            C.id,
+            C.site_id,
+            C.created_at.label("created"),
+            (C.employee_id == eid).label("own"),
+            C.info["name"].astext.label("name"),
+            code.label("code"),
+            C.info["unit"].astext.label("unit"),
+            C.info["recipient"].astext.label("recipient"),
+            C.info["kind"].astext.label("kind"),
+            C.info["guarantee"].as_boolean().label("guarantee"),
+            current_state.label("state"),
+            role.label("step"),
+            func.jsonb_array_length(C.history).label("version"),
+            at.label("at"),
+            last.c.action.label("action"),
+            C.route[0]["mandatory_referral"].as_boolean().label("mandatory"),
+        )
+        .select_from(C)
+        .join(last, true(), isouter=not past)
+        .where(scope_clause, C.state != "withdrawn", *criteria)
+    )
+    if group:
+        keys = {
+            "approval": ["unit", "manager"],
+            "issue": ["issue", "issueHQ", "hr", "hq"],
+            "receive": ["receive"],
+            "delivery": ["delivery"],
+            "void": ["voidReview"],
+        }
+        stmt = stmt.where(role.in_(keys[group]))
+    order = (at.desc(), C.id.desc()) if past else (at.asc(), C.id.asc())
+    rows = (
+        await db.execute(stmt.order_by(*order).offset((page - 1) * 10).limit(10))
+    ).mappings()
+    for entry in rows:
+        row = dict(entry)
+        own = row.pop("own")
+        row["site_name"] = sites.get(row["site_id"], "")
+        row["batch"] = (
+            not past
+            and not own
+            and row["state"] == "pending"
+            and row["step"] in ("unit", "manager")
+        )
+        if not past:
+            row["days"] = max(0, (datetime.now(timezone.utc) - row["at"]).days)
+            row.pop("action")
+        result["items"].append(row)
+    return result
+
+
+class ApprovalRef(Input):
+    id: int = Field(gt=0)
+    version: int = Field(ge=0)
+
+
+class BatchApproval(Input):
+    items: list[ApprovalRef] = Field(min_length=1, max_length=10)
+    note: str = Field(default="", max_length=1000)
+
+
+@router.post("/batch-approve")
+async def batch_approve(payload: BatchApproval, db: DB, u: Actor):
+    versions = {item.id: item.version for item in payload.items}
+    valid(len(versions) == len(payload.items), "درخواست تکراری انتخاب شده است.")
+    require(u.employee_id)
+    try:
+        locked = list(
+            await db.scalars(
+                select(C)
+                .where(C.id.in_(versions), inbox_condition(u.employee_id))
+                .order_by(C.id)
+                .with_for_update()
+            )
+        )
+        require(
+            len(locked) == len(versions),
+            "کارتابل تغییر کرده است. فهرست را دوباره بررسی کنید.",
+            409,
+        )
+        for r in locked:
+            require(
+                r.state == "pending"
+                and r.route
+                and r.route[0]["key"] in ("unit", "manager")
+                and r.employee_id != u.employee_id,
+                "فقط تأیید سرپرست یا مدیر سایت به‌صورت گروهی مجاز است.",
+            )
+            require(
+                len(r.history) == versions[r.id], "وضعیت درخواست تغییر کرده است.", 409
+            )
+        for r in locked:
+            await perform_action(
+                r,
+                Action(action="approve", version=versions[r.id], note=payload.note),
+                db,
+                u,
+                commit=False,
+            )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return {"approved": len(locked)}
+
+
 @router.get("")
 async def listing(
     db: DB,
@@ -960,6 +1237,10 @@ async def home_hr(db, r, review=False):
 async def act(rid: int, a: Action, db: DB, u: Actor):
     r = await db.scalar(select(C).where(C.id == rid).with_for_update())
     require(r, "درخواست پیدا نشد.", 404)
+    return await perform_action(r, a, db, u, commit=True)
+
+
+async def perform_action(r, a, db, u, *, commit):
     action = a.action
     note = a.note
     decision = False
@@ -1213,6 +1494,7 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
                     user=u.id,
                     actor=await actor_name(db, u),
                     decision=False,
+                    future_only=action == "transfer",
                     note=note,
                     time=datetime.now(timezone.utc).isoformat(),
                 ),
@@ -1221,7 +1503,8 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
             if action == "void":
                 r.route = []
             await record(db, u, r, action, note, decision, step, a.new)
-        await db.commit()
+        if commit:
+            await db.commit()
     except IntegrityError:
         await db.rollback()
         raise HTTPException(409, "اطلاعات درخواست معتبر نیست.")

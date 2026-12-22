@@ -1,3 +1,4 @@
+import CertificateWorklist from "../components/CertificateWorklist";
 import NotificationTemplatesEditor from "../components/NotificationTemplatesEditor";
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import { useRef, useCallback, useEffect, useState } from "react";
@@ -56,7 +57,8 @@ import { apiClient } from "../api/client";
 const api = "/certificates";
 const cardDefaults = {
   request_title: "گواهی اشتغال به کار و کسر از حقوق",
-  request_guide: "پس از اعلام آمادگی، گواهی را حضوری از منابع انسانی محل کارتان دریافت کنید.",
+  request_guide:
+    "پس از اعلام آمادگی، گواهی را حضوری از منابع انسانی محل کارتان دریافت کنید.",
 };
 const kinds = {
   employment: "گواهی اشتغال به کار",
@@ -481,11 +483,11 @@ function Settings({ sid, sites, people, save, busy }) {
   if (err) return <Alert severity="error">{err}</Alert>;
   if (!p) return <LinearProgress />;
   const update = (patch) => set({ ...p, ...patch });
-  const movable = p.steps.filter(k => ["unit","manager"].includes(k));
+  const movable = p.steps.filter((k) => ["unit", "manager"].includes(k));
   function move(i, d) {
     const a = [...movable];
     a.splice(i + d, 0, ...a.splice(i, 1));
-    update({ steps: [...a,...p.steps.filter(k=>!movable.includes(k))] });
+    update({ steps: [...a, ...p.steps.filter((k) => !movable.includes(k))] });
   }
   return (
     <Stack spacing={2.5} sx={{ maxWidth: 720 }}>
@@ -513,23 +515,29 @@ function Settings({ sid, sites, people, save, busy }) {
       />
       <Typography fontWeight="bold">ترتیب تأییدها برای هر دو گواهی</Typography>
       <Typography variant="body2" color="text.secondary">
-        پس از تأییدهای فعال سرپرست و مدیر سایت، منابع انسانی در یک اقدام درخواست را تأیید و گواهی را صادر می‌کند یا به دفتر مرکزی ارجاع می‌دهد.
+        پس از تأییدهای فعال سرپرست و مدیر سایت، منابع انسانی در یک اقدام درخواست
+        را تأیید و گواهی را صادر می‌کند یا به دفتر مرکزی ارجاع می‌دهد.
       </Typography>
       {[
         ...movable,
         ...["unit", "manager"].filter((k) => !p.steps.includes(k)),
         "hq",
-        ...(p.steps.includes("hq") && [p.employment,p.deduction].includes("required") ? ["hr"] : []),
+        ...(p.steps.includes("hq") &&
+        [p.employment, p.deduction].includes("required")
+          ? ["hr"]
+          : []),
       ].map((k, i) => (
         <Stack direction="row" alignItems="center" key={k}>
           <FormControlLabel
             sx={{ flex: 1 }}
             label={
-              k === "hr" ? "تأیید و ارجاع توسط منابع انسانی مبدأ در حالت اجباری" :
-              k === "hq" ? "امکان ارجاع به دفتر مرکزی" :
-              stageNames({ site_name: sites.find((x) => x.id === sid)?.name })[
-                k
-              ]
+              k === "hr"
+                ? "تأیید و ارجاع توسط منابع انسانی مبدأ در حالت اجباری"
+                : k === "hq"
+                  ? "امکان ارجاع به دفتر مرکزی"
+                  : stageNames({
+                      site_name: sites.find((x) => x.id === sid)?.name,
+                    })[k]
             }
             control={
               <Switch
@@ -583,7 +591,10 @@ function Settings({ sid, sites, people, save, busy }) {
             />
           ))}
           <Alert severity="info">
-            در حالت اختیاری، منابع انسانی مبدأ می‌تواند گواهی را صادر کند یا به دفتر مرکزی ارجاع دهد. در حالت اجباری فقط دفتر مرکزی صادر می‌کند. اگر تأیید مبدأ غیرفعال باشد یا تنها مسئول مبدأ خود متقاضی باشد، درخواست پس از تأییدهای مدیریتی مستقیم به دفتر مرکزی می‌رود.
+            در حالت اختیاری، منابع انسانی مبدأ می‌تواند گواهی را صادر کند یا به
+            دفتر مرکزی ارجاع دهد. در حالت اجباری فقط دفتر مرکزی صادر می‌کند. اگر
+            تأیید مبدأ غیرفعال باشد یا تنها مسئول مبدأ خود متقاضی باشد، درخواست
+            پس از تأییدهای مدیریتی مستقیم به دفتر مرکزی می‌رود.
           </Alert>
         </>
       )}
@@ -671,7 +682,10 @@ function stageNames(r) {
   return {
     ...steps,
     hr,
-    issue: (r.state==="pending" && r.refer ? "تأیید و صدور یا ارجاع توسط " : "تأیید و صدور نهایی توسط ") + hr,
+    issue:
+      (r.state === "pending" && r.refer
+        ? "تأیید و صدور یا ارجاع توسط "
+        : "تأیید و صدور نهایی توسط ") + hr,
     issueHQ: "تأیید و صدور نهایی در دفتر مرکزی",
     receive: "دریافت نسخه فیزیکی توسط " + hr,
     delivery: "تحویل توسط " + hr,
@@ -704,9 +718,11 @@ function present(r) {
         : r.redirectable
           ? "نیازمند ارجاع به سایت مبدأ"
           : r.state === "pending"
-            ? r.mandatory_referral ? "در انتظار تأیید و ارجاع به دفتر مرکزی" : "در انتظار " +
-              (["issue", "issueHQ"].includes(r.step) ? "" : "تأیید ") +
-              names[r.step]
+            ? r.mandatory_referral
+              ? "در انتظار تأیید و ارجاع به دفتر مرکزی"
+              : "در انتظار " +
+                (["issue", "issueHQ"].includes(r.step) ? "" : "تأیید ") +
+                names[r.step]
             : r.state === "transit" || r.state === "void_pending"
               ? "در انتظار " + names[r.step]
               : labels[r.state],
@@ -762,7 +778,8 @@ function actionAllowed(r, d) {
   if (!r) return false;
   const k = d.k;
   if (k === "withdraw") return r.mine && r.withdrawable;
-  if (k === "request_void") return r.mine && ["pending","returned"].includes(r.state) && r.voidable;
+  if (k === "request_void")
+    return r.mine && ["pending", "returned"].includes(r.state) && r.voidable;
   if (k === "transfer") return !!r.assigned?.[d.old] && !r.mine;
   if (k === "redirect") return r.redirectable && !r.mine;
   if (["active", "settled", "void"].includes(k))
@@ -775,7 +792,8 @@ function actionAllowed(r, d) {
     (k !== "refer" || r.refer || r.mandatory_referral)
   );
 }
-const eventLabel = (e) => (e.combined ? actionLabels : labels)[e.action] || "به‌روزرسانی درخواست";
+const eventLabel = (e) =>
+  (e.combined ? actionLabels : labels)[e.action] || "به‌روزرسانی درخواست";
 function RequestCard({
   r,
   personal,
@@ -1003,7 +1021,9 @@ function RequestCard({
             )}
           {!compact && r.can && r.state === "pending" && (
             <>
-              {action(r.mandatory_referral ? "refer" : issuing ? "issue" : "approve")}
+              {action(
+                r.mandatory_referral ? "refer" : issuing ? "issue" : "approve",
+              )}
               {!own && action("reject", "outlined", "error")}
               {!own && action("return", "outlined", "warning")}
               {r.refer && !r.mandatory_referral && action("refer", "outlined")}
@@ -1017,11 +1037,13 @@ function RequestCard({
           {own &&
             !admin &&
             !past &&
-            ["pending","returned"].includes(r.state) && r.voidable &&
+            ["pending", "returned"].includes(r.state) &&
+            r.voidable &&
             action("request_void", "outlined", "warning")}
           {!compact && r.can && r.state === "void_pending" && (
             <>
-              {r.can_approve_void !== false && action("approve_void", "contained", "error")}
+              {r.can_approve_void !== false &&
+                action("approve_void", "contained", "error")}
               {action("deny_void", "outlined")}
             </>
           )}
@@ -1257,6 +1279,7 @@ export default function CertificatesPage({ admin = false }) {
           ? "past"
           : "inbox"
         : "mine";
+  const work = !admin && !id && ["past", "inbox"].includes(view);
   const mine = !admin && !id && view === "mine";
   const fail = (e) => setError(errorText(e));
   function change(v, force = false) {
@@ -1329,7 +1352,8 @@ export default function CertificatesPage({ admin = false }) {
     let live = true;
     rows(null);
     setListError("");
-    if (view === "settings" || view === "notify" || (admin && !sid)) return;
+    if (work || view === "settings" || view === "notify" || (admin && !sid))
+      return;
     apiClient
       .get(api, {
         params: {
@@ -1361,7 +1385,7 @@ export default function CertificatesPage({ admin = false }) {
     return () => {
       live = false;
     };
-  }, [id, view, page, sid, q, revision, admin, status, kind, listRetry]);
+  }, [work, id, view, page, sid, q, revision, admin, status, kind, listRetry]);
   async function write(fn, text, after) {
     if (busy) return;
     lock(true);
@@ -1491,7 +1515,7 @@ export default function CertificatesPage({ admin = false }) {
   return (
     <Box
       ref={container}
-      sx={admin ? { minWidth: 0 } : { maxWidth: 900, mx: "auto" }}
+      sx={admin ? { minWidth: 0 } : { maxWidth: work ? 1320 : 900, mx: "auto" }}
     >
       {!admin && <BackLink to="/requests" label="بازگشت به کارتابل درخواست" />}
       <Typography variant="h5" fontWeight={700} sx={{ mb: 2 }}>
@@ -1594,8 +1618,8 @@ export default function CertificatesPage({ admin = false }) {
                 {
                   key: "inbox",
                   label: inbox.count
-                    ? "در انتظار شما (" + fa(inbox.count) + ")"
-                    : "در انتظار شما",
+                    ? "در انتظار تأیید (" + fa(inbox.count) + ")"
+                    : "در انتظار تأیید",
                 },
                 { key: "past", label: "سوابق اقدام" },
               ]}
@@ -1603,162 +1627,195 @@ export default function CertificatesPage({ admin = false }) {
               onChange={change}
             />
           )}
-          {admin && s?.manage && (
-            <Stack
-              component="form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                go(1);
-                filter(query);
+          {work ? (
+            <CertificateWorklist
+              key={view}
+              view={view}
+              revision={revision}
+              busy={busy}
+              labels={labels}
+              kinds={kinds}
+              errorText={errorText}
+              renderDetail={(r) => (
+                <RequestCard {...props} detail r={r} personal={r.mine} />
+              )}
+              onSuccess={(n) => {
+                show({
+                  severity: "success",
+                  text: fa(n) + " درخواست تأیید شد.",
+                });
+                reload((x) => x + 1);
               }}
-              direction="row"
-              flexWrap="wrap"
-              alignItems="center"
-              gap={1}
-            >
-              <TextField
-                size="small"
-                label="نام یا کد پرسنلی"
-                value={query}
-                onChange={(e) => search(e.target.value)}
-                sx={{ minWidth: 180, flex: small ? "1 1 100%" : "0 1 auto" }}
-              />
-              <TextField
-                select
-                size="small"
-                sx={{ minWidth: 155, flex: small ? "1 1 100%" : "0 1 auto" }}
-                label="وضعیت"
-                value={status}
-                onChange={(e) => {
-                  go(1);
-                  setStatus(e.target.value);
-                }}
-              >
-                {Object.entries({
-                  "": "همه",
-                  pending: "در انتظار تأیید",
-                  issue: "در انتظار صدور",
-                  transit: "منتظر دریافت",
-                  issued: "آماده تحویل",
-                  returned: "نیازمند اصلاح",
-                  void_pending: "درخواست ابطال",
-                  closed: "پایان‌یافته",
-                }).map(([v, t]) => (
-                  <MenuItem key={v} value={v}>
-                    {t}
-                  </MenuItem>
-                ))}
-              </TextField>
-              <TextField
-                select
-                size="small"
-                sx={{ minWidth: 155, flex: small ? "1 1 100%" : "0 1 auto" }}
-                label="نوع گواهی"
-                value={kind}
-                onChange={(e) => {
-                  go(1);
-                  setKind(e.target.value);
-                }}
-              >
-                {Object.entries({ "": "همه", ...kinds }).map(([v, t]) => (
-                  <MenuItem key={v} value={v}>
-                    {t}
-                  </MenuItem>
-                ))}
-              </TextField>
-              <Button type="submit" variant="outlined">
-                جست‌وجو
-              </Button>
-              <Box sx={{ flex: 1 }} />
-              <Button
-                variant="contained"
-                onClick={() => setRequest({ manual: true })}
-              >
-                ثبت دستی گواهی
-              </Button>
-            </Stack>
-          )}
-          {listError && (
-            <Alert
-              severity="error"
-              action={
-                <Button onClick={() => retryList((x) => x + 1)}>
-                  تلاش مجدد
-                </Button>
-              }
-            >
-              {listError}
-            </Alert>
-          )}
-          {!data && !listError && !error && (!admin || !sites || sid) && (
-            <CircularProgress />
-          )}
-          {data && !data.items.length && (
-            <Alert severity="info">
-              {mine
-                ? "هنوز درخواستی ثبت نشده است."
-                : view === "inbox"
-                  ? "درخواستی در انتظار تصمیم شما نیست."
-                  : "درخواستی برای نمایش وجود ندارد."}
-            </Alert>
-          )}
-          {data && admin && !cards && data.items.length > 0 ? (
-            <AdminTable items={data.items} openDetail={openDetail} />
+            />
           ) : (
-            data?.items.map((r) => (
-              <RequestCard
-                key={r.id + "-" + r.version}
-                {...props}
-                r={r}
-                detail={!!id}
-                personal={r.mine && !admin}
-              />
-            ))
-          )}
-          {data &&
-            data.total > data.page_size &&
-            (small ? (
-              <Stack
-                direction="row"
-                justifyContent="center"
-                alignItems="center"
-                gap={1}
-              >
-                <Button disabled={page === 1} onClick={() => go(page - 1)}>
-                  قبلی
-                </Button>
-                <Typography>
-                  {fa(page)} از {fa(Math.ceil(data.total / data.page_size))}
-                </Typography>
-                <Button disabled={!data.more} onClick={() => go(page + 1)}>
-                  بعدی
-                </Button>
-              </Stack>
-            ) : admin ? (
-              <TablePagination
-                component="div"
-                count={data.total}
-                page={page - 1}
-                rowsPerPage={data.page_size}
-                rowsPerPageOptions={[data.page_size]}
-                onPageChange={(_, v) => go(v + 1)}
-              />
-            ) : (
-              <Pagination
-                sx={{ alignSelf: "center" }}
-                page={page}
-                count={Math.ceil(data.total / data.page_size)}
-                color="primary"
-                siblingCount={0}
-                renderItem={(item) => (
-                  <PaginationItem
-                    {...item}
-                    page={item.page == null ? null : fa(item.page)}
+            <>
+              {admin && s?.manage && (
+                <Stack
+                  component="form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    go(1);
+                    filter(query);
+                  }}
+                  direction="row"
+                  flexWrap="wrap"
+                  alignItems="center"
+                  gap={1}
+                >
+                  <TextField
+                    size="small"
+                    label="نام یا کد پرسنلی"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                    sx={{
+                      minWidth: 180,
+                      flex: small ? "1 1 100%" : "0 1 auto",
+                    }}
                   />
-                )}
-                onChange={(_, v) => go(v)}
-              />
-            ))}
+                  <TextField
+                    select
+                    size="small"
+                    sx={{
+                      minWidth: 155,
+                      flex: small ? "1 1 100%" : "0 1 auto",
+                    }}
+                    label="وضعیت"
+                    value={status}
+                    onChange={(e) => {
+                      go(1);
+                      setStatus(e.target.value);
+                    }}
+                  >
+                    {Object.entries({
+                      "": "همه",
+                      pending: "در انتظار تأیید",
+                      issue: "در انتظار صدور",
+                      transit: "منتظر دریافت",
+                      issued: "آماده تحویل",
+                      returned: "نیازمند اصلاح",
+                      void_pending: "درخواست ابطال",
+                      closed: "پایان‌یافته",
+                    }).map(([v, t]) => (
+                      <MenuItem key={v} value={v}>
+                        {t}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField
+                    select
+                    size="small"
+                    sx={{
+                      minWidth: 155,
+                      flex: small ? "1 1 100%" : "0 1 auto",
+                    }}
+                    label="نوع گواهی"
+                    value={kind}
+                    onChange={(e) => {
+                      go(1);
+                      setKind(e.target.value);
+                    }}
+                  >
+                    {Object.entries({ "": "همه", ...kinds }).map(([v, t]) => (
+                      <MenuItem key={v} value={v}>
+                        {t}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <Button type="submit" variant="outlined">
+                    جست‌وجو
+                  </Button>
+                  <Box sx={{ flex: 1 }} />
+                  <Button
+                    variant="contained"
+                    onClick={() => setRequest({ manual: true })}
+                  >
+                    ثبت دستی گواهی
+                  </Button>
+                </Stack>
+              )}
+              {listError && (
+                <Alert
+                  severity="error"
+                  action={
+                    <Button onClick={() => retryList((x) => x + 1)}>
+                      تلاش مجدد
+                    </Button>
+                  }
+                >
+                  {listError}
+                </Alert>
+              )}
+              {!data && !listError && !error && (!admin || !sites || sid) && (
+                <CircularProgress />
+              )}
+              {data && !data.items.length && (
+                <Alert severity="info">
+                  {mine
+                    ? "هنوز درخواستی ثبت نشده است."
+                    : view === "inbox"
+                      ? "درخواستی در انتظار تصمیم شما نیست."
+                      : "درخواستی برای نمایش وجود ندارد."}
+                </Alert>
+              )}
+              {data && admin && !cards && data.items.length > 0 ? (
+                <AdminTable items={data.items} openDetail={openDetail} />
+              ) : (
+                data?.items.map((r) => (
+                  <RequestCard
+                    key={r.id + "-" + r.version}
+                    {...props}
+                    r={r}
+                    detail={!!id}
+                    personal={r.mine && !admin}
+                  />
+                ))
+              )}
+              {data &&
+                data.total > data.page_size &&
+                (small ? (
+                  <Stack
+                    direction="row"
+                    justifyContent="center"
+                    alignItems="center"
+                    gap={1}
+                  >
+                    <Button disabled={page === 1} onClick={() => go(page - 1)}>
+                      قبلی
+                    </Button>
+                    <Typography>
+                      {fa(page)} از {fa(Math.ceil(data.total / data.page_size))}
+                    </Typography>
+                    <Button disabled={!data.more} onClick={() => go(page + 1)}>
+                      بعدی
+                    </Button>
+                  </Stack>
+                ) : admin ? (
+                  <TablePagination
+                    component="div"
+                    count={data.total}
+                    page={page - 1}
+                    rowsPerPage={data.page_size}
+                    rowsPerPageOptions={[data.page_size]}
+                    onPageChange={(_, v) => go(v + 1)}
+                  />
+                ) : (
+                  <Pagination
+                    sx={{ alignSelf: "center" }}
+                    page={page}
+                    count={Math.ceil(data.total / data.page_size)}
+                    color="primary"
+                    siblingCount={0}
+                    renderItem={(item) => (
+                      <PaginationItem
+                        {...item}
+                        page={item.page == null ? null : fa(item.page)}
+                      />
+                    )}
+                    onChange={(_, v) => go(v)}
+                  />
+                ))}
+            </>
+          )}
         </Stack>
       )}
       {detail && (

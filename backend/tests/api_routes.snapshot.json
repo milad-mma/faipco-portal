@@ -1,5 +1,5 @@
 {
-  "count": 613,
+  "count": 615,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -138,6 +138,7 @@
     "GET /api/v1/certificates/settings/{sid}",
     "GET /api/v1/certificates/settings/{sid}/notification-templates",
     "GET /api/v1/certificates/sites",
+    "GET /api/v1/certificates/worklist",
     "GET /api/v1/dashboard/operations",
     "GET /api/v1/dashboard/site-stats",
     "GET /api/v1/departments",
@@ -398,6 +399,7 @@
     "POST /api/v1/careers/forms",
     "POST /api/v1/careers/openings",
     "POST /api/v1/certificates",
+    "POST /api/v1/certificates/batch-approve",
     "POST /api/v1/certificates/{rid}/action",
     "POST /api/v1/departments",
     "POST /api/v1/employees",
