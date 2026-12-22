@@ -1,3 +1,5 @@
+> سند تاریخی است. برای رفتار فعلی به [راهنمای انتشار خودکار](pwa.md) مراجعه کنید.
+
 # FAIPCO PWA release notifications — v7 (test-server release)
 
 ## Scope

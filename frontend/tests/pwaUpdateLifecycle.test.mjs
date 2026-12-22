@@ -1,236 +1,79 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-
-const raw = readFileSync(fileURLToPath(new URL('../src/utils/serviceWorker.js', import.meta.url)), 'utf8');
-
-function setup({ waiting = true, registrationExists = true, updateOnRequest = false } = {}) {
-  const source = raw
-    .replace(/\bexport (const|async function|function)\b/g, '$1')
-    .replace(/12 \* 1000/g, '45')
-    .concat('\n;globalThis.testAPI = { applyPendingUpdate, registerServiceWorker, onReleasePublished, onCacheRefreshPublished, consumeAppliedUpdateReceipt, isPortalUpdateActive, setPortalUpdateActivity };');
-
-  const worker = new EventTarget();
-  worker.state = 'installed';
-  worker.postMessage = () => {};
-  const sw = new EventTarget();
-  sw.controller = {};
-  sw.register = async () => registration;
-  sw.getRegistration = async () => registrationExists ? registration : undefined;
-  const registration = new EventTarget();
-  registration.waiting = waiting ? worker : null;
-  registration.installing = null;
-  let updateCalls = 0;
-  registration.update = async () => {
-    updateCalls++;
-    if (updateOnRequest) {
-      registration.installing = worker;
-      registration.dispatchEvent(new Event('updatefound'));
-      queueMicrotask(() => {
-        registration.waiting = worker;
-        worker.dispatchEvent(new Event('statechange'));
-      });
-    }
+const raw = readFileSync(new URL('../src/utils/serviceWorker.js', import.meta.url), 'utf8');
+const flush = () => new Promise(resolve => setImmediate(resolve));
+function setup({fail=false}={}) {
+  let checks=0, attempts=0, receipts=0;
+  const sw = new EventTarget(), window = new EventTarget(), document = new EventTarget();
+  const navigator = {serviceWorker:sw, onLine:true};
+  const registration = {active:{postMessage(msg){ if(msg.type==="FLUSH_PUSH_RECEIPTS") receipts++; }},
+    update:async()=>{checks++;}};
+  sw.register=async(path,options)=>{
+    attempts++;
+    assert.equal(path,"/sw.js");assert.equal(options.updateViaCache,"none");
+    if (fail && attempts===1) throw Error("offline");
+    return registration;
   };
-  let reloads = 0;
-  let notifications = 0;
-  const noticeKinds = [];
-  const window = new EventTarget();
-  const saved = new Map();
-  window.sessionStorage = {
-    setItem(key, value) { saved.set(key, value); },
-    getItem(key) { return saved.get(key) || null; },
-    removeItem(key) { saved.delete(key); },
-  };
-  window.location = { reload() { reloads++; } };
-  window.addEventListener('faipco-update-ready', (event) => { notifications++; noticeKinds.push(event.detail?.kind); });
-  const document = new EventTarget();
-  document.readyState = 'complete';
-  document.visibilityState = 'visible';
-  const timers = [];
-  const context = {
-    navigator: { serviceWorker: sw }, window, document,
-    setTimeout, clearTimeout,
-    setInterval(fn, ms) { timers.push(ms); }, clearInterval() {},
-    console, Date, AbortController,
-    CustomEvent: class extends Event { constructor(type, options = {}) { super(type); this.detail = options.detail; } },
-    __APP_BUILD__: 'build-old',
-    fetch() { throw Error('periodic version.json fetch is forbidden'); },
-  };
-  runInNewContext(source, context);
-  return {
-    ...context.testAPI, worker, sw, registration, document, window, saved,
-    get reloads() { return reloads; },
-    get updates() { return updateCalls; },
-    get notifications() { return notifications; },
-    get noticeKinds() { return noticeKinds; },
-    get timers() { return timers; },
-  };
+  const ctx={navigator,document,window,__APP_BUILD__:"old",CustomEvent,console:{error(){} }};
+  const api=runInNewContext(raw.replace(/\bexport /g,"")+
+    "\n;({registerServiceWorker,onReleasePublished,onCacheRefreshPublished,isPortalUpdateActive,setPortalUpdateActivity})",ctx);
+  api.registerServiceWorker();
+  return {...api,window,document,registration,navigator,get checks(){return checks;},
+    get attempts(){return attempts;},get receipts(){return receipts;}};
 }
-
-async function flush() { await new Promise((resolve) => setImmediate(resolve)); }
-
-test('no periodic polling; existing fully installed waiting worker triggers a prompt', async () => {
-  const s = setup();
-  s.registerServiceWorker();
-  await flush();
-  assert.equal(s.notifications, 1);
-  assert.deepEqual(s.timers, []);
-  assert.equal(s.updates, 0);
+test("initial check and valid release only, no polling",async()=>{
+  const t=setup();await flush();assert.equal(t.checks,1);
+  t.onReleasePublished("old");t.onReleasePublished("x?");t.onReleasePublished(null);
+  await flush();assert.equal(t.checks,1);
+  t.onReleasePublished("next");await flush();assert.equal(t.checks,2);
 });
-
-test('a release event NEVER announces until a new worker is installed and waiting', async () => {
-  const s = setup({ waiting: false, updateOnRequest: false });
-  s.registerServiceWorker();
-  await flush();
-  s.onReleasePublished('build-new');
-  await flush();
-  assert.equal(s.updates, 1);
-  assert.equal(s.notifications, 0);
-  assert.equal(s.reloads, 0);
+test("manual same-build checks are deduplicated",async()=>{
+  const t=setup();await flush();
+  t.onCacheRefreshPublished("20261111000000");t.onCacheRefreshPublished("20261111000000");
+  t.onCacheRefreshPublished("123");await flush();assert.equal(t.checks,2);
 });
-
-test('server release event triggers SW check; installed worker announces once', async () => {
-  const s = setup({ waiting: false, updateOnRequest: true });
-  s.registerServiceWorker();
-  await flush();
-  s.onReleasePublished('build-new');
-  await flush();
-  assert.equal(s.updates, 1);
-  assert.equal(s.notifications, 1);
-  assert.equal(s.reloads, 0);
-  s.onReleasePublished('build-new');
-  await flush();
-  assert.equal(s.notifications, 1);
+test("no lost release when an earlier check is still pending",async()=>{
+  const t=setup();await flush();let finish, count=0;
+  t.registration.update=()=>new Promise(resolve=>{finish=resolve;count++;});
+  t.onReleasePublished("1");t.onReleasePublished("2");t.onReleasePublished("3");
+  assert.equal(count,1);finish();await flush();assert.equal(count,2);finish();
 });
-
-test('same build and invalid build events are ignored', async () => {
-  const s = setup({ waiting: false });
-  s.registerServiceWorker();
-  await flush();
-  s.onReleasePublished('build-old');
-  s.onReleasePublished('../hack');
-  s.onReleasePublished(null);
-  await flush();
-  assert.equal(s.notifications, 0);
-  assert.equal(s.updates, 0);
+test("registration retries on reconnect and flushes push receipts",async()=>{
+  const t=setup({fail:true});await flush();assert.equal(t.checks,0);
+  t.window.dispatchEvent(new Event("online"));await flush();assert.equal(t.attempts,2);assert.equal(t.receipts,1);
+  t.window.dispatchEvent(new Event("online"));await flush();assert.equal(t.receipts,2);
 });
-
-test('ready update activates by consent and reloads without removing caches', async () => {
-  const s = setup();
-  s.worker.postMessage = ({type}) => {
-    assert.equal(type, 'SKIP_WAITING');
-    queueMicrotask(() => { s.sw.controller = s.worker; s.sw.dispatchEvent(new Event('controllerchange')); });
-  };
-  const result = await s.applyPendingUpdate();
-  assert.equal(result.ok, true);
-  assert.equal(s.reloads, 1);
+test("focus, visibility, back-forward cache and network recovery",async()=>{
+  const t=setup();await flush();t.window.dispatchEvent(new Event("focus"));await flush();
+  t.document.visibilityState="visible";t.document.dispatchEvent(new Event("visibilitychange"));await flush();
+  t.window.dispatchEvent(Object.assign(new Event("pageshow"),{persisted:true}));await flush();
+  assert.equal(t.checks,4);
+  t.navigator.onLine=false;t.window.dispatchEvent(new Event("focus"));await flush();assert.equal(t.checks,4);
 });
-
-test('no waiting worker yields immediate retryable error, not an endless loader', async () => {
-  const s = setup({ waiting: false });
-  const result = await s.applyPendingUpdate();
-  assert.equal(result.ok, false);
-  assert.equal(result.reason, 'not-ready');
-  assert.equal(s.reloads, 0);
+test("deployment activity remains independent of silent updates",()=>{
+  const t=setup();t.setPortalUpdateActivity("server-deployment",true);assert.ok(t.isPortalUpdateActive());
+  t.setPortalUpdateActivity("server-deployment",false);assert.equal(t.isPortalUpdateActive(),false);
 });
-
-test('controller change without consent never reloads an unsaved form', async () => {
-  const s = setup();
-  s.registerServiceWorker();
-  await flush();
-  s.sw.dispatchEvent(new Event('controllerchange'));
-  assert.equal(s.reloads, 0);
+function navigation(){
+  const routes=[];
+  const raw=readFileSync(new URL("../src/sw.js",import.meta.url),"utf8").replace(/^import .*;\s*$/gm,"");
+  const ctx={self:{addEventListener(){}},AbortController,clearTimeout,setTimeout,
+    registerRoute:r=>routes.push(r),precacheAndRoute:()=>routes.push("cache"),
+    createHandlerBoundToURL:()=>()=>"cached",NetworkOnly:class{},
+    NavigationRoute: class { constructor(f){this.run=f;} }};
+  runInNewContext(raw,ctx);
+  const handler=routes.find(r=>r.run);assert.ok(routes.indexOf(handler)<routes.indexOf("cache"));
+  return fetch=>{ctx.fetch=fetch;return handler.run({});};
+}
+test("online navigations prefer live HTML to the cached shell, including root",async()=>{
+  const run=navigation();
+  const live=new Response("live",{headers:{"Content-Type":"text/html"}});
+  assert.equal(await run(async(url,config)=>{assert.equal(url,"/index.html");assert.equal(config.cache,"no-store");return live;}),live);
 });
-
-
-test('manual cache-refresh is detected on same build; notice only after the worker is installed', async () => {
-  const s = setup({ waiting: false, updateOnRequest: false });
-  s.registerServiceWorker();
-  await flush();
-  s.onCacheRefreshPublished('20261111121212123456');
-  await flush();
-  assert.equal(s.updates, 1);
-  assert.equal(s.notifications, 0);
-  assert.equal(s.reloads, 0);
-});
-
-test('manual cache-refresh issues a distinct refresh notice, even with unchanged build', async () => {
-  const s = setup({ waiting: false, updateOnRequest: true });
-  s.registerServiceWorker();
-  await flush();
-  s.onCacheRefreshPublished('20261111121212123456');
-  await flush();
-  assert.equal(s.updates, 1);
-  assert.equal(s.notifications, 1);
-  assert.deepEqual(s.noticeKinds, ['cache_refresh']);
-  s.onCacheRefreshPublished('20261111121212123456');
-  await flush();
-  assert.equal(s.notifications, 1);
-});
-
-test('invalid cache-refresh stamp is ignored', async () => {
-  const s = setup({ waiting: false });
-  s.registerServiceWorker();
-  await flush();
-  s.onCacheRefreshPublished('../hijack');
-  s.onCacheRefreshPublished('');
-  s.onCacheRefreshPublished(null);
-  await flush();
-  assert.equal(s.updates, 0);
-});
-
-
-test('tap immediately starts an update activity, displays phases, and saves a one-time completion receipt', async () => {
-  const s = setup();
-  const phases = [];
-  s.worker.postMessage = () => {
-    queueMicrotask(() => { s.sw.controller = s.worker; s.sw.dispatchEvent(new Event('controllerchange')); });
-  };
-  const pending = s.applyPendingUpdate({ onPhase: (phase) => phases.push(phase) });
-  await flush();
-  assert.equal(s.isPortalUpdateActive(), true);
-  const result = await pending;
-  assert.equal(result.ok, true);
-  assert.equal(s.reloads, 1);
-  assert.deepEqual(phases, ['activating', 'reloading']);
-  assert.equal(s.consumeAppliedUpdateReceipt(), 'release');
-  assert.equal(s.consumeAppliedUpdateReceipt(), null);
-});
-
-test('cache refresh success is reported distinctly from a new release', async () => {
-  const s = setup({ waiting: false, updateOnRequest: true });
-  s.registerServiceWorker();
-  await flush();
-  s.onCacheRefreshPublished('20261111121212123456');
-  await flush();
-  s.worker.postMessage = () => {
-    queueMicrotask(() => { s.sw.controller = s.worker; s.sw.dispatchEvent(new Event('controllerchange')); });
-  };
-  assert.equal((await s.applyPendingUpdate()).ok, true);
-  assert.equal(s.consumeAppliedUpdateReceipt(), 'cache_refresh');
-});
-
-test('missing worker and activation timeout never leave the app flagged as updating', async () => {
-  const noWorker = setup({ waiting: false });
-  assert.equal((await noWorker.applyPendingUpdate()).reason, 'not-ready');
-  assert.equal(noWorker.isPortalUpdateActive(), false);
-  const timeout = setup();
-  assert.equal((await timeout.applyPendingUpdate()).reason, 'activation-timeout');
-  assert.equal(timeout.isPortalUpdateActive(), false);
-  assert.equal(timeout.reloads, 0);
-  assert.equal(timeout.consumeAppliedUpdateReceipt(), null);
-});
-
-test('server deployment activity can be tracked independently of the SW handoff', () => {
-  const s = setup();
-  s.setPortalUpdateActivity('server-deployment', true);
-  assert.equal(s.isPortalUpdateActive(), true);
-  s.setPortalUpdateActivity('sw-activation', true);
-  s.setPortalUpdateActivity('server-deployment', false);
-  assert.equal(s.isPortalUpdateActive(), true);
-  s.setPortalUpdateActivity('sw-activation', false);
-  assert.equal(s.isPortalUpdateActive(), false);
+test("offline, non-HTML or failed deployment uses the last installed shell",async()=>{
+  const run=navigation();
+  for(const f of [async()=>{throw Error("offline");},async()=>new Response("bad",{status:503}),async()=>new Response("json")])
+    assert.equal(await run(f),"cached");
 });

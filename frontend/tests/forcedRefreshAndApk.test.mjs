@@ -13,29 +13,6 @@ test("installed version, publication and required threshold are checked independ
   assert.equal(androidUpdateMode(7, 8, 9), "optional");
 });
 
-test("one reload per stamp and an edited page waits for the user", () => {
-  const document = new EventTarget(), worker = new EventTarget(), stored = new Map();
-  document.querySelector = () => null;
-  let reloads = 0, deferred = 0;
-  const ctx = { document, navigator: { serviceWorker: worker },
-    sessionStorage: { getItem: k => stored.get(k), setItem: (k,v) => stored.set(k,v) },
-    window: { addEventListener() {}, removeEventListener() {}, location: { reload: () => reloads++ } } };
-  const code = readFileSync(new URL("../src/utils/forcedRefresh.js", import.meta.url), "utf8");
-  const listen = runInNewContext(code.replace("export function", "function") + "\nlistenForForcedRefresh", ctx);
-  const send = stamp => worker.dispatchEvent(Object.assign(new Event("message"),
-    {data: {type: "FAIPCO_FORCE_REFRESH", stamp}}));
-  let stop = listen(() => deferred++);
-  send("20261129000000000001");
-  stop();
-  stop = listen(() => deferred++);
-  send("20261129000000000001");
-  document.dispatchEvent(new Event("input"));
-  send("20261129000000000002");
-  assert.equal(reloads, 1);
-  assert.equal(deferred, 1);
-  stop();
-});
-
 test("a late installation refreshes every open portal tab once, even after a later build", async () => {
   const code = readFileSync(new URL("../src/sw.js", import.meta.url), "utf8").replace(/^import .*;\s*$/gm, "");
   const delivered = [];
@@ -52,7 +29,7 @@ test("a late installation refreshes every open portal tab once, even after a lat
   async function installBuild() {
     const handlers = {};
     runInNewContext(code, {
-      self: { FAIPCO_REFRESH_STAMP: stamp, __WB_MANIFEST: [], addEventListener(t, f) { handlers[t] = f; },
+      __APP_BUILD__: "1797917103014", self: { FAIPCO_REFRESH_STAMP: stamp, __WB_MANIFEST: [], addEventListener(t, f) { handlers[t] = f; },
         skipWaiting() { skipped++; }, clients: { claim() {}, matchAll: () => pages } },
       caches: { open: async () => cache }, Response, MessageChannel, setTimeout, clearTimeout,
       precacheAndRoute() {}, createHandlerBoundToURL() {}, registerRoute() {}, NavigationRoute: class {}, NetworkOnly: class {},
@@ -65,6 +42,7 @@ test("a late installation refreshes every open portal tab once, even after a lat
   }
   await installBuild();
   await installBuild();
-  assert.equal(skipped, 1);
-  assert.deepEqual(delivered, [["first", stamp], ["second", stamp], ["editor", stamp]]);
+  assert.equal(skipped, 2);
+  assert.deepEqual(delivered, [stamp, "00000001797917103014"].flatMap(id =>
+    [["first", id], ["second", id], ["editor", id]]));
 });

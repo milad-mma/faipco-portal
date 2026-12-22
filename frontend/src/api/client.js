@@ -4,6 +4,7 @@
  * و درخواست را تکرار می‌کند؛ درخواست‌های هم‌زمان در صف منتظر نتیجه‌ی رفرش می‌مانند.
  */
 import axios from "axios";
+import { beginPortalWrite } from "../utils/forcedRefresh";
 import { createPendingReads } from "./pendingReads";
 import { normalizeSearchText } from "../utils/searchText";
 import { isAndroidApp } from "../utils/androidApp";
@@ -17,6 +18,18 @@ export const apiClient = axios.create({
   // اگر بک‌اند پاسخ ندهد، درخواست حداکثر پس از ۲۰ ثانیه با خطا رد می‌شود تا برنامه در حالت بارگذاری معلق نماند
   timeout: 20_000,
 });
+
+// Include multipart uploads and download requests. Preserve axios cancellation
+// and retry semantics, including error paths without a response.config.
+const transport = axios.getAdapter(apiClient.defaults.adapter);
+apiClient.defaults.adapter = async (config) => {
+  if (config.method === "get" && !["blob", "arraybuffer"].includes(config.responseType)) {
+    return transport(config);
+  }
+  const finish = beginPortalWrite();
+  try { return await transport(config); }
+  finally { finish(); }
+};
 
 const reads = createPendingReads();
 

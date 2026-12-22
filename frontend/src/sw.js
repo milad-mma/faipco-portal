@@ -6,7 +6,7 @@
  *      تا با قطعی لحظه‌ای اینترنت، بارگذاری مجدد صفحه با ChunkLoadError/صفحه‌ی سفید مواجه نشود.
  *   ۲. Fallback ناوبری به index.html (برنامه SPA است و مسیرهایی مثل /notices روی سرور وجود ندارند).
  *   ۳. دریافت و نمایش پیام‌های Push از سرور و باز کردن مقصد با کلیک روی اعلان.
- *   ۴. به‌روزرسانی کنترل‌شده: نسخه‌ی جدید تا تأیید کاربر (پیام SKIP_WAITING) در حالت waiting می‌ماند.
+ *   ۴. فعال‌سازی خودکار پس از نصب کامل و اطلاع به همهٔ تب‌های باز.
  *
  * برنامه Offline-first نیست: فقط پوسته‌ی برنامه Precache می‌شود و داده‌های API همیشه از شبکه خوانده می‌شوند.
  */
@@ -14,28 +14,25 @@ import { precacheAndRoute, createHandlerBoundToURL } from "workbox-precaching";
 import { registerRoute, NavigationRoute } from "workbox-routing";
 import { NetworkOnly } from "workbox-strategies";
 
-// Precache پوسته‌ی برنامه: vite-plugin-pwa هنگام Build به‌جای self.__WB_MANIFEST فهرست فایل‌های خروجی
-// (با Hash نسخه) را قرار می‌دهد؛ با هر Build نام فایل‌ها عوض می‌شود و فایل‌های قدیمی از کش خارج می‌شوند
-precacheAndRoute(self.__WB_MANIFEST);
-
-// درخواست‌های API (/api/) با NetworkOnly همیشه مستقیم از سرور پاسخ داده می‌شوند و هرگز از Cache نمی‌آیند
-// تا داده‌ی قدیمی (مثل لیست اطلاعیه‌ها یا وضعیت پرسنل) نمایش داده نشود
+// Navigation must precede precacheAndRoute, which also matches "/" and "/index.html".
+// An online launch reads only the small live HTML shell. Hashed assets stay cached.
 registerRoute(({ url }) => url.pathname.startsWith("/api/"), new NetworkOnly());
-
-// درخواست‌های ناوبری (باز کردن مستقیم یا Refresh یک مسیر مثل /notices) با index.html پیش‌کش‌شده پاسخ داده می‌شوند
-const navigationHandler = createHandlerBoundToURL("/index.html");
-// فایل‌های واقعی (assetlinks) نباید با index.html جواب داده شوند
-// Recovery path for clients upgrading FROM the old release: it deleted every
-// Cache Storage entry before sending SKIP_WAITING. If the new worker's precache
-// was also erased, fetch the shell from the network instead of showing a blank
-// page. Normal updates still use the precached shell.
 registerRoute(new NavigationRoute(async (context) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    return await navigationHandler(context);
-  } catch {
-    return fetch("/index.html", { cache: "no-store" });
-  }
-}, { denylist: [/^\/\.well-known\//] }));
+    const response = await fetch("/index.html", {
+      cache: "no-store", redirect: "error", signal: controller.signal,
+    });
+    if (response.ok && response.headers.get("content-type")?.includes("text/html")) {
+      return response;
+    }
+  } catch { /* Offline, captive portal or deployment in progress. */ }
+  finally { clearTimeout(timer); }
+  return navigationHandler(context);
+}, { denylist: [/^\/\.well-known\//, /^\/api\//] }));
+precacheAndRoute(self.__WB_MANIFEST);
+const navigationHandler = createHandlerBoundToURL("/index.html");
 
 // آیکون‌های اعلان: Chrome تصویر icon/badge را هنگام نمایش اعلان از شبکه می‌گیرد؛ اگر گوشی در آن لحظه در خواب
 // (Doze) باشد یا اینترنتش ضعیف، گرفتن تصویر شکست می‌خورد و Chrome زنگوله‌ی پیش‌فرض خودش را نشان می‌دهد («گاهی با
@@ -235,12 +232,10 @@ self.addEventListener("install", (event) => {
     cacheNotificationIcons(),
     new Promise((resolve) => setTimeout(resolve, 1500)),
   ]));
-  // skipWaiting خودکار صدا زده نمی‌شود: نسخه‌ی جدید در حالت waiting می‌ماند تا کاربر با دکمه‌ی «بارگذاری»
-  // تأیید کند، تا Reload ناخواسته وسط پر کردن یک فرم (مثل نوشتن اطلاعیه) رخ ندهد
+  // The browser still requires a successful Workbox install before activation.
+  event.waitUntil(self.skipWaiting());
 });
 
-// دریافت پیام SKIP_WAITING از utils/serviceWorker.js (وقتی کاربر دکمه‌ی «بارگذاری نسخه جدید» را می‌زند)
-// و فعال کردن فوری نسخه‌ی در انتظار
 self.addEventListener("message", (event) => {
   if (event.data?.type === "FAIPCO_LOCAL_PUSH") {
     const payload = event.data.payload;
@@ -250,9 +245,9 @@ self.addEventListener("message", (event) => {
     }
     return;
   }
-  if (event.data?.type === "FAIPCO_CHECK_DOCUMENT" && self.FAIPCO_REFRESH_STAMP &&
+  if (event.data?.type === "FAIPCO_CHECK_DOCUMENT" &&
       event.data.build !== __APP_BUILD__ && event.source?.type === "window") {
-    event.source.postMessage({ type: "FAIPCO_FORCE_REFRESH", stamp: self.FAIPCO_REFRESH_STAMP });
+    event.source.postMessage(refreshMessage(false));
   }
   if (event.data?.type === "FLUSH_PUSH_RECEIPTS") event.waitUntil(flushReceipts().catch(() => {}));
   if (event.data?.type === "SKIP_WAITING") {
@@ -271,7 +266,7 @@ self.addEventListener("message", (event) => {
 
 // پس از فعال شدن، کنترل همه‌ی تب‌های باز فوراً به همین نسخه سپرده می‌شود
 // The server appends the latest admin stamp to the published worker. Remember
-// completed activations across launches so ordinary future builds stay manual.
+// completed admin refreshes separately from routine build changes.
 const refreshState = "faipco-forced-refresh-v1";
 const refreshKey = "/__faipco_applied_refresh";
 async function pendingRefresh() {
@@ -282,21 +277,22 @@ async function pendingRefresh() {
   return !previous || await previous.text() !== stamp;
 }
 
-self.addEventListener("install", event => {
-  if (self.FAIPCO_REFRESH_STAMP) event.waitUntil((async () => {
-    if (await pendingRefresh()) await self.skipWaiting();
-  })());
-});
+function refreshMessage(forced) {
+  // 20 digits also allow tabs running the pre-185.3 client to recognize a release.
+  const build = String(__APP_BUILD__);
+  return { type: "FAIPCO_FORCE_REFRESH", build, forced,
+    stamp: forced ? self.FAIPCO_REFRESH_STAMP : build.padStart(20, "0") };
+}
 
-async function refreshPage(page, stamp) {
+async function refreshPage(page, forced) {
   const channel = new MessageChannel();
   const handled = await new Promise(resolve => {
     const timeout = setTimeout(() => resolve(false), 2500);
     channel.port1.onmessage = () => { clearTimeout(timeout); resolve(true); };
-    page.postMessage({ type: "FAIPCO_FORCE_REFRESH", stamp }, [channel.port2]);
+    page.postMessage(refreshMessage(forced), [channel.port2]);
   });
   channel.port1.close();
-  if (!handled && new URL(page.url).pathname === "/my-dashboard") {
+  if (forced && !handled && new URL(page.url).pathname === "/my-dashboard") {
     // Old shells without the edit-aware listener can safely refresh the dashboard.
     const current = await self.clients.get(page.id);
     if (current?.url === page.url) await current.navigate(current.url);
@@ -306,10 +302,11 @@ async function refreshPage(page, stamp) {
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
     await self.clients.claim();
-    if (!await pendingRefresh()) return;
+    const forced = await pendingRefresh().catch(() => false);
     const pages = await self.clients.matchAll({ type: "window" });
     await Promise.allSettled(pages.filter(page => page.frameType !== "nested")
-      .map(page => refreshPage(page, self.FAIPCO_REFRESH_STAMP)));
+      .map(page => refreshPage(page, forced)));
+    if (!forced) return;
     const cache = await caches.open(refreshState);
     await cache.put(refreshKey, new Response(self.FAIPCO_REFRESH_STAMP));
   })());

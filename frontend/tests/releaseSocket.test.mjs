@@ -90,3 +90,17 @@ test("minimized notification client receives wakeups and checks inbox on reconne
   socket.message({type:"portal.push_pending"});
   assert.equal(checks,2);
 });
+
+test("a hidden authenticated tab without push permission still hears release events", () => {
+  const s = setup();
+  let reads = 0;
+  s.document.visibilityState = "hidden";
+  const stop = s.connectReleaseNotifications(() => { reads++; });
+  const socket = s.sockets[0];
+  socket.onopen();
+  socket.message({ type: "portal.push_pending" });
+  socket.message({ type: "portal.release", build: "20261222001" });
+  assert.equal(reads, 0);
+  assert.deepEqual(s.received, ["20261222001"]);
+  stop();
+});

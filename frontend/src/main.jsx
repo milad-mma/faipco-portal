@@ -25,7 +25,8 @@ import { OnlineStatusProvider } from "./context/OnlineStatusContext";
 import { BrandingProvider } from "./context/BrandingContext";
 import { registerServiceWorker } from "./utils/serviceWorker";
 import "./utils/pwaInstall"; // ثبت زودهنگام listener رویداد beforeinstallprompt
-import UpdatePrompt from "./components/UpdatePrompt";
+import { listenForForcedRefresh } from "./utils/forcedRefresh";
+import { useLocation } from "react-router-dom";
 import MandatoryPasswordChangeGuard from "./components/MandatoryPasswordChangeGuard";
 import OfflineBanner from "./components/OfflineBanner";
 import App from "./App";
@@ -38,6 +39,14 @@ detectAndroidApp();
 // خطاهای JavaScript مرورگر به «گزارش خطاها» فرستاده می‌شوند
 installGlobalErrorReporting();
 
+function ReleaseRoute() {
+  const { pathname } = useLocation();
+  React.useEffect(() => {
+    window.dispatchEvent(new Event("faipco-route-ready"));
+  }, [pathname]);
+  return null;
+}
+listenForForcedRefresh();
 registerServiceWorker(); // ثبت Service Worker برای Precache و Push
 
 ReactDOM.createRoot(document.getElementById("root")).render(
@@ -52,8 +61,8 @@ ReactDOM.createRoot(document.getElementById("root")).render(
                 <AppErrorBoundary>
                   <App />
                 </AppErrorBoundary>
-                {/* اعلان نسخه‌ی جدید، الزام تغییر رمز و بنر آفلاین در سطح ریشه (نه داخل Layout) تا در صفحه‌ی ورود هم دیده شوند */}
-                <UpdatePrompt />
+                {/* الزام تغییر رمز و بنر آفلاین در سطح ریشه (نه داخل Layout) تا در صفحه‌ی ورود هم دیده شوند */}
+                <ReleaseRoute />
                 <MandatoryPasswordChangeGuard />
                 <OfflineBanner />
               </AuthProvider>

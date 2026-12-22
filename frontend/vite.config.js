@@ -8,7 +8,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { preserveAssetLinks } from "./scripts/preserveAssetLinks.mjs";
 
 // شناسه Build داخل __APP_BUILD__ و version.json؛ فقط بعد از انتشار موفق، Backend
-// رویداد نسخه را از WebSocket ارسال می‌کند. اعلان پس از نصب کامل SW نمایش داده می‌شود.
+// رویداد نسخه را از WebSocket ارسال می‌کند. فعال‌سازی پس از نصب کامل SW خودکار است.
 const APP_BUILD = String(Date.now());
 
 function versionFile() {
