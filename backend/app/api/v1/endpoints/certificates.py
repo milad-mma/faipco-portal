@@ -46,6 +46,17 @@ class Input(BaseModel):
 
 
 class Settings(Input):
+    request_title: str = Field(
+        default="گواهی اشتغال به کار و کسر از حقوق",
+        min_length=1,
+        max_length=120,
+        pattern=r"^[^\r\n]+$",
+    )
+    request_guide: str = Field(
+        default="پس از اعلام آمادگی، گواهی را حضوری از منابع انسانی محل کارتان دریافت کنید.",
+        min_length=1,
+        max_length=1000,
+    )
     enabled: bool = False
     steps: list[Literal["unit", "hr", "manager", "hq"]] = [
         "unit",
@@ -229,6 +240,10 @@ async def save(sid: int, p: Settings, db: DB, u: Actor):
             )
     row = await locked_policy(db, sid)
     p.messages = normalized(row.policy.get("messages", {}))
+    # Older clients saving workflow settings do not send the card fields.
+    for field in ("request_title", "request_guide"):
+        if field not in p.model_fields_set and field in row.policy:
+            setattr(p, field, row.policy[field])
     row.policy = p.model_dump()
     await db.commit()
     return p
@@ -295,7 +310,13 @@ async def people(sid: int, db: DB, u: Actor):
 @router.get("/profile")
 async def profile(db: DB, u: Actor, eid: int | None = None):
     e = await employee(db, u, eid)
-    return dict(**await identity(db, e), enabled=(await policy(db, e.site_id)).enabled)
+    site_policy = await policy(db, e.site_id)
+    return dict(
+        **await identity(db, e),
+        enabled=site_policy.enabled,
+        request_title=site_policy.request_title,
+        request_guide=site_policy.request_guide,
+    )
 
 
 def inbox_condition(eid):

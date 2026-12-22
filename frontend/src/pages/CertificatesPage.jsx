@@ -54,6 +54,10 @@ const fa = (n) => Number(n || 0).toLocaleString("fa-IR");
 import BackLink from "../components/BackLink";
 import { apiClient } from "../api/client";
 const api = "/certificates";
+const cardDefaults = {
+  request_title: "گواهی اشتغال به کار و کسر از حقوق",
+  request_guide: "پس از اعلام آمادگی، گواهی را حضوری از منابع انسانی محل کارتان دریافت کنید.",
+};
 const kinds = {
   employment: "گواهی اشتغال به کار",
   deduction: "گواهی کسر از حقوق",
@@ -214,12 +218,14 @@ function StartCard({ open }) {
   return (
     <Card variant="outlined" sx={{ borderRadius: 3 }}>
       <CardContent>
-        <Typography fontWeight={800}>
-          گواهی اشتغال به کار و کسر از حقوق
+        <Typography fontWeight={800} sx={{ overflowWrap: "anywhere" }}>
+          {p.request_title || cardDefaults.request_title}
         </Typography>
-        <Typography variant="body2" sx={{ mt: 1.5 }}>
-          پس از اعلام آمادگی، گواهی را حضوری از منابع انسانی محل کارتان دریافت
-          کنید.
+        <Typography
+          variant="body2"
+          sx={{ mt: 1.5, whiteSpace: "pre-line", overflowWrap: "anywhere" }}
+        >
+          {p.request_guide || cardDefaults.request_guide}
         </Typography>
         <Button
           variant="contained"
@@ -469,7 +475,7 @@ function Settings({ sid, sites, people, save, busy }) {
   useEffect(() => {
     apiClient
       .get(api + "/settings/" + sid)
-      .then((r) => set(r.data))
+      .then((r) => set({ ...cardDefaults, ...r.data }))
       .catch((e) => error(errorText(e)));
   }, [sid]);
   if (err) return <Alert severity="error">{err}</Alert>;
@@ -587,8 +593,41 @@ function Settings({ sid, sites, people, save, busy }) {
             با ذخیره، ارجاع به دفتر مرکزی برای هر دو نوع گواهی غیرفعال می‌شود.
           </Alert>
         )}
+      <Stack spacing={2}>
+        <Typography fontWeight="bold">کارت «درخواست‌های من»</Typography>
+        <TextField
+          label="عنوان کارت"
+          required
+          fullWidth
+          value={p.request_title}
+          inputProps={{ maxLength: 120 }}
+          onChange={(e) => update({ request_title: e.target.value })}
+          error={!p.request_title.trim()}
+          helperText={!p.request_title.trim() && "عنوان را وارد کنید."}
+        />
+        <TextField
+          label="متن راهنمای زیر عنوان"
+          required
+          fullWidth
+          multiline
+          minRows={2}
+          maxRows={8}
+          inputProps={{ maxLength: 1000 }}
+          value={p.request_guide}
+          onChange={(e) => update({ request_guide: e.target.value })}
+          error={!p.request_guide.trim()}
+          helperText={!p.request_guide.trim() && "متن راهنما را وارد کنید."}
+        />
+        <Button
+          sx={{ alignSelf: "flex-start" }}
+          onClick={() => update(cardDefaults)}
+          disabled={busy}
+        >
+          بازگرداندن عنوان و متن پیش‌فرض
+        </Button>
+      </Stack>
       <Button
-        disabled={busy}
+        disabled={busy || !p.request_title.trim() || !p.request_guide.trim()}
         variant="contained"
         onClick={() => {
           if (p.steps.includes("hq")) return save(p);

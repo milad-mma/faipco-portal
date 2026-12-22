@@ -661,3 +661,56 @@ def test_old_route_folds_only_matching_assignments():
         {**hr, "mandatory_referral": True},
         final,
     ]
+
+
+@pytest.mark.asyncio
+async def test_request_card_is_scoped_to_employee_site(monkeypatch):
+    sites = {1: Obj(policy={"hr": [9]}), 2: Obj(policy={})}
+    monkeypatch.setattr(c, "scope", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        c, "locked_policy", AsyncMock(side_effect=lambda db, sid: sites[sid])
+    )
+    monkeypatch.setattr(c, "available", AsyncMock(return_value=[9]))
+    monkeypatch.setattr(c, "identity", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        c, "employee", AsyncMock(side_effect=lambda db, u, eid: Obj(site_id=u.site_id))
+    )
+    db = Obj(
+        get=AsyncMock(side_effect=lambda model, sid: sites[sid]), commit=AsyncMock()
+    )
+    await c.save(
+        1,
+        c.Settings(
+            hr=[9],
+            request_title="  گواهی کارخانه  ",
+            request_guide="ساعت دریافت\nاز هشت تا ده",
+        ),
+        db,
+        None,
+    )
+    await c.save_messages(1, {"issued_body": "گواهی {name}"}, db, None)
+    await c.save(1, c.Settings(hr=[9]), db, None)
+    first = await c.profile(db, Obj(site_id=1))
+    other = await c.profile(db, Obj(site_id=2))
+    assert first["request_title"] == "گواهی کارخانه"
+    assert first["request_guide"] == "ساعت دریافت\nاز هشت تا ده"
+    assert other["request_title"] == c.Settings().request_title
+    assert other["request_guide"] == c.Settings().request_guide
+    assert sites[1].policy["messages"]["issued_body"] == "گواهی {name}"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"request_title": "  "},
+        {"request_guide": "\n "},
+        {"request_title": "a" * 121},
+        {"request_guide": "a" * 1001},
+        {"request_title": "a\nb"},
+    ],
+)
+def test_request_card_limits(data):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        c.Settings(**data)
