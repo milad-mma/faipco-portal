@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, or_, select
 
 from app.db.session import AsyncSessionLocal
+from app.core.postgres_availability import is_pg_outage
 from app.core.oa_access_rules import can
 from app.core.permission_grants import grants_subquery
 from app.models.office_automation import (OaApprovalStep, OaLetter, OaLetterAccess, OaNotificationLog, OaNotificationOutbox, OaNotificationPref)
@@ -276,6 +277,9 @@ async def drain_oa_outbox(limit: int = 20, keys: list[str] | None = None, *, pre
             except Exception as exc:  # noqa: BLE001 - outbox must survive provider outages
                 # A failed delivery must not leave an unusable transaction in progress.
                 await db.rollback()
+                if is_pg_outage(exc):
+                    # DB downtime is not a failed provider attempt. Leave the durable row pending.
+                    raise
                 event = (await db.execute(
                     select(OaNotificationOutbox).where(
                         OaNotificationOutbox.id == event_id, OaNotificationOutbox.status == "pending"

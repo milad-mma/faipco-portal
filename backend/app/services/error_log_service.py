@@ -126,6 +126,9 @@ _CATEGORY_RULES = [
 
 
 def _category_for(logger_name: str, text: str) -> str:
+    from app.core.postgres_availability import pg_message
+    if pg_message(text):
+        return "database"
     haystack = f"{logger_name} {text}".lower()
     for category, needles in _CATEGORY_RULES:
         if any(n in haystack for n in needles):

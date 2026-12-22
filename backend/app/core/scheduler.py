@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.backup_schedule_logic import is_backup_due
 from app.core.config import get_settings
+from app.core.postgres_availability import OutageMonitor
 from app.db.session import AsyncSessionLocal, engine
 from app.models.server_stat import ServerStat
 from app.models.site import Site, SiteConnection
@@ -272,6 +273,9 @@ async def _oa_retry_scans_job() -> None:
             await _advisory_unlock(db, _OA_SCAN_RETRY_LOCK_KEY)
 
 
+_notification_db = OutageMonitor()
+
+
 async def _oa_notification_outbox_job() -> None:
     """Recover OA push events after worker restarts / transient network errors.
 
@@ -280,12 +284,12 @@ async def _oa_notification_outbox_job() -> None:
     """
     try:
         from app.services.oa_receipts import sweep_office_receipts
-        await sweep_office_receipts()
+        await _notification_db.run("oa-receipts", sweep_office_receipts())
     except Exception:
         logger.exception("OA receipt sweep failed")
     try:
         from app.services.oa_notification_outbox import drain_oa_outbox
-        await drain_oa_outbox(limit=15)
+        await _notification_db.run("oa-dispatch", drain_oa_outbox(limit=15))
     except Exception:  # noqa: BLE001
         logger.exception("بازیابی اعلان‌های صف‌شده‌ی اتوماسیون ناموفق بود")
 
@@ -295,15 +299,17 @@ async def _prepare_notices_job() -> None:
     from app.services.push_dispatch import drain_push_dispatch_jobs
     from app.services.oa_notification_outbox import drain_oa_outbox
     import asyncio
-    await asyncio.gather(drain_push_dispatch_jobs(limit=12, prepare_notices=True),
-                         drain_oa_outbox(limit=15, prepare_only=True))
+    await asyncio.gather(
+        _notification_db.run("prepare-notices", drain_push_dispatch_jobs(limit=12, prepare_notices=True)),
+        _notification_db.run("prepare-oa", drain_oa_outbox(limit=15, prepare_only=True)),
+    )
 
 
 async def _push_dispatch_job() -> None:
     """Durable Web Push recovery. SKIP LOCKED protects across processes."""
     try:
         from app.services.push_dispatch import drain_push_dispatch_jobs
-        await drain_push_dispatch_jobs()
+        await _notification_db.run("push-dispatch", drain_push_dispatch_jobs())
     except Exception as exc:
         logger.error("Push dispatch scheduler error: %s", type(exc).__name__)
 

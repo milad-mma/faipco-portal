@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import re
+from app.core.postgres_availability import OUTAGE_MARKER, pg_message
 from datetime import timedelta
 
 NETWORK_CROWD = 3  # این تعداد کاربر (IP) متفاوت با قطعی شبکه در یک بازه = مشکل سرور/شبکه، نه اینترنت یک نفر
@@ -67,6 +68,13 @@ def diagnose(item: dict, stats: dict | None = None) -> dict:
     hint = item.get("hint")
     route = " ".join(str(item.get(k) or "") for k in ("source", "last_request"))
     user = item.get("last_user_label")
+
+    if kind == "error" and pg_message(message):
+        if OUTAGE_MARKER in message:
+            return _out("database_outage", "critical", "ادامهٔ قطعی دیتابیس پرتال",
+                        "پردازش صف‌های اعلان با خطای مکرر اتصال به PostgreSQL روبه‌رو شده است. وضعیت سرویس، لاگ و پیشرفت صف‌ها را بررسی کنید.")
+        return _out("database_unavailable", "warn", "توقف یا آماده نبودن دیتابیس پرتال",
+                    "در زمان رخداد، PostgreSQL اتصال را نپذیرفت. زمان راه‌اندازی مجدد و وضعیت فعلی سرویس را بررسی کنید.")
 
     if kind == "client" and category == "network" and item.get("source") in (
         "GET /push/vapid-public-key", "POST /push/subscribe", "POST /push/unsubscribe",

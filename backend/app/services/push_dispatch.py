@@ -15,6 +15,7 @@ from sqlalchemy import String, and_, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import selectinload
 
+from app.core.postgres_availability import is_pg_outage
 from app.core.config import get_settings
 from app.db.session import AsyncSessionLocal
 from app.models.employee import Employee
@@ -489,6 +490,8 @@ async def process_job(db, job, now):
             else:
                 results = {item["id"]: item for item in stats.get("results", [])}
         except Exception as exc:
+            if is_pg_outage(exc):
+                raise
             logger.warning("Push job %s provider batch failed: %s", job.id, type(exc).__name__)
             results = {d.subscription_id: "failed" for d in eligible}
         completed_at = utcnow()
@@ -539,6 +542,9 @@ async def drain_push_dispatch_jobs(limit=12, *, job_ids=None, prepare_notices=Fa
                 await db.commit()
             except Exception as exc:
                 await db.rollback()
+                if is_pg_outage(exc):
+                    # DB downtime is not a failed provider attempt. Leave the durable row pending.
+                    raise
                 # Do not hot-loop on a persistent DB/template error. Never log
                 # endpoint/auth keys or custom notification text.
                 logger.error("Push job %s processing failed: %s", job_id, type(exc).__name__)
