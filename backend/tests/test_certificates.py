@@ -90,7 +90,8 @@ async def test_manual_on_behalf(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_flow(monkeypatch):
+@pytest.mark.parametrize("mode", ["optional", "required"])
+async def test_flow(monkeypatch, mode):
     monkeypatch.setattr(
         c, "available", AsyncMock(side_effect=lambda db, ids, sid=None: sorted(ids))
     )
@@ -107,12 +108,15 @@ async def test_flow(monkeypatch):
     monkeypatch.setattr(
         c.LoanService, "resolve_unit_manager", AsyncMock(return_value=None)
     )
-    p = c.Settings(
-        enabled=True, manager=1, hr=[2, 3], destination=2, deduction="optional"
-    )
+    p = c.Settings(enabled=True, manager=1, hr=[2, 3], destination=2, deduction=mode)
     e = c.E(id=1, site_id=1)
     route = await c.workflow(None, e, "deduction", p)
-    assert [s["key"] for s in route] == ["hr", "issue"]
+    if mode == "required":
+        assert [s["key"] for s in route] == ["hr", "issueHQ"] and route[0][
+            "mandatory_referral"
+        ]
+    else:
+        assert [s["key"] for s in route] == ["issue"]
     r = c.C(
         id=1,
         site_id=1,
@@ -141,43 +145,49 @@ async def test_flow(monkeypatch):
 
     with pytest.raises(HTTPException):
         await act(1, "approve", 0)
-    with pytest.raises(HTTPException):
-        await act(3, "issue", 0)
-    await act(2, "approve", 0)
+    if mode == "required":
+        with pytest.raises(HTTPException):
+            await act(3, "issue", 0)
     with pytest.raises(HTTPException):
         await act(3, "approve", 0)
-    await act(3, "refer", 1)
+    await act(3, "refer", 0)
+    assert r.history[-1]["combined"]
     assert r.actors == [8, 9]
-    await act(8, "issue", 2)
+    await act(8, "issue", 1)
     assert not r.serial_no and r.state == "transit"
+    with pytest.raises(HTTPException):
+        await c.act(
+            1,
+            c.Action(action="request_void", version=2, note="دلیل"),
+            db,
+            c.User(id=1, employee_id=1),
+        )
     db.add.assert_not_called()
     assert r.actors == [2, 3]
     with pytest.raises(HTTPException):
-        await act(2, "deliver", 3)
+        await act(2, "deliver", 2)
     with pytest.raises(HTTPException):
-        await act(8, "receive", 3)
-    await act(2, "receive", 3)
+        await act(8, "receive", 2)
+    await act(2, "receive", 2)
     assert r.state == "issued"
     with pytest.raises(HTTPException):
-        await act(9, "deliver", 4)
-    await act(3, "deliver", 4)
+        await act(9, "deliver", 3)
+    await act(3, "deliver", 3)
     assert r.state == "delivered" and not r.actors
-    assert c.enqueue_event_push.await_count == 5
+    assert c.enqueue_event_push.await_count == 4
     db.add.assert_called_once()
     notice = db.add.call_args.args[0]
     assert [t.target_id for t in notice.targets] == [r.employee_id]
     assert "شماره" not in notice.body
     assert [x.kwargs["event_key"] for x in c.enqueue_event_push.await_args_list] == [
         "dispatch:certificate:1:1:pending",
-        "dispatch:certificate:1:2:pending",
-        "dispatch:certificate:1:3:transit",
-        "dispatch:certificate:1:4:issued",
-        "dispatch:certificate:1:5:delivered",
+        "dispatch:certificate:1:2:transit",
+        "dispatch:certificate:1:3:issued",
+        "dispatch:certificate:1:4:delivered",
     ]
     p.deduction = "required"
     assert [s["key"] for s in await c.workflow(None, e, "deduction", p)] == [
         "hr",
-        "hq",
         "issueHQ",
     ]
     e.id = 10
@@ -339,7 +349,7 @@ async def test_joint_role_and_cancellation(monkeypatch):
     )
     monkeypatch.setattr(c, "enqueue_event_push", AsyncMock())
     route = await c.workflow(None, c.E(id=1, site_id=1), "employment", p)
-    assert [s["key"] for s in route] == ["unit", "hr", "issue"]
+    assert [s["key"] for s in route] == ["unit", "issue"]
     r = c.C(
         id=1,
         employee_id=1,
@@ -377,12 +387,17 @@ async def test_joint_role_and_cancellation(monkeypatch):
         await act(1, "approve_void")
     await act(2, "deny_void")
     assert r.state == "pending" and r.route == route[1:]
-    await act(2, "approve")
     await act(2, "issue")
     assert r.state == "issued" and not r.serial_no
-    await act(1, "request_void")
-    await act(2, "approve_void")
-    assert not r.actors and r.commitment == "void"
+    with pytest.raises(HTTPException):
+        await act(1, "request_void")
+    assert r.state == "issued"
+    r.route = [dict(key="voidReview", ids=[2], previous="issued"), *r.route]
+    r.state = "void_pending"
+    with pytest.raises(HTTPException):
+        await act(2, "approve_void")
+    await act(2, "deny_void")
+    assert r.state == "issued"
     assert all("نمونه" in call.args[3] for call in c.enqueue_event_push.await_args_list)
     r.history = []
     r.route = route
@@ -492,22 +507,37 @@ async def test_single_hr_duties_and_optional_fallback(monkeypatch, kind):
     for action in ("reject", "return", "approve", "refer"):
         with pytest.raises(HTTPException):
             await act(1, action)
-    await act(1, "issue")
-    await act(1, "deliver")
     await act(1, "request_void")
     assert r.actors == [4]
     with pytest.raises(HTTPException):
         await act(1, "approve_void")
-    await act(4, "approve_void")
+    await act(4, "deny_void")
+    await act(1, "issue")
+    await act(1, "deliver")
+    with pytest.raises(HTTPException):
+        await act(1, "request_void")
     p.hr = [1, 3]
     assert (await c.workflow(None, emp, kind, p))[-1]["ids"] == [3]
     setattr(p, kind, "required")
     with pytest.raises(HTTPException):
         await c.workflow(None, emp, kind, p)
     central.enabled = True
+    assert [s["key"] for s in await c.workflow(None, emp, kind, p)] == [
+        "unit",
+        "manager",
+        "hr",
+        "issueHQ",
+    ]
+    p.steps.remove("hr")
+    assert [s["key"] for s in await c.workflow(None, emp, kind, p)] == [
+        "unit",
+        "manager",
+        "issueHQ",
+    ]
+    p.steps.append("hr")
     p.hr = [1]
     r.route = await c.workflow(None, emp, kind, p)
-    assert [s["key"] for s in r.route] == ["unit", "manager", "hq", "issueHQ"]
+    assert [s["key"] for s in r.route] == ["unit", "manager", "issueHQ"]
     r.route = r.route[-1:]
     r.actors = [9]
     r.state = "pending"
@@ -616,3 +646,18 @@ async def test_replace_moved_receiver(monkeypatch):
         c.User(id=2, employee_id=2),
     )
     assert r.actors == [6]
+
+
+def test_old_route_folds_only_matching_assignments():
+    hr = dict(key="hr", ids=[2])
+    issue = dict(key="issue", ids=[2])
+    manager = dict(key="manager", ids=[3])
+    assert c.effective_route([hr, issue]) == [issue]
+    assert c.effective_route([hr, manager, issue]) == [hr, manager, issue]
+    assert len(c.effective_route([hr, {**issue, "ids": [4]}])) == 2
+    hq = dict(key="hq", ids=[5], site=2)
+    final = {**hq, "key": "issueHQ"}
+    assert c.effective_route([hr, hq, final]) == [
+        {**hr, "mandatory_referral": True},
+        final,
+    ]

@@ -475,10 +475,11 @@ function Settings({ sid, sites, people, save, busy }) {
   if (err) return <Alert severity="error">{err}</Alert>;
   if (!p) return <LinearProgress />;
   const update = (patch) => set({ ...p, ...patch });
+  const movable = p.steps.filter(k => ["unit","manager"].includes(k));
   function move(i, d) {
-    const a = [...p.steps];
+    const a = [...movable];
     a.splice(i + d, 0, ...a.splice(i, 1));
-    update({ steps: a });
+    update({ steps: [...a,...p.steps.filter(k=>!movable.includes(k))] });
   }
   return (
     <Stack spacing={2.5} sx={{ maxWidth: 720 }}>
@@ -505,14 +506,21 @@ function Settings({ sid, sites, people, save, busy }) {
         change={(manager) => update({ manager })}
       />
       <Typography fontWeight="bold">ترتیب تأییدها برای هر دو گواهی</Typography>
+      <Typography variant="body2" color="text.secondary">
+        پس از تأییدهای فعال سرپرست و مدیر سایت، منابع انسانی در یک اقدام درخواست را تأیید و گواهی را صادر می‌کند یا به دفتر مرکزی ارجاع می‌دهد.
+      </Typography>
       {[
-        ...p.steps,
-        ...["unit", "hr", "manager", "hq"].filter((k) => !p.steps.includes(k)),
+        ...movable,
+        ...["unit", "manager"].filter((k) => !p.steps.includes(k)),
+        "hq",
+        ...(p.steps.includes("hq") && [p.employment,p.deduction].includes("required") ? ["hr"] : []),
       ].map((k, i) => (
         <Stack direction="row" alignItems="center" key={k}>
           <FormControlLabel
             sx={{ flex: 1 }}
             label={
+              k === "hr" ? "تأیید و ارجاع توسط منابع انسانی مبدأ در حالت اجباری" :
+              k === "hq" ? "امکان ارجاع به دفتر مرکزی" :
               stageNames({ site_name: sites.find((x) => x.id === sid)?.name })[
                 k
               ]
@@ -530,13 +538,13 @@ function Settings({ sid, sites, people, save, busy }) {
               />
             }
           />
-          {i < p.steps.length && (
+          {i < movable.length && (
             <>
               <Button disabled={!i} onClick={() => move(i, -1)}>
                 بالا
               </Button>
               <Button
-                disabled={i === p.steps.length - 1}
+                disabled={i === movable.length - 1}
                 onClick={() => move(i, 1)}
               >
                 پایین
@@ -569,9 +577,7 @@ function Settings({ sid, sites, people, save, busy }) {
             />
           ))}
           <Alert severity="info">
-            در ارجاع اجباری، تأیید دفتر مرکزی طبق ترتیب بالا و صدور نهایی در
-            دفتر مرکزی انجام می‌شود. در ارجاع اختیاری، منابع انسانی پس از
-            تأییدها مقصد صدور را انتخاب می‌کند.
+            در حالت اختیاری، منابع انسانی مبدأ می‌تواند گواهی را صادر کند یا به دفتر مرکزی ارجاع دهد. در حالت اجباری فقط دفتر مرکزی صادر می‌کند. اگر تأیید مبدأ غیرفعال باشد یا تنها مسئول مبدأ خود متقاضی باشد، درخواست پس از تأییدهای مدیریتی مستقیم به دفتر مرکزی می‌رود.
           </Alert>
         </>
       )}
@@ -626,7 +632,8 @@ function stageNames(r) {
   return {
     ...steps,
     hr,
-    issue: "صدور توسط " + hr,
+    issue: (r.state==="pending" && r.refer ? "تأیید و صدور یا ارجاع توسط " : "تأیید و صدور نهایی توسط ") + hr,
+    issueHQ: "تأیید و صدور نهایی در دفتر مرکزی",
     receive: "دریافت نسخه فیزیکی توسط " + hr,
     delivery: "تحویل توسط " + hr,
     voidReview: "بررسی ابطال توسط " + hr,
@@ -658,7 +665,7 @@ function present(r) {
         : r.redirectable
           ? "نیازمند ارجاع به سایت مبدأ"
           : r.state === "pending"
-            ? "در انتظار " +
+            ? r.mandatory_referral ? "در انتظار تأیید و ارجاع به دفتر مرکزی" : "در انتظار " +
               (["issue", "issueHQ"].includes(r.step) ? "" : "تأیید ") +
               names[r.step]
             : r.state === "transit" || r.state === "void_pending"
@@ -669,7 +676,9 @@ function present(r) {
       person,
       key: role + idx,
       label:
-        (names[role] || role) +
+        (role === "hr" && r.mandatory_referral && state === "current"
+          ? "تأیید و ارجاع به دفتر مرکزی توسط " + names.hr
+          : names[role] || role) +
         (decision === "reject"
           ? " · رد شد"
           : decision === "return"
@@ -681,6 +690,8 @@ function present(r) {
 }
 const actionLabels = {
   ...labels,
+  issue: "تأیید و صدور نهایی",
+  refer: "تأیید و ارجاع به دفتر مرکزی",
   active: "ثبت تعهد",
   settled: "ثبت تسویه",
   deliver: "ثبت تحویل به پرسنل",
@@ -712,7 +723,7 @@ function actionAllowed(r, d) {
   if (!r) return false;
   const k = d.k;
   if (k === "withdraw") return r.mine && r.withdrawable;
-  if (k === "request_void") return r.mine && r.voidable;
+  if (k === "request_void") return r.mine && ["pending","returned"].includes(r.state) && r.voidable;
   if (k === "transfer") return !!r.assigned?.[d.old] && !r.mine;
   if (k === "redirect") return r.redirectable && !r.mine;
   if (["active", "settled", "void"].includes(k))
@@ -721,10 +732,11 @@ function actionAllowed(r, d) {
     r.can &&
     r.state === d.r.state &&
     r.step === d.r.step &&
-    (k !== "refer" || r.refer)
+    (k !== "approve_void" || r.can_approve_void !== false) &&
+    (k !== "refer" || r.refer || r.mandatory_referral)
   );
 }
-const eventLabel = (e) => labels[e.action] || "به‌روزرسانی درخواست";
+const eventLabel = (e) => (e.combined ? actionLabels : labels)[e.action] || "به‌روزرسانی درخواست";
 function RequestCard({
   r,
   personal,
@@ -952,10 +964,10 @@ function RequestCard({
             )}
           {!compact && r.can && r.state === "pending" && (
             <>
-              {action(issuing ? "issue" : "approve")}
+              {action(r.mandatory_referral ? "refer" : issuing ? "issue" : "approve")}
               {!own && action("reject", "outlined", "error")}
               {!own && action("return", "outlined", "warning")}
-              {r.refer && action("refer", "outlined")}
+              {r.refer && !r.mandatory_referral && action("refer", "outlined")}
             </>
           )}
           {own &&
@@ -966,11 +978,11 @@ function RequestCard({
           {own &&
             !admin &&
             !past &&
-            r.voidable &&
+            ["pending","returned"].includes(r.state) && r.voidable &&
             action("request_void", "outlined", "warning")}
           {!compact && r.can && r.state === "void_pending" && (
             <>
-              {action("approve_void", "contained", "error")}
+              {r.can_approve_void !== false && action("approve_void", "contained", "error")}
               {action("deny_void", "outlined")}
             </>
           )}
@@ -1381,7 +1393,8 @@ export default function CertificatesPage({ admin = false }) {
         withdraw: "درخواست از فهرست شما حذف شد.",
         receive: "دریافت ثبت شد و پیام آمادگی در صف قرار گرفت.",
         deliver: "تحویل به پرسنل ثبت شد.",
-        issue: "صدور گواهی ثبت شد.",
+        issue: "گواهی تأیید و صادر شد.",
+        refer: "درخواست تأیید و به دفتر مرکزی ارجاع شد.",
       }[k] || actionLabels[k] + " ثبت شد.",
       () => {
         if (id) change(r.mine ? "mine" : "past");
@@ -1736,7 +1749,7 @@ export default function CertificatesPage({ admin = false }) {
         open={!!decision}
         title={
           decision
-            ? labels[decision.k] +
+            ? actionLabels[decision.k] +
               " · " +
               kinds[decision.r.info.kind] +
               (decision.r.mine ? "" : " · " + decision.r.info.name)

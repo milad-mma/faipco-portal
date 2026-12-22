@@ -371,12 +371,6 @@ async def workflow(db, e, kind, p):
             if e.id == p.manager:
                 continue
             ids = await available(db, [p.manager], e.site_id)
-        elif step == "hr":
-            if local == [e.id]:
-                continue
-            ids = local
-        elif mode == "required":
-            ids = remote
         else:
             continue
         valid(ids, "یکی از مراحل مسئول فعال ندارد.")
@@ -386,6 +380,8 @@ async def workflow(db, e, kind, p):
             continue
         steps.append(dict(key=step, ids=ids))
     if mode == "required":
+        if "hr" in p.steps and local != [e.id]:
+            steps.append(dict(key="hr", ids=local, mandatory_referral=True))
         steps.append(dict(key="issueHQ", ids=remote))
     else:
         valid(local, "مسئول دیگری برای صدور انتخاب کنید.")
@@ -420,6 +416,24 @@ async def actor_name(db, u):
         if isinstance(name, str) and name.strip():
             return name.strip()
     return "مدیر سامانه" if u.is_superuser else "کاربر " + str(u.id)
+
+
+def effective_route(route):
+    # Fold adjacent legacy steps only when the assignment stays identical.
+    if len(route) < 2:
+        return route
+    before, last = route[-2:]
+    pair = (before["key"], last["key"])
+    if (
+        pair in (("hr", "issue"), ("hq", "issueHQ"))
+        and before.get("ids")
+        and set(before["ids"]) == set(last["ids"])
+        and before.get("site") == last.get("site")
+    ):
+        return effective_route([*route[:-2], last])
+    if pair == ("hr", "issueHQ"):
+        return [*route[:-2], {**before, "mandatory_referral": True}, last]
+    return route
 
 
 def progress(r, names=None, staff=None):
@@ -464,7 +478,7 @@ def progress(r, names=None, staff=None):
                 done[-1]["person"] = person
             if action in ("reject", "return"):
                 done[-1]["decision"] = action
-    for index, step in enumerate(r.route):
+    for index, step in enumerate(effective_route(r.route)):
         done.append(dict(role=step["key"], state="current" if not index else "waiting"))
         people = [staff[i]["label"] for i in step.get("ids", []) if i in staff]
         if people:
@@ -487,6 +501,7 @@ async def record(
             user=u.id,
             actor=await actor_name(db, u),
             decision=decision,
+            combined=action in ("refer", "issue") and u.employee_id != r.employee_id,
             stage=stage,
             note=note,
             time=datetime.now(timezone.utc).isoformat(),
@@ -750,7 +765,7 @@ async def listing(
     sole_sites = {}
     destinations = {}
     for r in rows[:10]:
-        step = r.route[0] if r.route else {}
+        step = effective_route(r.route)[0] if r.route else {}
         expected = stage_site(r, step)
         eligible = [
             i
@@ -785,6 +800,8 @@ async def listing(
             step=step.get("key"),
             can=can and view != "past",
             refer=can_refer,
+            mandatory_referral=bool(step.get("mandatory_referral")),
+            can_approve_void=reviewable(r, step),
             orphan=bool(admin and r.route and (not eligible or (own_only and not can))),
             acted=any(h.get("user") == u.id and h.get("decision") for h in r.history),
             version=len(r.history),
@@ -793,6 +810,7 @@ async def listing(
             history=[
                 dict(
                     action=h["action"],
+                    combined=h.get("combined", False),
                     note=h["note"],
                     time=h["time"],
                     actor=action_name(h, names),
@@ -843,9 +861,18 @@ def withdrawable(r):
 
 def voidable(r):
     return (
-        r.state in ("pending", "returned", "transit", "issued", "delivered")
+        r.state in ("pending", "returned")
+        and not any(h["action"] == "issue" for h in r.history)
         and not withdrawable(r)
         and r.commitment not in ("void", "settled")
+    )
+
+
+def reviewable(r, step):
+    return (
+        r.state == "void_pending"
+        and step.get("previous") in ("pending", "returned")
+        and not any(h["action"] == "issue" for h in r.history)
     )
 
 
@@ -916,7 +943,7 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
     note = a.note
     decision = False
     own = u.employee_id == r.employee_id
-    route = r.route
+    route = effective_route(r.route)
     current = route[0] if route else {}
     step = current.get("key")
     require(len(r.history) == a.version, "وضعیت درخواست تغییر کرده است.", 409)
@@ -956,6 +983,10 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
         r.route = []
         r.state = "withdrawn"
     elif action == "request_void":
+        valid(
+            r.state in ("pending", "returned"),
+            "پس از صدور گواهی امکان درخواست ابطال وجود ندارد.",
+        )
         valid(voidable(r) and note, "برای درخواست ابطال، وضعیت و دلیل را بررسی کنید.")
         r.route = [
             dict(key="voidReview", ids=await home_hr(db, r, True), previous=r.state),
@@ -968,6 +999,9 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
             "درخواست ابطال باز نیست.",
         )
         if action == "approve_void":
+            valid(
+                reviewable(r, current), "گواهی صادر شده است. درخواست ابطال را رد کنید."
+            )
             r.state = "voided"
             r.commitment = "void"
             r.route = []
@@ -1077,7 +1111,10 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
             r.state = "rejected" if action == "reject" else "returned"
             r.route = []
         elif action == "approve":
-            valid(len(route) > 1, "مرحله تأیید پایان یافته است.")
+            valid(
+                len(route) > 1 and not current.get("mandatory_referral"),
+                "مرحله تأیید پایان یافته است.",
+            )
             r.route = [
                 x
                 for x in route[1:]
@@ -1088,19 +1125,44 @@ async def act(rid: int, a: Action, db: DB, u: Actor):
                 )
             ]
         elif action == "refer":
-            valid(step == "issue" and route[0].get("remote"), "ارجاع مجاز نیست.")
-            remote = await destination(db, r, current)
-            valid(remote, "دفتر مرکزی در دسترس نیست. صدور محلی امکان‌پذیر است.")
+            mandatory = (
+                step == "hr"
+                and current.get("mandatory_referral")
+                and len(route) == 2
+                and route[1]["key"] == "issueHQ"
+            )
+            valid(
+                mandatory
+                or (step == "issue" and len(route) == 1 and current.get("remote")),
+                "ارجاع مجاز نیست.",
+            )
+            target = (
+                dict(remote=route[1]["ids"], remote_site=route[1].get("site"))
+                if mandatory
+                else current
+            )
+            remote = await destination(db, r, target)
+            valid(
+                remote,
+                (
+                    "دفتر مرکزی در دسترس نیست."
+                    if mandatory
+                    else "دفتر مرکزی در دسترس نیست. صدور محلی امکان‌پذیر است."
+                ),
+            )
             r.route = [
                 dict(
                     key="issueHQ",
                     ids=remote,
-                    site=current.get("remote_site")
+                    site=target.get("remote_site")
                     or (await policy(db, r.site_id)).destination,
                 )
             ]
         elif action == "issue":
-            valid(step in ("issue", "issueHQ"), "تأییدهای لازم کامل نشده است.")
+            valid(
+                len(route) == 1 and step in ("issue", "issueHQ"),
+                "تأییدهای لازم کامل نشده است.",
+            )
             year, m, d = get_current_jalali_date()
             remote = step == "issueHQ"
             local = (
