@@ -1,6 +1,6 @@
 // صفحه‌ی بررسی و اعمال آپدیت پرتال.
 // نسخه‌ی فعلی را با آخرین نسخه‌ی GitHub مقایسه می‌کند، در صورت وجود آپدیت با تأیید رمز عبور
-// آن را اعمال و لاگ نصب را زنده نمایش می‌دهد؛ کارت بررسی‌های پروژه هم در همین صفحه است.
+// آن را اعمال و لاگ نصب را زنده نمایش می‌دهد؛ ویرایشگر اعلان تغییرات و کارت بررسی‌های پروژه هم در همین صفحه است.
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -17,6 +17,7 @@ import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { applyUpdate, fetchDeploymentVersion, checkForUpdate, fetchUpdateStatus } from "../api/system";
 import { monoFontSx } from "../theme";
+import AnnouncementSettings from "../components/AnnouncementSettings";
 import ProjectChecksCard from "../components/ProjectChecksCard";
 import AppCacheCard from "../components/AppCacheCard";
 import { useAuth } from "../context/AuthContext";
@@ -40,7 +41,7 @@ function InstalledVersion({ result }) {
 
 // کامپوننت صفحه‌ی آپدیت؛ ورودی ندارد.
 // هنگام بارگذاری وجود آپدیت را بررسی می‌کند و فرم اعمال آپدیت را فقط در صورت وجود نسخه‌ی جدید نشان می‌دهد.
-// ادمین کل: آپدیت + کش + بررسی‌ها؛ دارنده‌ی فقط system.cache_bust: تنها کارت پاک‌کردن کش.
+// ادمین کل: آپدیت + کش + اعلان تغییرات + بررسی‌ها؛ دارنده‌ی فقط system.cache_bust: تنها کارت پاک‌کردن کش.
 export default function UpdatePage() {
   const { user } = useAuth();
   if (user?.is_superuser) return <UpdateAdminPage />;
@@ -322,6 +323,11 @@ function UpdateAdminPage() {
       {/* نوسازی نسخه ذخیره‌شده اپ برای کاربران، بدون انتشار Build جدید */}
       <Card variant="outlined" sx={{ borderRadius: 2, p: 3, mt: 3 }}>
         <AppCacheCard />
+      </Card>
+
+      {/* ویرایشگر اعلان تغییرات برای اطلاع‌رسانی تغییرات نسخه به کاربران پس از آپدیت */}
+      <Card variant="outlined" sx={{ borderRadius: 2, p: 3, mt: 3 }}>
+        <AnnouncementSettings />
       </Card>
 
       {/* کارت بررسی‌های وضعیت پروژه */}

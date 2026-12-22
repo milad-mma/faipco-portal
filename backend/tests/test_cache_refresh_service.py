@@ -45,9 +45,22 @@ def test_force_stamp_survives_notice_and_is_replaced_by_next_force(tmp_path, mon
     assert second != first
 
 
-def test_legacy_client_never_shows_portal_update_dialog():
+def test_manual_announcement_respects_admin_choice_and_dismissal(monkeypatch):
     import asyncio
-    from app.api.v1.endpoints.announcement import get_current_announcement
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.api.v1.endpoints import announcement
 
-    result = asyncio.run(get_current_announcement(db=None, current_user=None))
-    assert result == {"enabled": False, "version": 0, "title": "", "body": "", "should_show": False}
+    for enabled, body, dismissed, expected in (
+        (False, "متن", 0, False),
+        (True, " ", 0, False),
+        (True, "متن", 0, True),
+        (True, "متن", 2, False),
+        (True, "متن جدید", 1, True),
+    ):
+        settings = dict(enabled=enabled, title="عنوان", body=body, version=2)
+        monkeypatch.setattr(announcement.SystemSettingsService, "get_announcement",
+                            AsyncMock(return_value=settings))
+        user = SimpleNamespace(dismissed_announcement_version=dismissed)
+        result = asyncio.run(announcement.get_current_announcement(db=None, current_user=user))
+        assert result == {**settings, "should_show": expected}

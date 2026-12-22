@@ -1,6 +1,10 @@
-"""Compatibility endpoints for historical portal announcements.
+"""
+Endpoint های «اعلان تغییرات پرتال» — دیالوگی که هنگام ورود به کاربر
+نمایش داده می‌شود.
 
-The login dialog is retired. Keep stored settings and dismissals intact.
+/announcement/current   (GET)  اعلان فعلی و این‌که برای کاربر جاری نمایش داده شود یا نه
+/announcement/dismiss   (POST) «دیگر نمایش نده» برای نسخه فعلی
+/announcement/settings  (GET/PUT) خواندن/ویرایش اعلان - فقط superuser
 """
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -26,8 +30,21 @@ async def get_current_announcement(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Previously cached clients still call this endpoint on login.
-    return {"enabled": False, "version": 0, "title": "", "body": "", "should_show": False}
+    """
+    اعلان فعلی را همراه با فیلد should_show (آیا برای این کاربر نمایش داده شود) برمی‌گرداند.
+    دسترسی: هر کاربر لاگین‌شده. تصمیم نمایش سمت سرور گرفته می‌شود تا منطق
+    «نسخه ردشده توسط کاربر» یک‌جا بماند و از سمت کلاینت قابل دور زدن نباشد.
+    """
+    announcement = await SystemSettingsService(db).get_announcement()
+    # نمایش فقط وقتی: اعلان فعال است، متن خالی نیست و کاربر این نسخه را رد نکرده
+    should_show = (
+        announcement["enabled"]
+        and bool(announcement["body"].strip())
+        # اگر کاربر نسخه فعلی (یا بالاتر) را رد کرده، نمایش داده
+        # نمی‌شود؛ با انتشار نسخه جدید دوباره ظاهر می‌شود.
+        and current_user.dismissed_announcement_version < announcement["version"]
+    )
+    return {**announcement, "should_show": should_show}
 
 
 @router.post("/dismiss")
@@ -63,7 +80,7 @@ async def update_announcement_settings(
 ):
     """
     اعلان را ذخیره می‌کند و تنظیمات جدید را برمی‌گرداند. دسترسی: فقط superuser.
-    برای سازگاری با مدیران نسخهٔ قبل حفظ شده است. این متن به کاربر نمایش داده نمی‌شود.
+    اگر متن یا عنوان عوض شود، نسخه خودکار بالا می‌رود و همه کاربران دوباره آن را می‌بینند.
     """
     return await SystemSettingsService(db).set_announcement(
         payload.enabled, payload.title, payload.body

@@ -46,6 +46,7 @@ import { apiClient } from "../api/client";
 import { useBranding } from "../context/BrandingContext";
 import { useThemeMode } from "../context/ThemeModeContext";
 import { setPresencePage, usePresenceMonitor } from "../utils/presenceSocket";
+import AnnouncementDialog from "./AnnouncementDialog";
 import MobileAppPrompt from "./MobileAppPrompt";
 import MobileAppGate from "./MobileAppGate";
 import BrandLogo, { surfaceTitleSx } from "./BrandLogo";
@@ -636,6 +637,10 @@ export default function Layout() {
       )}
 
       <ChangePasswordDialog open={passwordDialogOpen} onClose={() => setPasswordDialogOpen(false)} />
+
+      {/* اطلاعیه‌ی پاپ‌آپ اینجا mount می‌شود چون Layout فقط برای کاربر واردشده رندر می‌شود
+          (در صفحه‌ی ورود درخواستش با 401 رد می‌شد). */}
+      <AnnouncementDialog />
 
       {/* پیام نتیجه‌ی فعال‌سازی اعلان */}
       <Snackbar
