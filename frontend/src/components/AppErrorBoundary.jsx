@@ -51,11 +51,11 @@ export default class AppErrorBoundary extends Component {
       <Box sx={{ minHeight: "60vh", display: "flex", alignItems: "center", justifyContent: "center", p: 3 }}>
         <Box sx={{ maxWidth: 420, textAlign: "center" }}>
           <Typography variant="h6" fontWeight={800} sx={{ mb: 1 }}>
-            {isChunk ? "نسخه‌ی جدید پرتال آماده است" : "این صفحه با خطا مواجه شد"}
+            {isChunk ? "بارگذاری صفحه کامل نشد" : "این صفحه با خطا مواجه شد"}
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             {isChunk
-              ? "پرتال به‌روز شده است؛ برای ادامه صفحه را دوباره بارگذاری کنید."
+              ? "اتصال خود را بررسی کنید و دوباره تلاش کنید."
               : "خطا برای پشتیبانی ثبت شد. صفحه را دوباره بارگذاری کنید؛ اگر تکرار شد به مدیر سامانه اطلاع دهید."}
           </Typography>
           <Button variant="contained" onClick={() => window.location.reload()}>

@@ -43,3 +43,11 @@ def test_force_stamp_survives_notice_and_is_replaced_by_next_force(tmp_path, mon
     assert first not in worker.read_text()
     assert worker.read_text().count("self.FAIPCO_REFRESH_STAMP") == 1
     assert second != first
+
+
+def test_legacy_client_never_shows_portal_update_dialog():
+    import asyncio
+    from app.api.v1.endpoints.announcement import get_current_announcement
+
+    result = asyncio.run(get_current_announcement(db=None, current_user=None))
+    assert result == {"enabled": False, "version": 0, "title": "", "body": "", "should_show": False}

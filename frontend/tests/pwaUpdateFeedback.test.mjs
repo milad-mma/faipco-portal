@@ -64,3 +64,11 @@ test("offline and suspended pages check on resume, without timers", async () => 
   t.navigator.onLine=true;t.window.dispatchEvent(new Event("online"));await flush();assert.equal(t.reloads,1);
   const count=t.checks;t.stop();t.window.dispatchEvent(new Event("pageshow"));assert.equal(t.checks,count);
 });
+
+test("no release dialog or update copy in the portal shell, outage or chunk recovery", () => {
+  for (const file of ["main.jsx", "components/Layout.jsx", "components/OfflineBanner.jsx", "components/AppErrorBoundary.jsx"]) {
+    const source = readFileSync(new URL("../src/" + file, import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm,"");
+    assert.doesNotMatch(source, /AnnouncementDialog|UpdatePrompt|نسخه.ی جدید پرتال|پرتال به.روز شده|سرور در حال به.روزرسانی|سامانه آماده به روزرسانی/);
+  }
+});
