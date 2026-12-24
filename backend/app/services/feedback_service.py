@@ -18,7 +18,7 @@ from sqlalchemy import and_, case, desc, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import notification_templates
-from app.core.profanity_filter import contains_prohibited_phrase
+from app.core.profanity_filter import PhraseHighlights, contains_prohibited_phrase
 from app.core.site_access import get_sites_with_permission
 from app.models.employee import Employee
 from app.models.feedback import FeedbackCategory, FeedbackMessage, FeedbackReply, FeedbackStatus, ProhibitedPhrase
@@ -27,7 +27,7 @@ from app.models.site import Site
 from app.core.permission_grants import grants_subquery
 from app.models.user import User
 from app.services.push_dispatch import business_event_key, enqueue_event_push
-from app.schemas.feedback import FeedbackMessageOut, FeedbackReplyOut, FeedbackThreadOut, MyFeedbackItemOut
+from app.schemas.feedback import FeedbackMessageOut, FeedbackReplyOut, FeedbackThreadOut, MyFeedbackItemOut, MyFeedbackReplyOut
 
 FEEDBACK_RATE_LIMIT_SECONDS = 60  # حداقل فاصله بین دو پیام از یک فرستنده (ثانیه)
 
@@ -63,6 +63,18 @@ class FeedbackService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
+        self._highlights = None
+
+    async def _matcher(self):
+        if self._highlights is None:
+            self._highlights = PhraseHighlights(await self._get_prohibited_phrases())
+        return self._highlights
+
+    async def mark_items(self, messages, items):
+        for msg, item in zip(messages, items, strict=True):
+            if msg.contains_profanity:
+                (await self._matcher()).mark_message(item)
+        return items
 
     async def is_profanity_reveal_enabled(self) -> bool:
         """
@@ -313,6 +325,7 @@ class FeedbackService:
                 feedback, sender, employee, sid, name, viewer=current_user,
                 profanity_reveal=profanity_reveal, reply_sites=reply_sites, stats=stats.get(feedback.id),
             ) for feedback, sender, employee, sid, name in rows]
+            await self.mark_items((r[0] for r in rows), items)
         return dict(items=items, total=total, page=page, page_size=size, counts=counts, options=choices)
 
     # ---------- گفتگو (پاسخ بازبین / پیگیری فرستنده) ----------
@@ -416,7 +429,7 @@ class FeedbackService:
             raise FeedbackNotFound("پیام یافت نشد")
         return feedback, sender, employee, site_id_val, site_name
 
-    async def _replies_out(self, feedback: FeedbackMessage, viewer: User, reveal_sender: bool) -> list[FeedbackReplyOut]:
+    async def _replies_out(self, feedback: FeedbackMessage, viewer: User, reveal_sender: bool, *, review: bool = False) -> list[MyFeedbackReplyOut]:
         """پاسخ‌های یک پیام به ترتیب زمان؛ نام نویسنده‌ی پاسخ فرستنده فقط با reveal_sender."""
         result = await self.db.execute(
             select(FeedbackReply, User, Employee)
@@ -425,16 +438,19 @@ class FeedbackService:
             .where(FeedbackReply.feedback_id == feedback.id)
             .order_by(FeedbackReply.created_at, FeedbackReply.id)
         )
-        out: list[FeedbackReplyOut] = []
+        out: list[MyFeedbackReplyOut] = []
+        schema = FeedbackReplyOut if review else MyFeedbackReplyOut
         for reply, author, employee in result.all():
             show_name = reveal_sender or not (reply.is_from_sender or reply.author_user_id == feedback.sender_id)
             out.append(
-                FeedbackReplyOut(
+                schema(
                     id=reply.id,
                     is_from_sender=reply.is_from_sender,
                     is_mine=reply.author_user_id == viewer.id,
                     author_name=self._display_name(author, employee) if show_name else None,
                     body=reply.body,
+                    **({"body_marks": (await self._matcher()).ranges(reply.body)}
+                       if review and reply.is_from_sender and reply.contains_profanity else {}),
                     created_at=reply.created_at,
                 )
             )
@@ -450,7 +466,8 @@ class FeedbackService:
             feedback, sender, employee, site_id_val, site_name,
             viewer=current_user, profanity_reveal=profanity_reveal, reply_sites=reply_sites, stats=stats.get(feedback.id),
         )
-        replies = await self._replies_out(feedback, current_user, message.sender_id is not None)
+        await self.mark_items([feedback], [message])
+        replies = await self._replies_out(feedback, current_user, message.sender_id is not None, review=True)
         from app.services.feedback_referrals import management
         fields = await management(self.db, current_user, feedback, site_id_val)
         return FeedbackThreadOut(message=message, replies=replies, **fields)
@@ -494,7 +511,8 @@ class FeedbackService:
         messages = list(result.scalars().all())
         stats = await self._reply_stats([m.id for m in messages])
         last_reviewer = await self._last_reviewer_reply_at([m.id for m in messages])
-        return [self._my_item_out(m, stats.get(m.id), last_reviewer.get(m.id)) for m in messages]
+        items = [self._my_item_out(m, stats.get(m.id), last_reviewer.get(m.id)) for m in messages]
+        return items
 
     async def _last_reviewer_reply_at(self, feedback_ids: list[int]) -> dict[int, datetime]:
         """زمان آخرین پاسخ بازبین برای هر پیام (برای نشانگر «پاسخ جدید» فرستنده)."""

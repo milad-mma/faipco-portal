@@ -143,3 +143,24 @@ def test_empty_phrase_list_never_flags():
 def test_combined_evasion_techniques():
     """ترکیب چند تکنیک هم‌زمان: نویسه عربی + تکرار حرف + علامت بین حروف."""
     assert contains_prohibited_phrase("ك.ي.ررر", PHRASES) is True
+
+
+def test_highlight_preserves_original_offsets_and_spellings():
+    from app.core.profanity_filter import PhraseHighlights
+    phrases = ["کریم", "دو واژه", "خر"]
+    checker = PhraseHighlights(phrases)
+    text = "🎈 خرید، کَـريییم! دو‌واژه، ک.ر.ی.م و خر"
+    assert contains_prohibited_phrase(text, phrases)
+    assert [text[i:j] for i,j in checker.ranges(text)] == ["کَـريییم", "دو‌واژه", "ک.ر.ی.م", "خر"]
+    assert not checker.ranges("خرید و کریمانه")
+    assert not checker.ranges("")
+    assert not PhraseHighlights([]).ranges(text)
+
+
+def test_highlight_multiple_matches_and_phrase_across_fields():
+    from types import SimpleNamespace
+    from app.core.profanity_filter import PhraseHighlights
+    m = SimpleNamespace(title="آزمون دو", message="واژه و مثال، مثال!")
+    PhraseHighlights(["دو واژه", "مثال", "واژه"]).mark_message(m)
+    assert [m.title[i:j] for i,j in m.title_marks] == ["دو"]
+    assert [m.message[i:j] for i,j in m.message_marks] == ["واژه", "مثال", "مثال"]

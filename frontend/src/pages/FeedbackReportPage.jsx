@@ -4,6 +4,7 @@
  * گفتگوی هر پیام (پاسخ با نام بازبین؛ فرستنده‌ی ناشناس همچنان بی‌نام) برای دارنده‌ی feedback.reply،
  * و برای Admin، تب مدیریت کلمات نامناسب که ناشناس بودن پیام را لغو می‌کنند.
  */
+import FeedbackText from "../components/FeedbackText";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -298,11 +299,11 @@ function FeedbackMessagesList({ canDelete }) {
                     fontWeight={700}
                     sx={{ mb: 0.5 }}
                   >
-                    {m.title}
+                    <FeedbackText text={m.title} marks={m.title_marks} />
                   </Typography>
                 )}
                 <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
-                  {m.message}
+                  <FeedbackText text={m.message} marks={m.message_marks} />
                 </Typography>
               </Card>
             );
@@ -424,11 +425,11 @@ export function FeedbackThreadDialog({ assigned = false, id, focusReply, onClose
                     fontWeight={700}
                     sx={{ mb: 0.5 }}
                   >
-                    {m.title}
+                    <FeedbackText text={m.title} marks={m.title_marks} />
                   </Typography>
                 )}
                 <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
-                  {m.message}
+                  <FeedbackText text={m.message} marks={m.message_marks} />
                 </Typography>
               </Box>
               {m.can_reply && (
@@ -439,6 +440,7 @@ export function FeedbackThreadDialog({ assigned = false, id, focusReply, onClose
               )}
               <ReferralPanel thread={thread} assigned={assigned} onUpdate={applyThread} />
               <FeedbackThread
+                showMarks
                 hideSenderName={maskFeedbackSender(m)}
                 focusReply={focusReply}
                 replies={thread.replies}

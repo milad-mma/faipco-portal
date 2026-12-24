@@ -253,11 +253,11 @@ async def delivery_users(db, msg, ids, event):
     return {uid} if allowed else set()
 
 
-async def output(db, user, rows):
-    svc = FeedbackService(db)
+async def output(db, user, rows, svc=None):
+    svc = svc or FeedbackService(db)
     enabled = await svc.is_profanity_reveal_enabled()
     stats = await svc._reply_stats([r[0].id for r in rows])
-    return [
+    items = [
         svc._message_out(
             msg,
             sender,
@@ -271,6 +271,7 @@ async def output(db, user, rows):
         )
         for msg, sender, emp, site in rows
     ]
+    return await svc.mark_items((r[0] for r in rows), items)
 
 
 async def page(db, user, number):
@@ -302,9 +303,9 @@ async def thread(db, user, mid, body=None):
         await db.flush()
         await svc._notify_sender_of_reply(msg, reply.id)
         await db.flush()
-    message = (await output(db, user, [row]))[0]
+    message = (await output(db, user, [row], svc))[0]
     message.can_reply = msg.status in ("new", "in_review")
-    replies = await svc._replies_out(msg, user, message.sender_id is not None)
+    replies = await svc._replies_out(msg, user, message.sender_id is not None, review=True)
     result = FeedbackThreadOut(message=message, replies=replies, referrals=[msg.referral_log[-1]])
     if body is not None:
         await db.commit()

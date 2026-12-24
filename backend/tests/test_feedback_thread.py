@@ -84,7 +84,7 @@ async def test_feedback_queues_visibility_and_paging(monkeypatch):
     pytest.importorskip("aiosqlite")
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from app.db.session import Base
-    from app.models.feedback import FeedbackMessage as M, FeedbackReply as R, FeedbackCategory
+    from app.models.feedback import FeedbackMessage as M, FeedbackReply as R, FeedbackCategory, ProhibitedPhrase
     from app.models.site import Site
     from app.models.employee import Employee
     from app.models.user import User
@@ -93,7 +93,7 @@ async def test_feedback_queues_visibility_and_paging(monkeypatch):
 
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        tables = [x.__table__ for x in (Site, Employee, User, M, R, SystemSetting)]
+        tables = [x.__table__ for x in (Site, Employee, User, M, R, SystemSetting, ProhibitedPhrase)]
         await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
     async with async_sessionmaker(engine, expire_on_commit=False)() as db:
         admin, author = [User(id=i, username=str(i), password_hash="dummy", is_superuser=i == 1)
@@ -116,6 +116,12 @@ async def test_feedback_queues_visibility_and_paging(monkeypatch):
         assert len((await svc.get_feedback_list(author, personal=True, page=2, page_size=10))["items"]) == 5
         message = await db.get(M, 1)
         message.sender_personnel_code = "00123"
+        db.add(ProhibitedPhrase(phrase="تست"))
+        message.message = "🎈 تست"
+        from sqlalchemy import select
+        reply = await db.scalar(select(R).where(R.feedback_id == 1))
+        reply.body = "تست!"
+        reply.contains_profanity = True
         await db.commit()
         for flagged, enabled in ((False, True), (True, True), (True, False), (False, False)):
             message.contains_profanity = flagged
@@ -123,12 +129,17 @@ async def test_feedback_queues_visibility_and_paging(monkeypatch):
             thread = await svc.get_thread(admin, 1)
             visible = flagged and enabled
             expected = author.username if visible else None
+            assert thread.message.message_marks == ([(2, 5)] if flagged else [])
+            assert thread.replies[0].body_marks == [(0, 3)]
             assert thread.message.sender_name == expected
             assert thread.message.sender_id == (2 if visible else None)
             assert "sender_personnel_code" not in thread.model_dump_json()
             assert [r.author_name for r in thread.replies] == [expected]
             own = await svc.get_my_thread(author, 1)
             assert own["replies"][0].author_name == expected
+            page = await svc.get_feedback_list(author, personal=True)
+            for item in [own["message"], *own["replies"], *page["items"], *await svc.list_my_feedback(author)]:
+                assert not any(key.endswith("_marks") for key in item.model_dump())
             listing = await svc.get_feedback_list(admin, sender_id=2, options=True)
             assert listing["total"] == int(visible)
             assert listing["options"]["senders"] == ({2: author.username} if visible else {})

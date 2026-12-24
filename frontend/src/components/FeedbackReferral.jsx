@@ -1,3 +1,4 @@
+import FeedbackText from "./FeedbackText";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -295,7 +296,7 @@ export function AssignedList({ onCount, onOpen }) {
               justifyContent="space-between"
             >
               <Typography fontWeight={700} noWrap>
-                {m.title || "پیام"}
+                <FeedbackText text={m.title || "پیام"} marks={m.title_marks} />
               </Typography>
               <Chip
                 size="small"
@@ -304,7 +305,7 @@ export function AssignedList({ onCount, onOpen }) {
               />
             </Stack>
             <Typography variant="body2" noWrap sx={{ my: 1 }}>
-              {m.message}
+              <FeedbackText text={m.message} marks={m.message_marks} />
             </Typography>
             <Typography variant="caption" color="text.secondary">
               زمان ارجاع {date(m.referred_at)}

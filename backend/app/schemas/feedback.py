@@ -28,6 +28,8 @@ class FeedbackMessageOut(BaseModel):
     category: FeedbackCategory
     title: str | None = None
     message: str
+    title_marks: list[tuple[int, int]] = Field(default_factory=list)
+    message_marks: list[tuple[int, int]] = Field(default_factory=list)
     is_anonymous_requested: bool
     contains_profanity: bool
     created_at: datetime
@@ -60,7 +62,7 @@ class FeedbackReplyIn(BaseModel):
         return text
 
 
-class FeedbackReplyOut(BaseModel):
+class MyFeedbackReplyOut(BaseModel):
     """
     یک پاسخ در گفتگو. برای پاسخ فرستنده، author_name فقط وقتی پر است که بیننده اجازه‌ی دیدن هویت او را دارد
     (superuser، پیام غیرناشناس، یا آشکارشده با الفاظ نامناسب)؛ وگرنه None و فرانت‌اند «فرستنده» نشان می‌دهد.
@@ -72,6 +74,10 @@ class FeedbackReplyOut(BaseModel):
     author_name: str | None = None
     body: str
     created_at: datetime
+
+
+class FeedbackReplyOut(MyFeedbackReplyOut):
+    body_marks: list[tuple[int, int]] = Field(default_factory=list)
 
 
 class ReferralRecord(BaseModel):

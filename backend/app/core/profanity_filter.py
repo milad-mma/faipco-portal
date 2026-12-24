@@ -21,6 +21,9 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+
+from app.core.persian_text_normalize import normalize_persian_fragment, token_matches
 
 from app.core.persian_text_normalize import collapse_repeated_letters, normalize_persian_text, tokenize
 
@@ -94,3 +97,68 @@ def _matches_as_token_sequence(text_tokens: list[str], phrase_tokens: list[str])
         if text_tokens[start : start + m] == phrase_tokens:
             return True
     return False
+
+class PhraseHighlights:
+    """Map matches back to half-open Unicode code point offsets in the original text."""
+
+    def __init__(self, phrases):
+        self.by_first = {}
+        self.patterns = {}
+        for phrase in phrases:
+            parts = tuple(_normalize_word(t) for t in tokenize(normalize_persian_text(phrase)))
+            if not parts:
+                continue
+            self.by_first.setdefault(parts[0], set()).add(parts)
+            if len(parts) == 1 and len(parts[0]) >= _MIN_LENGTH_FOR_BROKEN_FORM_DETECTION:
+                self.patterns[parts[0]] = _build_broken_form_pattern(parts[0])
+
+    @staticmethod
+    def _index(text):
+        # Keep combining characters with their base. Each collapsed character
+        # remembers the whole original run, including stretched spellings.
+        chars, starts, ends = [], [], []
+        i = 0
+        while i < len(text):
+            start = i
+            i += 1
+            while i < len(text) and unicodedata.category(text[i]).startswith("M"):
+                i += 1
+            for ch in normalize_persian_fragment(text[start:i]):
+                ch = " " if ch.isspace() else ch
+                if chars and chars[-1] == ch:
+                    ends[-1] = i
+                else:
+                    chars.append(ch)
+                    starts.append(start)
+                    ends.append(i)
+        return "".join(chars), starts, ends
+
+    def ranges(self, text):
+        if not text or not self.by_first:
+            return []
+        normalized, starts, ends = self._index(text)
+        matches = list(token_matches(normalized))
+        words = tuple(m.group() for m in matches)
+        found = set()
+        for i, word in enumerate(words):
+            for parts in self.by_first.get(word, ()):
+                if words[i:i+len(parts)] == parts:
+                    found.add((matches[i].start(), matches[i+len(parts)-1].end()))
+        for pattern in self.patterns.values():
+            found.update(m.span() for m in pattern.finditer(normalized))
+        result = []
+        for left, right in sorted(found):
+            a, z = starts[left], ends[right-1]
+            if result and result[-1][1] > a:
+                result[-1] = (result[-1][0], max(result[-1][1], z))
+            else:
+                result.append((a, z))
+        return result
+
+    def mark_message(self, item):
+        # Submission checks title and message together. A phrase may span both.
+        title = item.title or ""
+        offset = len(title) + 1
+        ranges = self.ranges(title + " " + item.message)
+        item.title_marks = [(a, min(z, len(title))) for a,z in ranges if a < len(title)]
+        item.message_marks = [(max(a-offset, 0), z-offset) for a,z in ranges if z > offset]

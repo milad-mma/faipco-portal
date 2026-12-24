@@ -8,6 +8,7 @@
  * senderNote (تذکر ناشناس بودن برای فرستنده)، emptyText، hideSenderName (فرستنده درخواست ناشناس داشته: نام پاسخ‌های او
  * به صورت «ناشناس» نمایش داده می‌شود).
  */
+import FeedbackText from "./FeedbackText";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, CircularProgress, Stack, MenuItem, TextField, Typography } from "@mui/material";
 import SendOutlinedIcon from "@mui/icons-material/SendOutlined";
@@ -21,7 +22,7 @@ export const FEEDBACK_STATUS_LABELS = {
 };
 export const FEEDBACK_STATUS_COLORS = { new: "warning", in_review: "info", answered: "success", closed: "default" };
 
-export default function FeedbackThread({ allowTemplates = false, focusReply, replies, canReply, onSend, closed, senderNote, emptyText, hideSenderName = false }) {
+export default function FeedbackThread({ showMarks = false, allowTemplates = false, focusReply, replies, canReply, onSend, closed, senderNote, emptyText, hideSenderName = false }) {
   const target = useRef(null);
   useEffect(() => {
     if (!focusReply) return;
@@ -72,9 +73,6 @@ export default function FeedbackThread({ allowTemplates = false, focusReply, rep
                 color: r.is_mine ? "primary.contrastText" : "text.primary",
               }}
             >
-              {focusReply === r.id && (
-                <Typography variant="caption" fontWeight={700}>پاسخ مربوط به اعلان</Typography>
-              )}
               <Stack direction="row" justifyContent="space-between" spacing={1.5} sx={{ mb: 0.25 }}>
                 <Typography variant="caption" fontWeight={700}>
                   {r.is_mine ? (
@@ -90,7 +88,7 @@ export default function FeedbackThread({ allowTemplates = false, focusReply, rep
                 </Typography>
               </Stack>
               <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
-                {r.body}
+                {showMarks ? <FeedbackText text={r.body} marks={r.body_marks} /> : r.body}
               </Typography>
             </Box>
           ))}

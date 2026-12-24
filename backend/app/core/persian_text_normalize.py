@@ -44,6 +44,12 @@ def normalize_persian_text(text: str) -> str:
     خروجی: متن نرمال‌شده، آماده برای توکن‌سازی/مقایسه - نه لزوماً برای
     نمایش به کاربر.
     """
+    text = normalize_persian_fragment(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def normalize_persian_fragment(text: str) -> str:
+    """Apply the same Unicode transformations without trimming word boundaries."""
     # Unicode NFKC - یکسان‌سازی اشکال ترکیبی/سازگاری نویسه‌ها
     text = unicodedata.normalize("NFKC", text)
 
@@ -57,8 +63,6 @@ def normalize_persian_text(text: str) -> str:
     # «می‌روم» نیم‌فاصله در واقع مرز دو تکواژ است؛ برای تشخیص کلمه
     # نامناسب، رفتار به‌عنوان فاصله معمولی امن‌تر و کافی است.
     text = text.replace(_ZERO_WIDTH_NON_JOINER, " ")
-    text = re.sub(r"\s+", " ", text).strip()  # جمع‌کردن فاصله‌های تکراری
-
     return text
 
 
@@ -82,6 +86,13 @@ def strip_noise_characters(text: str) -> str:
     return _NOISE_CHARS_PATTERN.sub("", text)
 
 
+_TOKEN = re.compile(r"[^\s.,!?؟،؛:\-_/\\|]+")
+
+
+def token_matches(text: str):
+    return _TOKEN.finditer(text)
+
+
 def tokenize(normalized_text: str) -> list[str]:
     """متن نرمال‌شده (normalize_persian_text) را بر اساس فاصله و علائم نگارشی رایج به توکن‌ها می‌شکند."""
-    return [t for t in re.split(r"[\s.,!?؟،؛:\-_/\\|]+", normalized_text) if t]
+    return _TOKEN.findall(normalized_text)
