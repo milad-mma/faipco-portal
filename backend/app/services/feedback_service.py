@@ -119,8 +119,13 @@ class FeedbackService:
         # قابل‌مشاهده پیام است، نه فقط یک برچسب داخلی.
         contains_profanity = contains_prohibited_phrase(f"{title} {message}", prohibited_phrases)
 
+        # Keep the Employee in this session for the notification site lookup as well.
+        employee = await self.db.get(Employee, sender.employee_id) if sender.employee_id is not None else None
         feedback = FeedbackMessage(
             sender_id=sender.id,
+            sender_personnel_code=(
+                employee.personnel_code if employee and not employee.is_manually_created else None
+            ),
             category=category,
             title=title.strip(),
             message=message.strip(),

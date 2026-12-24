@@ -121,3 +121,58 @@ async def test_feedback_queues_visibility_and_paging(monkeypatch):
         monkeypatch.setattr(svc, "_get_accessible_scope", AsyncMock(return_value=({9}, True)))
         assert (await svc.get_feedback_list(reviewer, options=True))["total"] == 0
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_sender_code_snapshot(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from app.models.feedback import FeedbackCategory
+    from app.schemas.feedback import FeedbackMessageOut, MyFeedbackItemOut
+
+    db = AsyncMock()
+    db.add = Mock()
+    svc = _svc()(db)
+    monkeypatch.setattr(svc, "_check_rate_limit", AsyncMock())
+    monkeypatch.setattr(svc, "_get_prohibited_phrases", AsyncMock(return_value=[]))
+    notify = AsyncMock()
+    monkeypatch.setattr(svc, "_notify_reviewers_of_new_feedback", notify)
+    for anonymous in (True, False):
+        for employee_id, manual, expected in [(7, False, "00123"), (8, True, None), (None, False, None)]:
+            employee = SimpleNamespace(personnel_code="00123", is_manually_created=manual)
+            db.get.return_value = employee
+            sender = SimpleNamespace(id=11, employee_id=employee_id)
+            msg = await svc.submit_feedback(sender, FeedbackCategory.comment, "title", "test", anonymous)
+            employee.personnel_code = "99999"
+            assert msg.sender_id == 11 and msg.sender_personnel_code == expected
+            assert msg.is_anonymous_requested == anonymous
+    assert notify.await_count == 6
+    for schema in (FeedbackMessageOut, MyFeedbackItemOut):
+        assert "sender_personnel_code" not in schema.model_fields
+
+
+def test_feedback_sender_code_upgrade():
+    import runpy
+    from pathlib import Path
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).resolve().parents[2] / "database/migrations/versions/186_feedback_sender_code.py"
+    migration = runpy.run_path(str(path))
+    with sa.create_engine("sqlite://").begin() as conn:
+        for stmt in (
+            "CREATE TABLE feedback_messages (sender_id INTEGER)",
+            "CREATE TABLE users (id INTEGER, employee_id INTEGER)",
+            "CREATE TABLE employees (id INTEGER, personnel_code VARCHAR(64), is_manually_created BOOLEAN)",
+            "INSERT INTO feedback_messages VALUES (1),(2),(3)",
+            "INSERT INTO users VALUES (1,9),(2,8),(3,NULL)",
+            "INSERT INTO employees VALUES (9,'00123',FALSE),(8,'999',TRUE)",
+        ):
+            conn.exec_driver_sql(stmt)
+        with Operations.context(MigrationContext.configure(conn)):
+            migration["upgrade"]()
+            assert conn.exec_driver_sql(
+                "SELECT sender_personnel_code FROM feedback_messages ORDER BY sender_id"
+            ).scalars().all() == ["00123", None, None]
+            migration["downgrade"]()
+            assert conn.exec_driver_sql("SELECT count(*) FROM feedback_messages").scalar() == 3

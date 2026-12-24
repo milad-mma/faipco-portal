@@ -4,7 +4,7 @@ import {
   Autocomplete,
   Box,
   Button,
-  Chip,
+  ButtonBase,
   Drawer,
   IconButton,
   LinearProgress,
@@ -16,7 +16,15 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { Refresh, Tune } from "@mui/icons-material";
+import {
+  Refresh,
+  Tune,
+  ScheduleRounded,
+  ManageSearchRounded,
+  TaskAltRounded,
+  LockOutlined,
+  ForumOutlined,
+} from "@mui/icons-material";
 import JalaliCalendarField from "./JalaliCalendarField";
 import { jalaliToGregorian } from "../utils/jalaliDate";
 import { apiClient } from "../api/client";
@@ -29,6 +37,101 @@ const buckets = {
   closed: "بسته شده",
   "": "همه پیام‌ها",
 };
+const stylesByQueue = {
+  waiting: [ScheduleRounded, "#A04409", "#FFF2DF", "#FFD090"],
+  in_review: [ManageSearchRounded, "#1754AA", "#EAF3FF", "#A9D1FF"],
+  answered: [TaskAltRounded, "#08734F", "#E4F8EF", "#84E3BB"],
+  closed: [LockOutlined, "#475569", "#EFF2F6", "#CFD9E7"],
+  "": [ForumOutlined, "#6D36AF", "#F3ECFF", "#D9BCFF"],
+};
+
+function FeedbackQueues({ counts, value, onSelect }) {
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  return (
+    <Box sx={{ containerType: "inline-size", mb: 1.5 }}>
+      <Box
+        role="group"
+        aria-label="وضعیت پیام‌ها"
+        sx={{
+          display: "grid",
+          gap: 1,
+          gridTemplateColumns: "repeat(2,minmax(0,1fr))",
+          "@container (min-width: 600px)": {
+            gridTemplateColumns: "repeat(5,minmax(0,1fr))",
+          },
+        }}
+      >
+        {Object.entries(buckets).map(([key, label]) => {
+          const [Icon, tone, tint, night] = stylesByQueue[key];
+          const selected = value === key;
+          const count = key ? counts[key] || 0 : total;
+          return (
+            <ButtonBase
+              key={key}
+              aria-pressed={selected}
+              onClick={() => onSelect(key)}
+              sx={(theme) => {
+                const dark = theme.palette.mode === "dark";
+                const ink = dark ? night : tone;
+                return {
+                  minWidth: 0,
+                  minHeight: key ? 64 : 44,
+                  borderRadius: "14px",
+                  display: "flex",
+                  flexDirection: key ? "column" : "row",
+                  gap: key ? 0.25 : 1,
+                  gridColumn: key ? "auto" : "1 / -1",
+                  p: 0.75,
+                  "@container (min-width: 600px)": {
+                    gridColumn: "auto",
+                    flexDirection: "column",
+                    gap: 0.5,
+                    minHeight: 76,
+                  },
+                  color: selected ? "#fff" : ink,
+                  bgcolor: selected ? tone : dark ? tone + "35" : tint,
+                  border: "1px solid",
+                  borderColor: selected ? ink : ink + "40",
+                  boxShadow: selected ? "0 3px 9px " + tone + "40" : "none",
+                  "&:hover": { borderColor: ink },
+                  "&.Mui-focusVisible": {
+                    outline: "2px solid",
+                    outlineColor: ink,
+                    outlineOffset: 2,
+                  },
+                };
+              }}
+            >
+              <Box
+                component="span"
+                sx={{ display: "flex", alignItems: "center", gap: 0.75 }}
+              >
+                <Icon sx={{ fontSize: 19 }} />
+                <Typography
+                  component="span"
+                  fontWeight={800}
+                  fontSize={17}
+                  lineHeight={1.35}
+                >
+                  {fa(count)}
+                </Typography>
+              </Box>
+              <Typography
+                component="span"
+                fontWeight={700}
+                fontSize={13}
+                lineHeight={1.6}
+              >
+                {label}
+              </Typography>
+            </ButtonBase>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}
+
 const topics = { complaint: "انتقاد", suggestion: "پیشنهاد", comment: "نظر" };
 const fa = (n) => n.toLocaleString("fa-IR");
 const empty = {
@@ -297,6 +400,11 @@ function Filters({
   const site = !personal && field("site_id", "سایت", choices?.sites || {});
   return (
     <Box ref={root} sx={{ minWidth: 0, mb: 1.5 }}>
+      <FeedbackQueues
+        counts={counts}
+        value={filters.queue}
+        onSelect={(v) => change("queue", v)}
+      />
       <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 3 }}>
         <Stack spacing={1.5}>
           <Stack direction="row" gap={1} alignItems="center">
@@ -344,37 +452,15 @@ function Filters({
               {extra}
             </Box>
           )}
-          <Stack
-            direction="row"
-            gap={0.75}
-            flexWrap="wrap"
-            useFlexGap
-            alignItems="center"
-          >
-            {Object.entries(buckets).map(([v, label]) => (
-              <Chip
-                key={v}
-                size="small"
-                color={filters.queue === v ? "primary" : "default"}
-                variant={filters.queue === v ? "filled" : "outlined"}
-                label={
-                  label +
-                  " " +
-                  fa(
-                    v
-                      ? counts[v] || 0
-                      : Object.values(counts).reduce((a, b) => a + b, 0),
-                  )
-                }
-                onClick={() => change("queue", v)}
-              />
-            ))}
-            {!!(active || search) && (
-              <Button size="small" onClick={clear}>
-                پاک کردن فیلترها
-              </Button>
-            )}
-          </Stack>
+          {!!(active || search) && (
+            <Button
+              sx={{ alignSelf: "flex-start" }}
+              size="small"
+              onClick={clear}
+            >
+              پاک کردن فیلترها
+            </Button>
+          )}
         </Stack>
       </Paper>
       <Drawer anchor="bottom" open={sheet && !wide} onClose={() => show(false)}>

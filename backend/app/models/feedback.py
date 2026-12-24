@@ -48,6 +48,8 @@ class FeedbackMessage(Base, TimestampMixin):
     # فرستنده همیشه ثبت می‌شود (حتی اگر ناشناس درخواست شده) تا Admin واقعی
     # همیشه آن را ببیند و در صورت وجود الفاظ نامناسب، هویت برای دارنده مجوز هم آشکار شود.
     sender_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    # نسخهٔ کد کاراوب هنگام ثبت پیام، فقط برای دیتابیس و خارج از خروجی‌های API
+    sender_personnel_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     category: Mapped[FeedbackCategory] = mapped_column(
         Enum(FeedbackCategory, name="feedback_category"), nullable=False
     )
