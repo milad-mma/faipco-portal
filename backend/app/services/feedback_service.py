@@ -138,7 +138,7 @@ class FeedbackService:
     async def _notify_reviewers_of_new_feedback(self, sender: User, feedback_id: int, event_id: int, *, follow_up: bool = False) -> None:
         """
         به دارندگان مجوز feedback.view / feedback.view_all / feedback.reply (به‌جز خودِ فرستنده) اعلان Push می‌فرستد؛
-        فقط کسانی که این مجوز را سراسری یا برای سایت فرستنده دارند (feedback.view_all همیشه).
+        فقط کسانی که این مجوز را سراسری یا برای سایت فرستنده دارند.
         follow_up=True: پاسخ تازه‌ی فرستنده در یک گفتگو (متن متفاوت).
         متن اعلان هیچ اشاره‌ای به فرستنده، عنوان یا محتوا ندارد (حفظ محرمانگی روی صفحه قفل گوشی).
         خطاها فقط لاگ می‌شوند.
@@ -153,14 +153,17 @@ class FeedbackService:
         )
         # سایت فرستنده: بازبین‌های سایتیِ سایت‌های دیگر اعلان نمی‌گیرند
         sender_site_id = await self._sender_site_id(sender)
-        site_condition = g.c.site_id.is_(None) | (g.c.code == "feedback.view_all")
+        site_condition = g.c.site_id.is_(None)
         if sender_site_id is not None:
             site_condition = site_condition | (g.c.site_id == sender_site_id)
         stmt = stmt.where(site_condition)
         result = await self.db.execute(stmt)
         user_ids = {row[0] for row in result.all()} - {sender.id}  # حذف خودِ فرستنده
         key = "feedback.follow_up" if follow_up else "feedback.new_message"
-        await enqueue_event_push(self.db, user_ids, "/feedback-report",
+        url = f"/feedback-report?id={feedback_id}"
+        if follow_up:
+            url += f"&reply={event_id}"
+        await enqueue_event_push(self.db, user_ids, url,
             await notification_templates.render(self.db, None, key),
             event_key=business_event_key("feedback", feedback_id, event_id, key.split(".")[1]))
 
@@ -176,7 +179,8 @@ class FeedbackService:
         اعلان Push به فرستنده‌ی پیام وقتی بازبین پاسخ می‌دهد. متن عمومی است (بدون عنوان/متن) تا روی صفحه‌ی قفل
         چیزی از محتوا دیده نشود؛ لینک به تب «پیام‌های من». خطاها فقط لاگ می‌شوند.
         """
-        await enqueue_event_push(self.db, {feedback.sender_id}, "/feedback?tab=mine",
+        url = f"/feedback?tab=mine&id={feedback.id}&reply={reply_id}"
+        await enqueue_event_push(self.db, {feedback.sender_id}, url,
             await notification_templates.render(self.db, None, "feedback.reply"),
             event_key=business_event_key("feedback", feedback.id, reply_id, "reply"))
 
@@ -208,118 +212,107 @@ class FeedbackService:
         return combined, bool(combined)
 
     async def get_feedback_list(
-        self,
-        current_user: User,
-        *,
-        sender_id: int | None = None,
-        site_id: int | None = None,
-        category: FeedbackCategory | None = None,
-        is_anonymous: bool | None = None,
-        status: FeedbackStatus | None = None,
-        date_from: datetime | None = None,
-        date_to: datetime | None = None,
-        page: int = 1,
-        page_size: int = 25,
+        self, current_user: User, *, sender_id=None, site_id=None, category=None,
+        is_anonymous=None, status=None, date_from=None, date_to=None, page=1,
+        page_size=25, personal=False, queue=None, q="", until=None, options=False,
     ) -> dict:
-        """
-        فهرست صفحه‌بندی‌شده پیام‌ها با فیلترهای اختیاری، محدود به سایت‌های قابل‌دسترسی کاربر.
-        فرستنده طبق قواعد محرمانگی پنهان/آشکار می‌شود. خروجی: {items, total, page, page_size}.
-        خطا: FeedbackAccessDenied اگر کاربر هیچ دسترسی نداشته باشد.
-        """
-        accessible_site_ids, has_access = await self._get_accessible_scope(current_user)
-        if not has_access:
-            raise FeedbackAccessDenied("اجازه مشاهده انتقادات و پیشنهادات را ندارید")
+        """Shared paging and search. Ownership and reviewer visibility are separate."""
+        from app.models.feedback import feedback_queue
 
-        # آخرین پاسخ هر پیام از فرستنده است؟ (زیرکوئری) — پیام‌هایی که فرستنده در گفتگویشان پاسخ تازه داده و بسته نیستند،
-        # «نیازمند اقدام بازبین»اند و بالای فهرست می‌آیند (به ترتیب زمان آخرین پاسخ)؛ بقیه جدیدترین اول.
-        last_reply_from_sender = (
-            select(FeedbackReply.is_from_sender)
-            .where(FeedbackReply.feedback_id == FeedbackMessage.id)
-            .order_by(desc(FeedbackReply.created_at), desc(FeedbackReply.id))
-            .limit(1)
-            .correlate(FeedbackMessage)
-            .scalar_subquery()
-        )
-        last_reply_at = (
-            select(func.max(FeedbackReply.created_at))
-            .where(FeedbackReply.feedback_id == FeedbackMessage.id)
-            .correlate(FeedbackMessage)
-            .scalar_subquery()
-        )
-        needs_action = case(
-            (and_(FeedbackMessage.status != FeedbackStatus.closed.value, last_reply_from_sender.is_(True)), 0),
-            else_=1,
-        )
-
-        # کوئری اصلی: پیام + فرستنده + پرسنل و سایت فرستنده
-        query = (
-            select(FeedbackMessage, User, Employee, Site.id, Site.name)
-            .join(User, User.id == FeedbackMessage.sender_id)
-            .outerjoin(Employee, Employee.id == User.employee_id)
-            .outerjoin(Site, Site.id == Employee.site_id)
-            .order_by(needs_action, desc(case((needs_action == 0, last_reply_at), else_=FeedbackMessage.created_at)))
-        )
-
-        profanity_reveal = await self.is_profanity_reveal_enabled()
-
-        # شرط‌های فیلتر؛ پیام‌های حذف‌شده (حذف نرم) هرگز در فهرست نمی‌آیند
-        conditions = [FeedbackMessage.is_deleted.is_(False)]
-        if accessible_site_ids is not None:
-            conditions.append(Employee.site_id.in_(accessible_site_ids))
-        # فیلتر فرستنده/سایت برای بازبین غیر Admin فقط روی پیام‌هایی اعمال می‌شود که هویتشان برای او آشکار است؛
-        # وگرنه با ?sender_id=… می‌توان پیام ناشناس را به یک نفر نسبت داد (نشت هویت از راه فیلتر).
-        if (sender_id is not None or site_id is not None) and not current_user.is_superuser:
-            conditions.append(
-                or_(
-                    FeedbackMessage.is_anonymous_requested.is_(False),
-                    FeedbackMessage.contains_profanity.is_(True) if profanity_reveal else false(),
-                )
+        msg = FeedbackMessage
+        conditions = [msg.is_deleted.is_(False)]
+        choices = None
+        if personal:
+            conditions.append(msg.sender_id == current_user.id)
+            source = select(msg)
+        else:
+            sites, allowed = await self._get_accessible_scope(current_user)
+            if not allowed:
+                raise FeedbackAccessDenied("اجازه مشاهده انتقادات و پیشنهادات را ندارید")
+            if sites is not None:
+                conditions.append(Employee.site_id.in_(sites))
+            source = (
+                select(msg, User, Employee, Site.id, Site.name)
+                .join(User, User.id == msg.sender_id)
+                .outerjoin(Employee, Employee.id == User.employee_id)
+                .outerjoin(Site, Site.id == Employee.site_id)
             )
-        if sender_id is not None:
-            conditions.append(FeedbackMessage.sender_id == sender_id)
-        if site_id is not None:
-            conditions.append(Employee.site_id == site_id)
+            profanity_reveal = await self.is_profanity_reveal_enabled()
+            visible = or_(
+                msg.is_anonymous_requested.is_(False),
+                msg.contains_profanity.is_(True) if profanity_reveal else false(),
+            )
+            if options:
+                # Match the existing UI: masked identities never appear in the sender selector.
+                names = source.with_only_columns(
+                    User.id, User.username, Employee.first_name, Employee.last_name,
+                    Site.id, Site.name, maintain_column_froms=True,
+                ).where(*conditions, visible).distinct()
+                senders, locations = {}, {}
+                for uid, username, first, last, sid, name in (await self.db.execute(names)).all():
+                    senders[uid] = f"{first} {last}" if first and last else username
+                    if sid is not None:
+                        locations[sid] = name
+                if current_user.is_superuser:
+                    site_query = source.with_only_columns(Site.id, Site.name, maintain_column_froms=True)
+                    locations.update((await self.db.execute(site_query.where(*conditions, Site.id.is_not(None)).distinct())).all())
+                choices = dict(senders=senders, sites=locations)
+            if (sender_id is not None or site_id is not None) and not current_user.is_superuser:
+                conditions.append(visible)
+            if sender_id is not None:
+                conditions.append(msg.sender_id == sender_id)
+            if site_id is not None:
+                conditions.append(Employee.site_id == site_id)
+
+        if q and q.strip():
+            term = q.strip().translate(str.maketrans("يك", "یک"))
+            def matches(field):
+                return func.replace(func.replace(field, "ي", "ی"), "ك", "ک").icontains(term, autoescape=True)
+            conditions.append(or_(matches(msg.title), matches(msg.message)))
         if category is not None:
-            conditions.append(FeedbackMessage.category == category)
+            conditions.append(msg.category == category)
         if is_anonymous is not None:
-            conditions.append(FeedbackMessage.is_anonymous_requested == is_anonymous)
+            conditions.append(msg.is_anonymous_requested == is_anonymous)
         if status is not None:
-            conditions.append(FeedbackMessage.status == status.value)
+            conditions.append(msg.status == status.value)
         if date_from is not None:
-            conditions.append(FeedbackMessage.created_at >= date_from)
+            conditions.append(msg.created_at >= date_from)
         if date_to is not None:
-            conditions.append(FeedbackMessage.created_at <= date_to)
-        query = query.where(and_(*conditions))
+            conditions.append(msg.created_at <= date_to)
+        if until is not None:
+            conditions.append(msg.created_at < until)
 
-        # شمارش کل نتایج با همان شرط‌ها (برای صفحه‌بندی)
-        count_query = (
-            select(func.count())
-            .select_from(FeedbackMessage)
-            .join(User, User.id == FeedbackMessage.sender_id)
-            .outerjoin(Employee, Employee.id == User.employee_id)
-            .where(and_(*conditions))
-        )
-        total = (await self.db.execute(count_query)).scalar_one()
-
-        # محدودسازی شماره و اندازه صفحه به بازه معتبر
-        safe_page = max(1, page)
-        safe_page_size = max(1, min(page_size, 200))
-        result = await self.db.execute(query.offset((safe_page - 1) * safe_page_size).limit(safe_page_size))
-        rows = result.all()
-
-        # فقط Admin واقعی همیشه فرستنده را می‌بیند؛ دارنده مجوز (حتی مجوز
-        # سراسری feedback.view_all) تابع قانون محرمانگی/ناشناس‌بودن است.
-        reply_sites = await self._reply_scope(current_user)
-        stats = await self._reply_stats([feedback.id for feedback, *_ in rows])
-
-        out = [
-            self._message_out(
-                feedback, sender, employee, site_id_val, site_name,
-                viewer=current_user, profanity_reveal=profanity_reveal, reply_sites=reply_sites, stats=stats.get(feedback.id),
-            )
-            for feedback, sender, employee, site_id_val, site_name in rows
-        ]
-        return {"items": out, "total": total, "page": safe_page, "page_size": safe_page_size}
+        bucket = feedback_queue()
+        grouped = source.with_only_columns(bucket.label("bucket"), maintain_column_froms=True).where(*conditions).subquery()
+        counts = dict((await self.db.execute(
+            select(grouped.c.bucket, func.count()).group_by(grouped.c.bucket)
+        )).all())
+        total = counts.get(queue, 0) if queue else sum(counts.values())
+        if queue:
+            conditions.append(bucket == queue)
+        latest = select(func.max(FeedbackReply.created_at)).where(
+            FeedbackReply.feedback_id == msg.id
+        ).correlate(msg).scalar_subquery()
+        activity = func.coalesce(latest, msg.created_at)
+        ordering = [activity.desc(), msg.id.desc()]
+        if not personal and not queue:
+            ordering.insert(0, case((bucket == "waiting", 0), else_=1))
+        size = min(max(1, page_size), 200)
+        page = max(1, page)
+        rows = (await self.db.execute(source.where(*conditions).order_by(*ordering)
+                                      .offset((page-1)*size).limit(size))).all()
+        ids = [row[0].id for row in rows]
+        stats = await self._reply_stats(ids)
+        if personal:
+            last = await self._last_reviewer_reply_at(ids)
+            items = [self._my_item_out(r, stats.get(r.id), last.get(r.id)) for r, in rows]
+        else:
+            reply_sites = await self._reply_scope(current_user)
+            items = [self._message_out(
+                feedback, sender, employee, sid, name, viewer=current_user,
+                profanity_reveal=profanity_reveal, reply_sites=reply_sites, stats=stats.get(feedback.id),
+            ) for feedback, sender, employee, sid, name in rows]
+        return dict(items=items, total=total, page=page, page_size=size, counts=counts, options=choices)
 
     # ---------- گفتگو (پاسخ بازبین / پیگیری فرستنده) ----------
 
@@ -353,7 +346,7 @@ class FeedbackService:
         result = await self.db.execute(
             select(FeedbackReply.feedback_id, FeedbackReply.created_at, FeedbackReply.is_from_sender)
             .where(FeedbackReply.feedback_id.in_(feedback_ids))
-            .order_by(FeedbackReply.feedback_id, FeedbackReply.created_at)
+            .order_by(FeedbackReply.feedback_id, FeedbackReply.created_at, FeedbackReply.id)
         )
         stats: dict[int, tuple[int, datetime | None, bool]] = {}
         for fid, created_at, from_sender in result.all():
@@ -393,7 +386,7 @@ class FeedbackService:
             status=status,
             reply_count=count,
             last_reply_at=last_at,
-            awaiting_reviewer=status != FeedbackStatus.closed and (count == 0 or last_from_sender),
+            awaiting_reviewer=status == FeedbackStatus.new or (status == FeedbackStatus.answered and last_from_sender),
             can_reply=self._can_reply_to(reply_sites, employee.site_id if employee else None),
         )
 
@@ -510,7 +503,7 @@ class FeedbackService:
     def _my_item_out(
         feedback: FeedbackMessage, stats: tuple[int, datetime | None, bool] | None, last_reviewer_at: datetime | None
     ) -> MyFeedbackItemOut:
-        count, last_at, _ = stats or (0, None, False)
+        count, last_at, from_sender = stats or (0, None, False)
         has_new = last_reviewer_at is not None and (feedback.sender_seen_at is None or last_reviewer_at > feedback.sender_seen_at)
         return MyFeedbackItemOut(
             id=feedback.id,
@@ -523,6 +516,7 @@ class FeedbackService:
             reply_count=count,
             last_reply_at=last_at,
             has_new_reply=has_new,
+            awaiting_reviewer=feedback.status == "new" or (feedback.status == "answered" and from_sender),
         )
 
     async def my_unread_count(self, current_user: User) -> int:
@@ -588,6 +582,7 @@ class FeedbackService:
             contains_profanity=contains_profanity,
         )
         self.db.add(reply)
+        feedback.status = FeedbackStatus.new.value
         if contains_profanity:
             feedback.contains_profanity = True
         await self.db.flush()

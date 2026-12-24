@@ -1,3 +1,4 @@
+import { feedbackAfterLogin } from "../utils/feedbackLink";
 /**
  * صفحه ورود یکپارچه پرتال (مدیران با نام کاربری/رمز، پرسنل با کد پرسنلی/کد ملی).
  * چیدمان دوپانلی: پنل فرم (در موبایل با هدر برند) و پنل معرفی خدمات (فقط دسکتاپ).
@@ -97,7 +98,7 @@ export default function LoginPage() {
   // ?reason=signed_out به اینجا می‌فرستد تا کاربر بداند چرا دوباره باید وارد شود
   const [searchParams] = useSearchParams();
   const notice = searchParams.get("notice");
-  const destination = /^[1-9]\d{0,9}$/.test(notice || "") ? "/notices/" + notice : "/";
+  const destination = /^[1-9]\d{0,9}$/.test(notice || "") ? "/notices/" + notice : feedbackAfterLogin(searchParams) || "/";
   const signedOutRemotely = searchParams.get("reason") === "signed_out";
 
   const [username, setUsername] = useState(

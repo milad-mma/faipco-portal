@@ -4,6 +4,7 @@
  * (فقط برای نشانگر خودِ کاربر؛ به بازبین نشان داده نمی‌شود).
  * ورودی: onUnreadChange(count) برای به‌روزرسانی نشانگر تب.
  */
+import { useFeedbackList, statusText } from "./FeedbackFilters";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -17,8 +18,8 @@ import {
   Typography,
 } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import FeedbackThread, { FEEDBACK_STATUS_COLORS, FEEDBACK_STATUS_LABELS } from "./FeedbackThread";
-import { fetchMyFeedback, fetchMyFeedbackThread, replyToMyFeedback } from "../api/feedback";
+import FeedbackThread, { FEEDBACK_STATUS_COLORS } from "./FeedbackThread";
+import { fetchMyFeedbackUnreadCount, fetchMyFeedbackThread, replyToMyFeedback } from "../api/feedback";
 
 const CATEGORY_LABELS = { complaint: "انتقاد", suggestion: "پیشنهاد", comment: "نظر" };
 
@@ -26,26 +27,52 @@ const CATEGORY_LABELS = { complaint: "انتقاد", suggestion: "پیشنهاد
 const ANONYMOUS_REPLY_NOTE =
   "پیام شما ناشناس است. توجه کنید که نحوه‌ی نوشتن یا اشاره به جزئیات می‌تواند هویت شما را برای خواننده مشخص کند.";
 
-export default function MyFeedbackList({ onUnreadChange }) {
+export default function MyFeedbackList({ onUnreadChange, directId, focusReply }) {
+  const list = useFeedbackList({personal:true,skip:!!directId});
   const [items, setItems] = useState(null); // null = در حال بارگذاری
   const [error, setError] = useState("");
-  const [openId, setOpenId] = useState(null); // پیام باز‌شده
+  const [openId, setOpenId] = useState(directId ?? null); // پیام باز‌شده
   const [threads, setThreads] = useState({}); // id → { message, replies }
 
   useEffect(() => {
-    fetchMyFeedback()
-      .then(setItems)
-      .catch((err) => setError(err.response?.data?.detail || "دریافت پیام‌ها با خطا مواجه شد."));
-  }, []);
+    if (!directId) {
+      setItems(list.items);
+      return;
+    }
+    let live = true;
+    async function load() {
+      try {
+        if (directId) {
+          const thread = await fetchMyFeedbackThread(directId);
+          if (!live) return;
+          setThreads({ [directId]: thread });
+          setItems([thread.message]);
+          return;
+        }
 
-  // نشانگر تب (تعداد پاسخ‌های دیده‌نشده) از روی فهرست؛ جدا از setState تا در حین رندر والد را به‌روز نکند
+      } catch (err) {
+        if (live) setError(err.response?.data?.detail || "دریافت پیام‌ها با خطا مواجه شد.");
+      }
+    }
+    load();
+    return () => { live = false; };
+  }, [directId, list.items]);
+
   useEffect(() => {
-    if (items) onUnreadChange?.(items.filter((m) => m.has_new_reply).length);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items]);
+    if (!directId) { setOpenId(null); setThreads({}); setError(""); }
+  }, [directId, list.page, list.filters, list.query]);
+
+  const [seen,markSeen] = useState(0);
+  useEffect(() => {
+    if (directId && !seen && !items) return;
+    let live = true;
+    fetchMyFeedbackUnreadCount().then(n => live && onUnreadChange?.(n)).catch(() => {});
+    return () => { live = false; };
+  }, [seen, directId, onUnreadChange, directId && !!items]);
 
   // گفتگوی به‌روز را ذخیره و خلاصه‌ی کارت (وضعیت، تعداد پاسخ، پاسخ جدید) را همگام می‌کند
   function applyThread(id, data) {
+    markSeen(n=>n+1);
     setThreads((prev) => ({ ...prev, [id]: data }));
     setItems((prev) => prev?.map((m) => (m.id === id ? { ...m, ...data.message } : m)) ?? prev);
   }
@@ -55,6 +82,7 @@ export default function MyFeedbackList({ onUnreadChange }) {
       setOpenId(null);
       return;
     }
+    setError("");
     setOpenId(id);
     try {
       applyThread(id, await fetchMyFeedbackThread(id));
@@ -73,11 +101,12 @@ export default function MyFeedbackList({ onUnreadChange }) {
 
   return (
     <Stack spacing={1.5}>
+      {list.controls}
       {error && <Alert severity="error">{error}</Alert>}
       {items?.length === 0 && (
         <Card variant="outlined" sx={{ p: 4, borderRadius: 2, textAlign: "center" }}>
           <Typography variant="body2" color="text.secondary">
-            هنوز پیامی نفرستاده‌اید.
+            پیامی یافت نشد.
           </Typography>
         </Card>
       )}
@@ -105,7 +134,7 @@ export default function MyFeedbackList({ onUnreadChange }) {
               </Stack>
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mt: 1 }}>
                 <Chip size="small" variant="outlined" color="primary" label={CATEGORY_LABELS[m.category] || m.category} />
-                <Chip size="small" label={FEEDBACK_STATUS_LABELS[m.status] || m.status} color={FEEDBACK_STATUS_COLORS[m.status] || "default"} />
+                <Chip size="small" label={statusText(m)} color={m.awaiting_reviewer ? "warning" : FEEDBACK_STATUS_COLORS[m.status] || "default"} />
                 {m.is_anonymous_requested && <Chip size="small" variant="outlined" label="ناشناس" />}
                 {m.reply_count > 0 && <Chip size="small" variant="outlined" label={`${m.reply_count.toLocaleString("fa-IR")} پاسخ`} />}
                 {m.has_new_reply && <Chip size="small" color="error" label="پاسخ جدید" />}
@@ -118,12 +147,13 @@ export default function MyFeedbackList({ onUnreadChange }) {
                 </Typography>
                 {thread ? (
                   <FeedbackThread
+                    focusReply={focusReply}
                     replies={thread.replies}
                     canReply
                     closed={m.status === "closed"}
                     senderNote={m.is_anonymous_requested ? ANONYMOUS_REPLY_NOTE : undefined}
                     emptyText="هنوز پاسخی دریافت نکرده‌اید. وقتی بازبین پاسخ دهد، همین‌جا نمایش داده می‌شود."
-                    onSend={async (body) => applyThread(m.id, await replyToMyFeedback(m.id, body))}
+                    onSend={async (body) => { applyThread(m.id, await replyToMyFeedback(m.id, body)); if (!directId) list.refresh(); }}
                   />
                 ) : (
                   <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
@@ -135,6 +165,7 @@ export default function MyFeedbackList({ onUnreadChange }) {
           </Card>
         );
       })}
+      {list.pager}
     </Stack>
   );
 }

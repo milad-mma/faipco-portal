@@ -8,8 +8,8 @@
  * senderNote (تذکر ناشناس بودن برای فرستنده)، emptyText، hideSenderName (فرستنده درخواست ناشناس داشته: نام پاسخ‌های او
  * — که فقط Admin می‌گیرد — پشت «ناشناس» و با کلیک).
  */
-import { useState } from "react";
-import { Alert, Box, Button, CircularProgress, Stack, TextField, Typography } from "@mui/material";
+import { useEffect, useRef, useState } from "react";
+import { Alert, Box, Button, CircularProgress, Stack, MenuItem, TextField, Typography } from "@mui/material";
 import SendOutlinedIcon from "@mui/icons-material/SendOutlined";
 import AnonymousName from "./AnonymousName";
 
@@ -21,7 +21,14 @@ export const FEEDBACK_STATUS_LABELS = {
 };
 export const FEEDBACK_STATUS_COLORS = { new: "warning", in_review: "info", answered: "success", closed: "default" };
 
-export default function FeedbackThread({ replies, canReply, onSend, closed, senderNote, emptyText, hideSenderName = false }) {
+export default function FeedbackThread({ allowTemplates = false, focusReply, replies, canReply, onSend, closed, senderNote, emptyText, hideSenderName = false }) {
+  const target = useRef(null);
+  useEffect(() => {
+    if (!focusReply) return;
+    // Allow the dialog/collapse transition to finish before positioning the reply.
+    const timer = setTimeout(() => target.current?.scrollIntoView({ block: "center" }), 300);
+    return () => clearTimeout(timer);
+  }, [focusReply]);
   const [body, setBody] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState("");
@@ -52,16 +59,22 @@ export default function FeedbackThread({ replies, canReply, onSend, closed, send
           {replies.map((r) => (
             <Box
               key={r.id}
+              ref={focusReply === r.id ? target : null}
               sx={{
+                ...(focusReply === r.id && { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 }),
                 alignSelf: r.is_mine ? "flex-start" : "flex-end",
                 maxWidth: "88%",
                 px: 1.5,
                 py: 1,
-                borderRadius: 2,
+                borderRadius: r.is_mine ? "16px 4px 16px 16px" : "4px 16px 16px 16px",
+                overflowWrap: "anywhere",
                 bgcolor: r.is_mine ? "primary.main" : "action.hover",
                 color: r.is_mine ? "primary.contrastText" : "text.primary",
               }}
             >
+              {focusReply === r.id && (
+                <Typography variant="caption" fontWeight={700}>پاسخ مربوط به اعلان</Typography>
+              )}
               <Stack direction="row" justifyContent="space-between" spacing={1.5} sx={{ mb: 0.25 }}>
                 <Typography variant="caption" fontWeight={700}>
                   {r.is_mine ? (
@@ -97,6 +110,17 @@ export default function FeedbackThread({ replies, canReply, onSend, closed, send
             <Typography variant="caption" color="text.secondary">
               {senderNote}
             </Typography>
+          )}
+          {allowTemplates && (
+            <TextField select size="small" label="پاسخ آماده" value="" disabled={isSending}
+              onChange={e => setBody(prev => [prev, e.target.value].filter(Boolean).join("\n"))}>
+              {[
+                "از اینکه دیدگاهتان را با ما در میان گذاشتید سپاسگزاریم.",
+                "پیام شما در دست بررسی است. نتیجه را همین‌جا اعلام می‌کنیم.",
+                "لطفاً برای بررسی دقیق‌تر، جزئیات بیشتری بنویسید.",
+              ].map(text => <MenuItem key={text} value={text} disabled={body.length + text.length + 1 > 5000}
+                sx={{ whiteSpace: "normal" }}>{text}</MenuItem>)}
+            </TextField>
           )}
           <TextField
             multiline

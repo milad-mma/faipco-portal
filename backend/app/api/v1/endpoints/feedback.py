@@ -15,6 +15,7 @@ Endpoint های «انتقادات و پیشنهادات».
 از ورودی درخواست. تشخیص الفاظ نامناسب کاملاً در Backend انجام می‌شود -
 غیرقابل‌دورزدن با تغییر Frontend.
 """
+from typing import Literal
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -66,6 +67,9 @@ async def submit_feedback(
     return {"success": True}
 
 
+QueueFilter = Literal["waiting", "in_review", "answered", "closed"]
+
+
 @router.get("", response_model=FeedbackListOut)
 async def list_feedback(
     sender_id: int | None = Query(default=None),
@@ -76,7 +80,11 @@ async def list_feedback(
     date_from: datetime | None = Query(default=None),
     date_to: datetime | None = Query(default=None),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=200),
+    page_size: int = Query(default=10, ge=1, le=200),
+    queue: QueueFilter | None = None,
+    q: str = Query("", max_length=150),
+    until: datetime | None = None,
+    options: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -95,7 +103,7 @@ async def list_feedback(
             date_from=date_from,
             date_to=date_to,
             page=page,
-            page_size=page_size,
+            page_size=page_size, queue=queue, q=q, until=until, options=options,
         )
     except FeedbackAccessDenied as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
@@ -114,6 +122,22 @@ async def list_my_feedback(db: AsyncSession = Depends(get_db), current_user: Use
 async def my_feedback_unread_count(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
     """تعداد پیام‌های کاربر با پاسخ بازبینِ دیده‌نشده (نشانگر داشبورد). خروجی: {count}."""
     return {"count": await FeedbackService(db).my_unread_count(current_user)}
+
+
+@router.get("/mine/page")
+async def my_feedback_page(
+    category: FeedbackCategory | None = None,
+    is_anonymous: bool | None = None,
+    queue: QueueFilter | None = None,
+    q: str = Query("", max_length=150),
+    date_from: datetime | None = None, until: datetime | None = None,
+    page: int = Query(1, ge=1),
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    return await FeedbackService(db).get_feedback_list(
+        current_user, personal=True, page=page, page_size=10, category=category,
+        is_anonymous=is_anonymous, queue=queue, q=q, date_from=date_from, until=until,
+    )
 
 
 @router.get("/mine/{feedback_id}")

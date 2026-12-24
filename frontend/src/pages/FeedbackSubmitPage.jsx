@@ -26,6 +26,7 @@ import {
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import BackLink from "../components/BackLink";
 import PillTabs from "../components/PillTabs";
+import { feedbackLinkId } from "../utils/feedbackLink";
 import MyFeedbackList from "../components/MyFeedbackList";
 import { fetchFeedbackSettings, fetchMyFeedbackUnreadCount, submitFeedback } from "../api/feedback";
 
@@ -52,6 +53,8 @@ export default function FeedbackSubmitPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = searchParams.get("tab") === "mine" ? "mine" : "new"; // تب فعال از URL (لینک اعلان: ?tab=mine)
+  const direct = tab === "mine" && searchParams.has("id");
+  const directId = direct ? feedbackLinkId(searchParams.get("id")) : null;
   const [unread, setUnread] = useState(0); // پیام‌های با پاسخ دیده‌نشده (نشانگر تب)
   const [category, setCategory] = useState("");
   const [title, setTitle] = useState("");
@@ -61,14 +64,20 @@ export default function FeedbackSubmitPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(false);  // true = پیام ثبت شد و فرم جای خود را به پیام موفقیت می‌دهد
-  const [profanityReveal, setProfanityReveal] = useState(true);  // پیش‌فرض متن کامل؛ از سرور خوانده می‌شود
+  const [profanityReveal, setProfanityReveal] = useState(null);  // پیش‌فرض متن کامل؛ از سرور خوانده می‌شود
 
   useEffect(() => {
     fetchFeedbackSettings()
       .then((d) => setProfanityReveal(d.profanity_reveal_enabled !== false))
-      .catch(() => {});
-    fetchMyFeedbackUnreadCount().then(setUnread).catch(() => {});
+      .catch(() => setProfanityReveal(true));
   }, []);
+
+  useEffect(() => {
+    if (tab === "mine") return;
+    let live = true;
+    fetchMyFeedbackUnreadCount().then(n => live && setUnread(n)).catch(() => {});
+    return () => { live = false; };
+  }, [tab]);
 
   function changeTab(next) {
     setSearchParams(next === "mine" ? { tab: "mine" } : {}, { replace: true });
@@ -77,6 +86,7 @@ export default function FeedbackSubmitPage() {
   // تیک زدن فقط دیالوگ تأیید را باز می‌کند؛ برداشتن تیک مستقیماً حالت ناشناس را خاموش می‌کند
   function handleAnonymousCheckboxChange(e) {
     if (e.target.checked) {
+      if (!profanityReveal) setIsAnonymous(true);
       setNoticeDialogOpen(true);
     } else {
       setIsAnonymous(false);
@@ -133,7 +143,14 @@ export default function FeedbackSubmitPage() {
         ]}
       />
 
-      {tab === "mine" && <MyFeedbackList onUnreadChange={setUnread} />}
+      {direct && <Button onClick={() => changeTab("mine")} sx={{ mb: 1 }}>مشاهدهٔ همهٔ پیام‌های من</Button>}
+      {tab === "mine" && (direct && !directId ? (
+        <Alert severity="warning">لینک پیام معتبر نیست.</Alert>
+      ) : (
+        <MyFeedbackList key={directId || "list"} directId={directId}
+          focusReply={directId ? feedbackLinkId(searchParams.get("reply")) : null}
+          onUnreadChange={setUnread} />
+      ))}
 
       {/* کارت فرم: پس از ارسال موفق، پیام موفقیت و دکمه بازگشت جایگزین فرم می‌شود */}
       {tab === "new" && (
@@ -192,7 +209,7 @@ export default function FeedbackSubmitPage() {
             {/* چک‌باکس ارسال ناشناس؛ تیک زدن آن ابتدا دیالوگ محرمانگی را باز می‌کند */}
             <FormControlLabel
               control={
-                <Checkbox checked={isAnonymous} onChange={handleAnonymousCheckboxChange} disabled={isSubmitting} />
+                <Checkbox checked={isAnonymous} onChange={handleAnonymousCheckboxChange} disabled={isSubmitting || profanityReveal === null} />
               }
               label="ارسال به‌صورت ناشناس"
             />
@@ -224,10 +241,10 @@ export default function FeedbackSubmitPage() {
           </Typography>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setNoticeDialogOpen(false)}>انصراف</Button>
-          <Button variant="contained" onClick={handleAgreeToNotice}>
-            موافقم
-          </Button>
+          {profanityReveal ? <>
+            <Button onClick={() => setNoticeDialogOpen(false)}>انصراف</Button>
+            <Button variant="contained" onClick={handleAgreeToNotice}>موافقم</Button>
+          </> : <Button variant="contained" onClick={() => setNoticeDialogOpen(false)}>بستن</Button>}
         </DialogActions>
       </Dialog>
     </Box>

@@ -94,6 +94,7 @@ class MyFeedbackItemOut(BaseModel):
     created_at: datetime
     reply_count: int = 0
     last_reply_at: datetime | None = None
+    awaiting_reviewer: bool = False
     has_new_reply: bool = False  # پاسخ بازبین بعد از آخرین مشاهده‌ی فرستنده
 
 
@@ -117,3 +118,5 @@ class FeedbackListOut(BaseModel):
     total: int
     page: int
     page_size: int
+    counts: dict[str, int] = Field(default_factory=dict)
+    options: dict[str, dict[int, str]] | None = None

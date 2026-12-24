@@ -4,7 +4,7 @@
  * گفتگوی هر پیام (پاسخ با نام بازبین؛ فرستنده‌ی ناشناس همچنان بی‌نام) برای دارنده‌ی feedback.reply،
  * و برای Admin، تب مدیریت کلمات نامناسب که ناشناس بودن پیام را لغو می‌کنند.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -18,7 +18,6 @@ import {
   DialogTitle,
   FormControlLabel,
   IconButton,
-  MenuItem,
   Stack,
   Switch,
   Table,
@@ -26,7 +25,6 @@ import {
   TableCell,
   TableContainer,
   TableHead,
-  TablePagination,
   TableRow,
   TextField,
   Typography,
@@ -38,16 +36,16 @@ import AnonymousName from "../components/AnonymousName";
 import { maskFeedbackSender } from "../utils/feedbackIdentity";
 import FeedbackThread, {
   FEEDBACK_STATUS_COLORS,
-  FEEDBACK_STATUS_LABELS,
 } from "../components/FeedbackThread";
+import { useSearchParams } from "react-router-dom";
+import { feedbackLinkId } from "../utils/feedbackLink";
 import { useAuth } from "../context/AuthContext";
-import JalaliCalendarField from "../components/JalaliCalendarField";
-import { jalaliToGregorian } from "../utils/jalaliDate";
+import { useFeedbackList, statusText, WaitTime } from "../components/FeedbackFilters";
+
 import {
   addProhibitedPhrase,
   deleteFeedback,
   deleteProhibitedPhrase,
-  fetchFeedback,
   fetchFeedbackSettings,
   fetchFeedbackThread,
   fetchProhibitedPhrases,
@@ -77,6 +75,21 @@ const CATEGORY_LABELS = {
 export default function FeedbackReportPage() {
   const { user } = useAuth();
   const [tab, setTab] = useState("messages"); // "messages" | "prohibited-words"
+
+  const [params, setParams] = useSearchParams();
+  if (params.has("id")) {
+    const id = feedbackLinkId(params.get("id"));
+    const reply = feedbackLinkId(params.get("reply"));
+    const close = () => {
+      const next = new URLSearchParams(params);
+      next.delete("id");
+      next.delete("reply");
+      setTab("messages");
+      setParams(next, { replace: true });
+    };
+    if (!id) return <Alert severity="warning" action={<Button onClick={close}>همه پیام‌ها</Button>}>لینک پیام معتبر نیست.</Alert>;
+    return <FeedbackThreadDialog key={id} id={id} focusReply={reply} onClose={close} />;
+  }
 
   return (
     <Box>
@@ -115,151 +128,17 @@ export default function FeedbackReportPage() {
   );
 }
 
-// «YYYY/MM/DD» شمسی (خروجی تقویم) → {year, month, day} یا null
-function parseJalali(value) {
-  const m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(String(value || ""));
-  return m
-    ? { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) }
-    : null;
-}
-
-/**
- * فهرست صفحه‌بندی‌شده پیام‌ها با فیلترهای سمت سرور.
- * ورودی: canDelete (نمایش دکمه حذف هر پیام؛ فقط برای Admin).
- */
 function FeedbackMessagesList({ canDelete }) {
-  const [allMessages, setAllMessages] = useState(null); // بدون فیلتر - فقط برای ساخت گزینه‌های فیلتر
-  const [messages, setMessages] = useState(null); // پیام‌های صفحه فعلی؛ null = در حال بارگذاری
-  const [total, setTotal] = useState(0); // تعداد کل پیام‌های منطبق با فیلتر (برای صفحه‌بندی)
-  const [page, setPage] = useState(0); // شماره صفحه از صفر (سرور از ۱ می‌شمارد)
-  const [rowsPerPage, setRowsPerPage] = useState(25);
-  const [error, setError] = useState("");
-  const [senderFilter, setSenderFilter] = useState("");
-  const [siteFilter, setSiteFilter] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("");
-  const [anonymousFilter, setAnonymousFilter] = useState(""); // "" | "true" | "false"
-  const [statusFilter, setStatusFilter] = useState(""); // "" | new | in_review | answered | closed
-  const [openThreadId, setOpenThreadId] = useState(null); // پیامی که گفتگویش در دیالوگ باز است
-  const [dateFrom, setDateFrom] = useState(null); // «YYYY/MM/DD» شمسی از تقویم یا null
-  const [dateTo, setDateTo] = useState(null);
+  const {items: messages, controls, pager, refresh} = useFeedbackList();
+  const [openThreadId, setOpenThreadId] = useState(null);
+  const [error,setError] = useState("");
 
-  useEffect(() => {
-    // فقط برای ساختن گزینه‌های دراپ‌داون فرستنده/سایت، نه نمایش جدول؛ یک صفحه
-    // بزرگ (۲۰۰ مورد) گرفته می‌شود تا فهرست گزینه‌ها تقریباً کامل باشد.
-    // جدول به‌طور جداگانه و صفحه‌بندی‌شده بارگذاری می‌شود.
-    fetchFeedback({ page: 1, pageSize: 200 })
-      .then((data) => setAllMessages(data.items))
-      .catch((err) =>
-        setError(
-          err.response?.data?.detail || "دریافت پیام‌ها با خطا مواجه شد.",
-        ),
-      );
-  }, []);
-
-  // ابتدای بازه: تاریخ شمسی انتخاب‌شده از تقویم با ساعت ۰۰:۰۰ به ISO تبدیل می‌شود؛ خالی = بدون فیلتر
-  const dateFromIso = useMemo(() => {
-    const p = parseJalali(dateFrom);
-    return p
-      ? jalaliToGregorian(p.year, p.month, p.day, 0, 0).toISOString()
-      : undefined;
-  }, [dateFrom]);
-
-  // پایان بازه: با ساعت ۲۳:۵۹ تا کل آن روز را شامل شود؛ خالی = بدون فیلتر
-  const dateToIso = useMemo(() => {
-    const p = parseJalali(dateTo);
-    return p
-      ? jalaliToGregorian(p.year, p.month, p.day, 23, 59).toISOString()
-      : undefined;
-  }, [dateTo]);
-
-  // بارگذاری صفحه فعلی پیام‌ها با فیلترهای انتخاب‌شده؛ با تغییر هر فیلتر یا صفحه دوباره اجرا می‌شود
-  useEffect(() => {
-    setError("");
-    fetchFeedback({
-      senderId: senderFilter || undefined,
-      siteId: siteFilter || undefined,
-      category: categoryFilter || undefined,
-      isAnonymous:
-        anonymousFilter === "" ? undefined : anonymousFilter === "true",
-      status: statusFilter || undefined,
-      dateFrom: dateFromIso,
-      dateTo: dateToIso,
-      page: page + 1,
-      pageSize: rowsPerPage,
-    })
-      .then((data) => {
-        setMessages(data.items);
-        setTotal(data.total);
-      })
-      .catch((err) =>
-        setError(
-          err.response?.data?.detail || "دریافت پیام‌ها با خطا مواجه شد.",
-        ),
-      );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    senderFilter,
-    siteFilter,
-    categoryFilter,
-    anonymousFilter,
-    statusFilter,
-    dateFromIso,
-    dateToIso,
-    page,
-    rowsPerPage,
-  ]);
-
-  // با تغییر هر فیلتر به صفحه اول برمی‌گردد تا کاربر روی صفحه‌ای که دیگر ردیفی
-  // ندارد نماند.
-  useEffect(() => {
-    setPage(0);
-  }, [
-    senderFilter,
-    siteFilter,
-    categoryFilter,
-    anonymousFilter,
-    statusFilter,
-    dateFromIso,
-    dateToIso,
-  ]);
-
-  // پس از پاسخ/تغییر وضعیت در دیالوگ، کارت همان پیام در فهرست به‌روز می‌شود (بدون بارگذاری دوباره)
-  function handleMessageUpdated(updated) {
-    setMessages(
-      (prev) =>
-        prev?.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) ??
-        prev,
-    );
-  }
-
-  // گزینه‌های یکتای فیلتر فرستنده به‌صورت [sender_id, sender_name] از پیام‌های بدون فیلتر
-  const senderOptions = useMemo(() => {
-    if (!allMessages) return [];
-    const map = new Map();
-    // فقط نام‌های قابل نمایش بدون کلیک وارد فیلتر می‌شوند.
-    for (const m of allMessages) {
-      if (m.sender_id && m.sender_name && !maskFeedbackSender(m)) map.set(m.sender_id, m.sender_name);
-    }
-    return Array.from(map.entries());
-  }, [allMessages]);
-
-  // گزینه‌های یکتای فیلتر سایت به‌صورت [site_id, site_name]
-  const siteOptions = useMemo(() => {
-    if (!allMessages) return [];
-    const map = new Map();
-    for (const m of allMessages) {
-      if (m.site_id) map.set(m.site_id, m.site_name);
-    }
-    return Array.from(map.entries());
-  }, [allMessages]);
-
-  // پس از تأیید کاربر، پیام را حذف و از هر دو فهرست (جدول و منبع گزینه‌ها) برمی‌دارد
   async function handleDelete(id) {
-    if (!window.confirm("این پیام برای همیشه حذف شود؟")) return;
+    if (!window.confirm("این پیام از فهرست شما و فرستنده حذف شود؟")) return;
     try {
+      setError("");
       await deleteFeedback(id);
-      setMessages((prev) => prev.filter((m) => m.id !== id));
-      setAllMessages((prev) => prev?.filter((m) => m.id !== id) ?? prev);
+      refresh();
     } catch (err) {
       setError(err.response?.data?.detail || "حذف با خطا مواجه شد.");
     }
@@ -267,123 +146,7 @@ function FeedbackMessagesList({ canDelete }) {
 
   return (
     <Box>
-      {/* نوار فیلترها: ردیف اول دراپ‌داون‌ها، ردیف دوم بازه تاریخ شمسی */}
-      <Stack spacing={1.5} sx={{ mb: 2.5 }}>
-        <Stack
-          direction="row"
-          spacing={1.5}
-          flexWrap="wrap"
-          useFlexGap
-          alignItems="center"
-        >
-          {/* فیلتر فرستنده/سایت فقط وقتی گزینه‌ای وجود دارد نمایش داده می‌شود */}
-          {senderOptions.length > 0 && (
-            <TextField
-              select
-              size="small"
-              label="فرستنده"
-              value={senderFilter}
-              onChange={(e) => setSenderFilter(e.target.value)}
-              sx={{ minWidth: 160 }}
-            >
-              <MenuItem value="">همه</MenuItem>
-              {senderOptions.map(([id, name]) => (
-                <MenuItem key={id} value={id}>
-                  {name}
-                </MenuItem>
-              ))}
-            </TextField>
-          )}
-          {siteOptions.length > 0 && (
-            <TextField
-              select
-              size="small"
-              label="سایت"
-              value={siteFilter}
-              onChange={(e) => setSiteFilter(e.target.value)}
-              sx={{ minWidth: 160 }}
-            >
-              <MenuItem value="">همه</MenuItem>
-              {siteOptions.map(([id, name]) => (
-                <MenuItem key={id} value={id}>
-                  {name}
-                </MenuItem>
-              ))}
-            </TextField>
-          )}
-          <TextField
-            select
-            size="small"
-            label="موضوع"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            sx={{ minWidth: 130 }}
-          >
-            <MenuItem value="">همه</MenuItem>
-            {Object.entries(CATEGORY_LABELS).map(([value, label]) => (
-              <MenuItem key={value} value={value}>
-                {label}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            select
-            size="small"
-            label="ناشناس"
-            value={anonymousFilter}
-            onChange={(e) => setAnonymousFilter(e.target.value)}
-            sx={{ minWidth: 130 }}
-          >
-            <MenuItem value="">همه</MenuItem>
-            <MenuItem value="true">فقط ناشناس</MenuItem>
-            <MenuItem value="false">فقط غیرناشناس</MenuItem>
-          </TextField>
-          <TextField
-            select
-            size="small"
-            label="وضعیت"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            sx={{ minWidth: 150 }}
-          >
-            <MenuItem value="">همه</MenuItem>
-            {Object.entries(FEEDBACK_STATUS_LABELS).map(([value, label]) => (
-              <MenuItem key={value} value={value}>
-                {label}
-              </MenuItem>
-            ))}
-          </TextField>
-        </Stack>
-
-        {/* بازه‌ی تاریخ با همان تقویم شمسی بقیه‌ی صفحه‌ها (به‌جای سه کشویی روز/ماه/سال) */}
-        <Stack
-          direction="row"
-          spacing={2}
-          flexWrap="wrap"
-          useFlexGap
-          alignItems="center"
-        >
-          <Box sx={{ width: 200 }}>
-            <JalaliCalendarField
-              label="از تاریخ"
-              value={dateFrom}
-              onChange={setDateFrom}
-              disableFuture
-              size="small"
-            />
-          </Box>
-          <Box sx={{ width: 200 }}>
-            <JalaliCalendarField
-              label="تا تاریخ"
-              value={dateTo}
-              onChange={setDateTo}
-              disableFuture
-              size="small"
-            />
-          </Box>
-        </Stack>
-      </Stack>
-
+      {controls}
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
@@ -485,16 +248,10 @@ function FeedbackMessagesList({ canDelete }) {
                     )}
                     <Chip
                       size="small"
-                      label={FEEDBACK_STATUS_LABELS[m.status] || m.status}
-                      color={FEEDBACK_STATUS_COLORS[m.status] || "default"}
+                      label={statusText(m)}
+                      color={m.awaiting_reviewer ? "warning" : FEEDBACK_STATUS_COLORS[m.status] || "default"}
                     />
-                    {needsAction && (
-                      <Chip
-                        size="small"
-                        label="پاسخ جدید از فرستنده"
-                        color="warning"
-                      />
-                    )}
+                    <WaitTime message={m} />
                     {m.contains_profanity && (
                       <Chip
                         size="small"
@@ -545,23 +302,7 @@ function FeedbackMessagesList({ canDelete }) {
               </Card>
             );
           })}
-          {/* صفحه‌بندی سمت سرور؛ تغییر تعداد در صفحه به صفحه اول برمی‌گرداند */}
-          <TablePagination
-            component="div"
-            count={total}
-            page={page}
-            onPageChange={(_, newPage) => setPage(newPage)}
-            rowsPerPage={rowsPerPage}
-            onRowsPerPageChange={(e) => {
-              setRowsPerPage(parseInt(e.target.value, 10));
-              setPage(0);
-            }}
-            rowsPerPageOptions={[10, 25, 50, 100]}
-            labelRowsPerPage="تعداد در هر صفحه:"
-            labelDisplayedRows={({ from, to, count }) =>
-              `${from}–${to} از ${count}`
-            }
-          />
+          {pager}
         </Stack>
       )}
 
@@ -569,7 +310,7 @@ function FeedbackMessagesList({ canDelete }) {
         <FeedbackThreadDialog
           id={openThreadId}
           onClose={() => setOpenThreadId(null)}
-          onUpdated={handleMessageUpdated}
+          onUpdated={refresh}
         />
       )}
     </Box>
@@ -581,7 +322,7 @@ function FeedbackMessagesList({ canDelete }) {
  * (مجوز feedback.reply برای سایت فرستنده). هویت فرستنده‌ی ناشناس در پیام و پاسخ‌هایش پنهان می‌ماند.
  * ورودی: id پیام، onClose، onUpdated(message) برای به‌روزرسانی کارت فهرست.
  */
-function FeedbackThreadDialog({ id, onClose, onUpdated }) {
+function FeedbackThreadDialog({ id, focusReply, onClose, onUpdated }) {
   const [thread, setThread] = useState(null); // { message, replies }؛ null = در حال بارگذاری
   const [error, setError] = useState("");
   const [isChangingStatus, setIsChangingStatus] = useState(false);
@@ -596,7 +337,7 @@ function FeedbackThreadDialog({ id, onClose, onUpdated }) {
 
   function applyThread(data) {
     setThread(data);
-    onUpdated(data.message);
+    onUpdated?.(data.message);
   }
 
   async function handleStatus(status) {
@@ -627,8 +368,8 @@ function FeedbackThreadDialog({ id, onClose, onUpdated }) {
           {m && (
             <Chip
               size="small"
-              label={FEEDBACK_STATUS_LABELS[m.status] || m.status}
-              color={FEEDBACK_STATUS_COLORS[m.status] || "default"}
+              label={statusText(m)}
+              color={m.awaiting_reviewer ? "warning" : FEEDBACK_STATUS_COLORS[m.status] || "default"}
             />
           )}
         </Stack>
@@ -693,7 +434,9 @@ function FeedbackThreadDialog({ id, onClose, onUpdated }) {
               )}
               <FeedbackThread
                 hideSenderName={maskFeedbackSender(m)}
+                focusReply={focusReply}
                 replies={thread.replies}
+                allowTemplates
                 canReply={m.can_reply}
                 closed={closed}
                 onSend={async (body) =>
@@ -707,7 +450,7 @@ function FeedbackThreadDialog({ id, onClose, onUpdated }) {
       <DialogActions sx={{ flexWrap: "wrap", gap: 0.5 }}>
         {m?.can_reply && (
           <>
-            {m.status === "new" && (
+            {m.awaiting_reviewer && (
               <Button
                 size="small"
                 disabled={isChangingStatus}
@@ -721,7 +464,7 @@ function FeedbackThreadDialog({ id, onClose, onUpdated }) {
                 size="small"
                 disabled={isChangingStatus}
                 onClick={() =>
-                  handleStatus(m.reply_count ? "answered" : "in_review")
+                  handleStatus("in_review")
                 }
               >
                 بازگشایی

@@ -10,19 +10,13 @@ from app.services.career_access import visible_cases
 from app.models.careers import CareerApplication
 from app.models.employee import Employee
 from app.models.family import FamilyProfile
-from app.models.feedback import FeedbackMessage, FeedbackReply, FeedbackStatus
+from app.models.feedback import FeedbackMessage, feedback_queue
 from app.models.loan import LoanRequest
 from app.models.user import User
 
 
 async def pending_menu_counts(db, user):
     """برای هر صف مجاز یک عدد می‌دهد؛ فقط شمارش در دیتابیس انجام می‌شود."""
-    last_sender = (
-        select(FeedbackReply.is_from_sender)
-        .where(FeedbackReply.feedback_id == FeedbackMessage.id)
-        .order_by(FeedbackReply.created_at.desc(), FeedbackReply.id.desc())
-        .limit(1).correlate(FeedbackMessage).scalar_subquery()
-    )
     queues = {
         "careers": ("careers.manage", None,
                     select(func.count(CareerApplication.id)).where(CareerApplication.status == "new",visible_cases(user))),
@@ -41,8 +35,7 @@ async def pending_menu_counts(db, user):
         "feedback": ("feedback.reply", Employee.site_id,
                      select(func.count(FeedbackMessage.id)).join(User, User.id == FeedbackMessage.sender_id)
                      .outerjoin(Employee, Employee.id == User.employee_id)
-                     .where(FeedbackMessage.is_deleted.is_(False), FeedbackMessage.status != FeedbackStatus.closed.value,
-                            func.coalesce(last_sender, True).is_(True))),
+                     .where(FeedbackMessage.is_deleted.is_(False), feedback_queue() == "waiting")),
     }
     scopes = {}
     if not user.is_superuser:

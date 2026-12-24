@@ -1,3 +1,4 @@
+import { feedbackLoginPath } from "../utils/feedbackLink";
 import { Navigate, useLocation } from "react-router-dom";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
@@ -7,7 +8,7 @@ import { getProtectedRouteState } from "../utils/authRestorePolicy";
 /** Keep the original route during a transient /auth/me failure after a PWA update. */
 export default function ProtectedRoute({ children }) {
   const { user, isLoading, restoreError, isRecovering, tryRestoreSession, logout } = useAuth();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const state = getProtectedRouteState({
     user,
     isLoading,
@@ -50,7 +51,7 @@ export default function ProtectedRoute({ children }) {
 
   if (state === "login") {
     const id = /^\/notices\/([1-9]\d{0,9})\/?$/.exec(pathname)?.[1];
-    return <Navigate to={id ? "/login?notice=" + id : "/login"} replace />;
+    return <Navigate to={id ? "/login?notice=" + id : feedbackLoginPath(pathname, search) || "/login"} replace />;
   }
   return children;
 }

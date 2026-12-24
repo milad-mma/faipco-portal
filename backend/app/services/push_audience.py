@@ -116,9 +116,8 @@ async def restrict_business_audience(db, job):
             return ids & {feedback.sender_id}
         site = (await db.execute(select(Employee.site_id).join(User, User.employee_id == Employee.id)
                 .where(User.id == feedback.sender_id))).scalar_one_or_none()
-        ordinary = await _granted(db, ids, ("feedback.view", "feedback.reply"), site)
-        full = await _granted(db, ids, ("feedback.view_all",), any_site=True)
-        return (ordinary | full) - {feedback.sender_id}
+        allowed = await _granted(db, ids, ("feedback.view", "feedback.reply", "feedback.view_all"), site)
+        return allowed - {feedback.sender_id}
     if module in ("advance", "loan"):
         from app.models.advance import AdvanceRequest, AdvanceSettings
         from app.models.loan import LoanRequest, LoanRequestGuarantor, LoanSiteSettings

@@ -102,3 +102,22 @@ class ProhibitedPhrase(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     phrase: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+
+
+def feedback_queue():
+    """Disjoint display buckets, including legacy answered threads reopened by a sender."""
+    from sqlalchemy import case, select
+
+    last_sender = (
+        select(FeedbackReply.is_from_sender)
+        .where(FeedbackReply.feedback_id == FeedbackMessage.id)
+        .order_by(FeedbackReply.created_at.desc(), FeedbackReply.id.desc())
+        .limit(1).correlate(FeedbackMessage).scalar_subquery()
+    )
+    return case(
+        (FeedbackMessage.status == "closed", "closed"),
+        (FeedbackMessage.status == "in_review", "in_review"),
+        (last_sender.is_(True), "waiting"),
+        (FeedbackMessage.status == "answered", "answered"),
+        else_="waiting",
+    )
