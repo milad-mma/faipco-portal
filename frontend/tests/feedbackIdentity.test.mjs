@@ -6,7 +6,7 @@ test("flagged anonymous feedback is immediately visible when the API permits dis
   assert.equal(maskFeedbackSender({is_anonymous_requested:true, contains_profanity:true}), false);
 });
 
-test("ordinary anonymous messages and disabled disclosure keep click-to-reveal for admins", () => {
+test("ordinary anonymous messages and disabled disclosure stay masked in the admin panel", () => {
   for (const flag of [false, undefined, null, "false"]) {
     assert.equal(maskFeedbackSender({is_anonymous_requested:true, contains_profanity:flag, sender_name:"Test"}), true);
   }

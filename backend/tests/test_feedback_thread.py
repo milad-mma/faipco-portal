@@ -29,7 +29,11 @@ def test_reveal_sender_rules():
     reviewer = SimpleNamespace(is_superuser=False)
     admin = SimpleNamespace(is_superuser=True)
     assert not svc._reveal_sender(anon, reviewer, True)
-    assert svc._reveal_sender(anon, admin, True)
+    assert not svc._reveal_sender(anon, admin, True)
+    assert not svc._reveal_sender(anon, admin, False)
+    assert not svc._reveal_sender(flagged, admin, False)
+    assert svc._reveal_sender(flagged, admin, True)
+    assert svc._reveal_sender(public, admin, False)
     assert svc._reveal_sender(flagged, reviewer, True)
     assert not svc._reveal_sender(flagged, reviewer, False)  # قابلیت خاموش
     assert svc._reveal_sender(public, reviewer, False)
@@ -110,6 +114,29 @@ async def test_feedback_queues_visibility_and_paging(monkeypatch):
         assert (await svc.get_feedback_list(admin, personal=True))["total"] == 0
         assert (await svc.get_feedback_list(author, personal=True, q="کتاب 10%"))["total"] == 1
         assert len((await svc.get_feedback_list(author, personal=True, page=2, page_size=10))["items"]) == 5
+        message = await db.get(M, 1)
+        message.sender_personnel_code = "00123"
+        await db.commit()
+        for flagged, enabled in ((False, True), (True, True), (True, False), (False, False)):
+            message.contains_profanity = flagged
+            await svc.set_profanity_reveal_enabled(enabled)
+            thread = await svc.get_thread(admin, 1)
+            visible = flagged and enabled
+            expected = author.username if visible else None
+            assert thread.message.sender_name == expected
+            assert thread.message.sender_id == (2 if visible else None)
+            assert "sender_personnel_code" not in thread.model_dump_json()
+            assert [r.author_name for r in thread.replies] == [expected]
+            own = await svc.get_my_thread(author, 1)
+            assert own["replies"][0].author_name == expected
+            listing = await svc.get_feedback_list(admin, sender_id=2, options=True)
+            assert listing["total"] == int(visible)
+            assert listing["options"]["senders"] == ({2: author.username} if visible else {})
+        assert message.sender_personnel_code == "00123" and message.sender_id == 2
+        db.add(R(feedback_id=1, author_user_id=1, is_from_sender=False, body="review"))
+        await db.flush()
+        thread = await svc.get_thread(admin, 1)
+        assert [r.author_name for r in thread.replies] == [None, admin.username]
         from unittest.mock import AsyncMock
         reviewer = User(id=3, username="review", password_hash="dummy", is_superuser=False)
         monkeypatch.setattr(svc, "_get_accessible_scope", AsyncMock(return_value=(None, True)))

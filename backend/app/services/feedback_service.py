@@ -2,12 +2,8 @@
 سرویس «انتقادات و پیشنهادات» - منطق محرمانگی/ناشناس‌بودن اینجا پیاده‌سازی
 می‌شود (نه در Endpoint یا Frontend):
 
-    - Admin واقعی (is_superuser): همیشه فرستنده واقعی همه پیام‌ها را
-      می‌بیند (به‌همراه این‌که کاربر خودش درخواست ناشناس‌ماندن داشته یا نه).
-    - دارنده مجوز feedback.view (سایت‌محور) یا feedback.view_all (سراسری):
-      اگر is_anonymous_requested=True و contains_profanity=False باشد،
-      فرستنده نمایش داده نمی‌شود؛ در غیر این صورت (پیام حاوی الفاظ
-      نامناسب بود)، فرستنده کاملاً قابل‌مشاهده می‌شود.
+    Anonymous sender identity is independent of the viewer's role.
+    Only an enabled disclosure policy and a flagged conversation allow it.
 
 تشخیص الفاظ نامناسب کاملاً در Backend انجام می‌شود (app.core.profanity_filter)
 - غیرقابل‌دورزدن با تغییر Frontend، چون Frontend فقط متن خام را می‌فرستد
@@ -258,11 +254,8 @@ class FeedbackService:
                     senders[uid] = f"{first} {last}" if first and last else username
                     if sid is not None:
                         locations[sid] = name
-                if current_user.is_superuser:
-                    site_query = source.with_only_columns(Site.id, Site.name, maintain_column_froms=True)
-                    locations.update((await self.db.execute(site_query.where(*conditions, Site.id.is_not(None)).distinct())).all())
                 choices = dict(senders=senders, sites=locations)
-            if (sender_id is not None or site_id is not None) and not current_user.is_superuser:
+            if sender_id is not None or site_id is not None:
                 conditions.append(visible)
             if sender_id is not None:
                 conditions.append(msg.sender_id == sender_id)
@@ -323,9 +316,9 @@ class FeedbackService:
 
     @staticmethod
     def _reveal_sender(feedback: FeedbackMessage, viewer: User, profanity_reveal: bool) -> bool:
-        """هویت فرستنده برای این بیننده آشکار است؟ (superuser، پیام غیرناشناس، یا آشکارشده با الفاظ نامناسب)"""
+        """Disclosure applies equally to reviewers and superusers."""
         flagged = profanity_reveal and feedback.contains_profanity
-        return viewer.is_superuser or not feedback.is_anonymous_requested or flagged
+        return feedback.is_anonymous_requested is False or flagged
 
     @staticmethod
     def _display_name(user: User | None, employee: Employee | None) -> str:
@@ -426,7 +419,7 @@ class FeedbackService:
         )
         out: list[FeedbackReplyOut] = []
         for reply, author, employee in result.all():
-            show_name = reveal_sender if reply.is_from_sender else True
+            show_name = reveal_sender or not (reply.is_from_sender or reply.author_user_id == feedback.sender_id)
             out.append(
                 FeedbackReplyOut(
                     id=reply.id,
@@ -565,7 +558,9 @@ class FeedbackService:
         stats = await self._reply_stats([feedback.id])
         last_reviewer = await self._last_reviewer_reply_at([feedback.id])
         item = self._my_item_out(feedback, stats.get(feedback.id), last_reviewer.get(feedback.id))
-        replies = await self._replies_out(feedback, current_user, True)  # صاحب پیام نام خودش را می‌بیند
+        enabled = feedback.contains_profanity and await self.is_profanity_reveal_enabled()
+        reveal = self._reveal_sender(feedback, current_user, enabled)
+        replies = await self._replies_out(feedback, current_user, reveal)
         return {"message": item, "replies": replies}
 
     async def add_my_reply(self, current_user: User, feedback_id: int, body: str) -> dict:

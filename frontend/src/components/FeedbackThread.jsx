@@ -6,7 +6,7 @@
  *
  * ورودی: replies (فهرست پاسخ‌ها)، canReply، onSend(body) → Promise، closed (گفتگو بسته است)،
  * senderNote (تذکر ناشناس بودن برای فرستنده)، emptyText، hideSenderName (فرستنده درخواست ناشناس داشته: نام پاسخ‌های او
- * — که فقط Admin می‌گیرد — پشت «ناشناس» و با کلیک).
+ * به صورت «ناشناس» نمایش داده می‌شود).
  */
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, CircularProgress, Stack, MenuItem, TextField, Typography } from "@mui/material";
@@ -80,8 +80,7 @@ export default function FeedbackThread({ allowTemplates = false, focusReply, rep
                   {r.is_mine ? (
                     "شما"
                   ) : r.is_from_sender && hideSenderName && r.author_name ? (
-                    // فرستنده‌ی ناشناس: نام (که فقط Admin دارد) با کلیک آشکار می‌شود
-                    <AnonymousName name={r.author_name} />
+                    <AnonymousName />
                   ) : (
                     r.author_name || (r.is_from_sender ? "فرستنده" : "بازبین")
                   )}

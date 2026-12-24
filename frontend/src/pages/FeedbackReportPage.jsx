@@ -205,7 +205,7 @@ function FeedbackMessagesList({ canDelete }) {
                     }}
                   >
                     {m.sender_name && maskFeedbackSender(m) ? (
-                      <AnonymousName name={m.sender_name} />
+                      <AnonymousName />
                     ) : (
                       m.sender_name || "ناشناس"
                     )}
@@ -404,7 +404,7 @@ function FeedbackThreadDialog({ id, focusReply, onClose, onUpdated }) {
                 >
                   <Typography variant="caption" fontWeight={700}>
                     {m.sender_name && maskFeedbackSender(m) ? (
-                      <AnonymousName name={m.sender_name} />
+                      <AnonymousName />
                     ) : (
                       m.sender_name || "ناشناس"
                     )}
