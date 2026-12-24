@@ -529,3 +529,91 @@ async def test_removal_requires_explicit_current_document_not_reused(env):
     assert await svc.get_document_for_download(doc_id, emp.id)
     await svc.save(emp, form(remove_document_ids=[doc_id]))
     assert await svc.get_document_for_download(doc_id, emp.id) is None
+
+
+@pytest.mark.asyncio
+async def test_latest_changes_and_workbook_boundaries(env):
+    db, emp, user = env
+    await seed_legacy(db, emp)
+    svc = InsuranceService(db, 1)
+    reg = await svc.save(emp, form())
+    contract = await db.get(Contract, 1)
+
+    async def verify(expected, sites={1}, search=None):
+        data = await svc.list_registrations(sites, search, 1, 1, "latest_changes")
+        assert data.total == expected
+        book = load_workbook(BytesIO(await svc.export_xlsx(sites, "latest_changes", search)))
+        rows = list(book.active.values)
+        assert len(rows) == expected + 1
+        assert len(rows[0]) == 31
+        if expected:
+            assert rows[1][:7] == ("3", "144", "23", "1", "5", "12", "9999999")
+
+    await verify(0)  # legacy without a deadline
+    contract.config = policy(opens=dt(-20), closes=dt(-2), start=dt(-10)).model_dump()
+    cutoff = p.midnight_after(p.parse(dt(-2))).astimezone(p.timezone.utc)
+    reg.submitted_at = cutoff - timedelta(microseconds=1)
+    reg.edited_at = None
+    reg.updated_at = cutoff + timedelta(days=1)
+    await db.commit()
+    await verify(0)
+    reg.edited_at = cutoff
+    await db.commit()
+    await verify(1)
+    await verify(0, {2})
+    await verify(0, search="ناشناخته")
+    await verify(1, search="۰۱۰")
+    reg.edited_at = None
+    reg.submitted_at = cutoff
+    await db.commit()
+    await verify(1)
+    reg.withdrawn_at = cutoff
+    await db.commit()
+    await verify(0)
+
+
+@pytest.mark.asyncio
+async def test_status_export_and_departure_source(env, monkeypatch):
+    from app.sync_engine.sync_service import SyncService
+    from app.sync_engine.adapters.mssql_adapter import MSSQLAdapter
+    from unittest.mock import MagicMock
+    from types import SimpleNamespace
+    db, emp, user = env
+    await seed_legacy(db, emp)
+    svc = InsuranceService(db, 1)
+    member = dict(member_type="father", first_name="نمونه", father_name="رضا", last_name="الف",
+                  birth_certificate_no="6", birth_date="1330/01/01", national_id="0013542419",
+                  marital_status=3, kafala_status="no")
+    reg = await svc.save(emp, form(members=[member]))
+    m = reg.members[0]
+    db.add(Document(member_id=m.id, file_name="a.pdf", data=b"test", size_bytes=4, content_type="application/pdf"))
+    m.document_rejected_at = p.midnight_after(p.today())
+    reg.employee_left_at = p.midnight_after(p.today())
+    emp.is_active = False
+    await db.commit()
+
+    mapping = SimpleNamespace(termination_date_column="CutDate", personnel_code_column="Emp_No",
+        table_name="dbo.Employee", is_active_column="IsCut", is_active_inverted=True,
+        branch_code_column="Branch", branch_code_value="1", department_column="Section")
+    adapter = object.__new__(MSSQLAdapter)
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [("010", 14040602, 1, 1, 1), ("010", 14041010, 1, 2, 1),
+                                    ("010", 14041111, 1, 1, 27), ("010", 14041212, 0, 1, 1)]
+    monkeypatch.setattr(adapter, "_connect", lambda: conn)
+    monkeypatch.setattr(SyncService, "_get_mapping", AsyncMock(return_value=mapping))
+    monkeypatch.setattr(SyncService, "_get_site_connection", AsyncMock(return_value=object()))
+    monkeypatch.setattr(SyncService, "_build_adapter", lambda *args: adapter)
+    monkeypatch.setattr(SyncService, "_resolve_org_scope", AsyncMock(return_value=({"1":1,"27":2}, {2})))
+    for status in (None, "left", "left_unreviewed", "rejected", "with_documents", "non_dependent"):
+        data = await svc.list_registrations({1}, None, 1, 1, status)
+        assert data.total == 1
+        assert data.items[0].termination_date == "1404/06/02"
+        assert cursor.execute.call_args.args[1] == ("010",)
+        xlsx = list(load_workbook(BytesIO(await svc.export_xlsx({1}, status))).active.values)
+        assert len(xlsx) == 3 and len(xlsx[0]) == 31
+    reg.left_reviewed_at = reg.employee_left_at
+    await db.commit()
+    assert len(list(load_workbook(BytesIO(await svc.export_xlsx({1}, "left_unreviewed"))).active.values)) == 1
+    cursor.fetchall.side_effect = ConnectionError()
+    assert (await svc.list_registrations({1}, None, 1, 1, "left")).items[0].termination_date is None

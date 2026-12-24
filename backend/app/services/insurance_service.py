@@ -581,6 +581,118 @@ class InsuranceService:
 
     # ---------- مدیریت ----------
 
+    async def _registration_filters(self, search, member_filter, policy=None):
+        """One predicate for the list, total and full workbook."""
+        conditions = []
+        search = normalize_search_text(search)
+        if search:
+            term = f"%{search}%"
+            conditions.append(
+                Employee.personnel_code.ilike(term)
+                | Employee.first_name.ilike(term)
+                | Employee.last_name.ilike(term)
+                | InsuranceRegistration.national_id.ilike(term)
+            )
+        if member_filter == "latest_changes":
+            policy = policy or await self.db.get(periods.Contract, self.cid or 1)
+            closes = policy.config.get("closes") if policy else None
+            if not closes:
+                return [False]
+            start = periods.midnight_after(periods.parse(closes)).astimezone(timezone.utc)
+            # updated_at includes HR review and sync. Only a form submission/edit counts.
+            conditions.append(or_(
+                func.coalesce(InsuranceRegistration.submitted_at, InsuranceRegistration.created_at) >= start,
+                InsuranceRegistration.edited_at >= start,
+            ))
+        else:
+            member_cond = self._member_filter_condition(member_filter)
+            if member_cond is not None:
+                conditions.append(member_cond)
+        return conditions
+
+    @staticmethod
+    def _read_departures(adapter, mapping, columns, codes):
+        """Only request the current page's inactive employees, in a single bound query."""
+        from app.sync_engine.adapters import mssql_adapter, mysql_adapter, postgresql_adapter
+
+        quote = {
+            mssql_adapter.MSSQLAdapter: mssql_adapter._q,
+            mysql_adapter.MySQLAdapter: mysql_adapter._q,
+            postgresql_adapter.PostgreSQLAdapter: postgresql_adapter._q,
+        }[type(adapter)]
+        fields = ", ".join(quote(c) for c in columns)
+        params = ", ".join(["%s"] * len(codes))
+        query = (f"SELECT {fields} FROM {quote(mapping.table_name)} "
+                 f"WHERE {quote(mapping.personnel_code_column)} IN ({params})")
+        conn = adapter._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(query, tuple(codes))
+                return [row if isinstance(row, dict) else dict(zip(columns, row)) for row in cur.fetchall()]
+        finally:
+            conn.close()
+
+    async def _departure_dates(self, rows):
+        wanted = {}
+        for _, emp, site_id, _, _ in rows:
+            if not emp.is_active and not emp.is_manually_created:
+                wanted.setdefault(site_id, set()).add(emp.personnel_code)
+        if not wanted:
+            return {}
+        from app.core.org_tree import normalize_code
+        from app.services.turnover_metrics import parse_jalali_int
+        from app.sync_engine.sync_service import SyncService
+
+        sync = SyncService(self.db)
+        result = {}
+        deadline = asyncio.get_running_loop().time() + 5
+        for site_id, codes in wanted.items():
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            try:
+                mapping = await sync._get_mapping(site_id)
+                term = (mapping.termination_date_column or "").strip()
+                if not term:
+                    continue
+                conn = await sync._get_site_connection(site_id)
+                adapter = sync._build_adapter(conn)
+                scope = await sync._resolve_org_scope(site_id, conn, mapping, adapter)
+                emp_col = mapping.personnel_code_column
+                active = mapping.is_active_column
+                branch = mapping.branch_code_column
+                value = (mapping.branch_code_value or "").strip()
+                dept = mapping.department_column if scope else None
+                columns = list(dict.fromkeys(c for c in (emp_col, term, active, branch, dept) if c))
+                source = await asyncio.wait_for(
+                    asyncio.to_thread(self._read_departures, adapter, mapping, columns, sorted(codes)),
+                    timeout=max(0, deadline - asyncio.get_running_loop().time()),
+                )
+                for row in source:
+                    code = str(row.get(emp_col)).strip()
+                    if code not in codes or (branch and value and str(row.get(branch)).strip() != value):
+                        continue
+                    if scope and scope[0].get(normalize_code(row.get(dept))) != site_id:
+                        continue
+                    if active:
+                        raw = row.get(active)
+                        current = sync._coerce_is_active(raw)
+                        if mapping.is_active_inverted and raw is not None:
+                            current = not current
+                        if current:
+                            continue
+                    date = parse_jalali_int(row.get(term))
+                    if date:
+                        formatted = rules.format_jalali_compact(str(date))
+                        try:
+                            periods.parse(formatted)
+                        except periods.HTTPException:
+                            continue
+                        result[site_id, code] = formatted
+            except Exception as exc:
+                # The sync timestamp is for alerts only, never a fallback departure date.
+                logger.warning("Insurance departure dates unavailable for site %s (%s)", site_id, type(exc).__name__)
+        return result
+
     async def list_registrations(
         self,
         site_ids: set[int] | None,
@@ -625,24 +737,9 @@ class InsuranceService:
             await self.db.execute(count_q.add_columns(func.count().filter(Employee.is_active.is_(True))))
         ).one()
         eligible = (await self.db.execute(eligible_q)).scalar_one()
-        # جستجو روی کد پرسنلی، نام، نام خانوادگی و کد ملی
-        search = normalize_search_text(search)  # ارقام فارسی/عربی و ي/ك ← لاتین/فارسی
-        if search:
-            term = f"%{search}%"
-            cond = (
-                Employee.personnel_code.ilike(term)
-                | Employee.first_name.ilike(term)
-                | Employee.last_name.ilike(term)
-                | InsuranceRegistration.national_id.ilike(term)
-            )
-            base = base.where(cond)
-            count_q = count_q.where(cond)
-        # فیلتر بر اساس وضعیت اعضا (عضو موقت نگهدارنده‌ی مدرک حساب نمی‌شود)
-        member_cond = self._member_filter_condition(member_filter)
-        if member_cond is not None:
-            base = base.where(member_cond)
-            count_q = count_q.where(member_cond)
-        total = (await self.db.execute(count_q)).scalar_one() if search or member_cond is not None else registered
+        filters = await self._registration_filters(search, member_filter)
+        base = base.where(*filters)
+        total = (await self.db.execute(count_q.where(*filters))).scalar_one() if filters else registered
         # جدیدترین ویرایش اول؛ صفحه‌بندی با limit/offset
         base = (
             base.order_by(InsuranceRegistration.updated_at.desc(), InsuranceRegistration.id.desc())
@@ -677,6 +774,7 @@ class InsuranceService:
             for rid, count, docs, nd, rejected in totals:
                 members_count[rid], docs_count[rid] = count, docs
                 non_dependent_count[rid], rejected_count[rid] = nd, rejected
+        departures = await self._departure_dates(rows)
         items = [
             InsuranceListItemOut(
                 id=reg.id,
@@ -695,6 +793,7 @@ class InsuranceService:
                 rejected_documents_count=rejected_count.get(reg.id, 0),
                 employee_active=bool(emp.is_active),
                 employee_left_at=reg.employee_left_at,
+                termination_date=departures.get((site_id, emp.personnel_code)),
                 left_reviewed_at=reg.left_reviewed_at,
                 edited_at=reg.edited_at,
                 created_at=reg.submitted_at or reg.created_at,
@@ -853,7 +952,7 @@ class InsuranceService:
             return None
         return registration
 
-    async def export_xlsx(self, site_ids: set[int] | None) -> bytes:
+    async def export_xlsx(self, site_ids: set[int] | None, member_filter: str | None = None, search: str | None = None) -> bytes:
         """
         خروجی Excel ثبت‌نام‌ها را می‌سازد و بایت‌های فایل xlsx را برمی‌گرداند.
         هر شخص (بیمه‌شده‌ی اصلی و هر عضو خانواده) یک سطر ۳۱ ستونی است:
@@ -884,6 +983,7 @@ class InsuranceService:
         )
         if site_ids is not None:
             q = q.where(Employee.site_id.in_(site_ids))
+        q = q.where(*await self._registration_filters(search, member_filter, policy))
         registrations = (await self.db.execute(q)).scalars().all()
 
         def shared(reg: InsuranceRegistration) -> list[str]:

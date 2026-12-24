@@ -25,6 +25,7 @@ Endpoint های ماژول «بیمه تکمیلی» (پیشوند /insurance).
 """
 
 from datetime import datetime
+from typing import Literal
 from sqlalchemy import select, func
 from app.services import file_store as fs
 from app.services import insurance_periods as periods
@@ -272,11 +273,14 @@ async def _accessible_sites(db: AsyncSession, user: User) -> set[int] | None:
     return allowed
 
 
+RegistrationFilter = Literal["", "latest_changes", "non_dependent", "with_documents", "rejected", "left", "left_unreviewed"]
+
+
 @router.get("/registrations", response_model=InsuranceListOut)
 async def list_registrations(
     search: str | None = None,
     site_id: int | None = None,
-    member_filter: str | None = None,
+    member_filter: RegistrationFilter | None = None,
     page: int = 1,
     page_size: int = 25,
     contract_id: int = 1,
@@ -363,6 +367,8 @@ async def delete_registration(
 async def export_registrations(
     site_id: int | None = None,
     contract_id: int = 1,
+    member_filter: RegistrationFilter | None = None,
+    search: str | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -371,7 +377,7 @@ async def export_registrations(
     if site_id is not None:
         sites = {site_id} if sites is None else (sites & {site_id})
     sites = await policy_scope(db, contract_id, sites)
-    content = await InsuranceService(db, contract_id).export_xlsx(sites)
+    content = await InsuranceService(db, contract_id).export_xlsx(sites, member_filter, search)
     filename = f"insurance_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return Response(
         content=content,

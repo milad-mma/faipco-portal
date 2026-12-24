@@ -111,9 +111,9 @@ export async function deleteInsuranceRegistration(id) {
 }
 
 // دریافت فایل Excel ثبت‌نام‌ها به‌صورت Blob؛ siteId اختیاری برای محدود کردن به یک سایت
-export async function downloadInsuranceExport(siteId, contract_id) {
+export async function downloadInsuranceExport(siteId, contract_id, member_filter, search) {
   const { data } = await apiClient.get("/insurance/export", {
-    params: { site_id: siteId || undefined, contract_id },
+    params: { site_id: siteId || undefined, contract_id, member_filter, search },
     responseType: "blob",
   });
   return data;

@@ -5,7 +5,7 @@ import {
   Changes,
   Coverage,
 } from "../components/InsurancePeriods";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -76,7 +76,7 @@ const RELATION_LABEL = {
   mother: "مادر",
 };
 // تاریخ ISO را به تاریخ شمسی کوتاه تبدیل می‌کند؛ خالی → «—»
-const faDate = (iso) => (iso ? new Date(iso).toLocaleDateString("fa-IR") : "—");
+
 
 // یک Blob را با نام داده‌شده در مرورگر دانلود می‌کند (لینک موقت ساخته و کلیک می‌شود)
 function saveBlob(blob, name) {
@@ -427,6 +427,7 @@ function RegistrationDialog({ id, onClose, canManage, onDeleted, onChanged }) {
 // گزینه‌های فیلتر فهرست بر اساس وضعیت اعضا (مقدار = پارامتر member_filter در API)
 const MEMBER_FILTERS = [
   { value: "", label: "همه‌ی ثبت‌نام‌ها" },
+  { value: "latest_changes", label: "آخرین تغییرات" },
   { value: "non_dependent", label: "دارای عضو غیر تحت کفالت" },
   { value: "with_documents", label: "دارای مدرک کفالت" },
   { value: "rejected", label: "دارای مدرک ردشده" },
@@ -458,7 +459,9 @@ function RegistrationsTab({ canManage, period }) {
   const [exporting, setExporting] = useState(false);
 
   // دریافت فهرست با فیلترهای فعلی؛ شماره صفحه در UI صفرمبنا و در API یک‌مبنا است
+  const requestId = useRef(0);
   function load() {
+    const id = ++requestId.current;
     fetchInsuranceRegistrations({
       contract_id: period.id,
       search: query || undefined,
@@ -467,9 +470,9 @@ function RegistrationsTab({ canManage, period }) {
       page: page + 1,
       page_size: pageSize,
     })
-      .then(setData)
+      .then((result) => id === requestId.current && setData(result))
       .catch((e) =>
-        setError(e.response?.data?.detail || "دریافت فهرست با خطا مواجه شد."),
+        id === requestId.current && setError(e.response?.data?.detail || "دریافت فهرست با خطا مواجه شد."),
       );
   }
   useEffect(load, [query, siteId, memberFilter, page, pageSize]);
@@ -492,7 +495,7 @@ function RegistrationsTab({ canManage, period }) {
   async function handleExport() {
     setExporting(true);
     try {
-      const blob = await downloadInsuranceExport(siteId, period.id);
+      const blob = await downloadInsuranceExport(siteId, period.id, memberFilter || undefined, search.trim() || undefined);
       saveBlob(
         blob,
         `insurance_export_${new Date().toISOString().slice(0, 10)}.xlsx`,
@@ -693,8 +696,8 @@ function RegistrationsTab({ canManage, period }) {
                           size="small"
                           color="error"
                           label={
-                            r.employee_left_at
-                              ? `ترک کار (${faDate(r.employee_left_at)})`
+                            r.termination_date
+                              ? `ترک کار (${r.termination_date.replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[d])})`
                               : "ترک کار"
                           }
                         />

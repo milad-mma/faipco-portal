@@ -203,6 +203,7 @@ class InsuranceListItemOut(BaseModel):
     rejected_documents_count: int = 0  # اعضایی که مدرکشان رد شده و هنوز دوباره ثبت نشده‌اند
     employee_active: bool = True  # False = پرسنل ترک کار کرده (غیرفعال در Sync)؛ ثبت‌نام حذف نمی‌شود
     employee_left_at: datetime | None = None
+    termination_date: str | None = None
     left_reviewed_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
