@@ -28,6 +28,7 @@ from app.models.feedback import FeedbackCategory, FeedbackStatus
 from app.models.user import User
 from app.schemas.feedback import (
     FeedbackListOut,
+    ReferralIn,
     FeedbackMessageOut,
     FeedbackReplyIn,
     FeedbackStatusIn,
@@ -44,6 +45,8 @@ from app.services.feedback_service import (
     FeedbackRateLimitExceeded,
     FeedbackService,
 )
+
+from app.services import feedback_referrals as referrals
 
 router = APIRouter()
 
@@ -67,7 +70,7 @@ async def submit_feedback(
     return {"success": True}
 
 
-QueueFilter = Literal["waiting", "in_review", "answered", "closed"]
+QueueFilter = Literal["referred", "waiting", "in_review", "answered", "closed"]
 
 
 @router.get("", response_model=FeedbackListOut)
@@ -121,7 +124,8 @@ async def list_my_feedback(db: AsyncSession = Depends(get_db), current_user: Use
 @router.get("/mine/unread-count")
 async def my_feedback_unread_count(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
     """تعداد پیام‌های کاربر با پاسخ بازبینِ دیده‌نشده (نشانگر داشبورد). خروجی: {count}."""
-    return {"count": await FeedbackService(db).my_unread_count(current_user)}
+    return {"count": await FeedbackService(db).my_unread_count(current_user),
+            "assigned": await referrals.pending(db, current_user.id)}
 
 
 @router.get("/mine/page")
@@ -170,6 +174,37 @@ async def add_my_feedback_reply(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except FeedbackRateLimitExceeded as e:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+
+
+@router.get("/assigned")
+async def assigned_feedback(page: int = Query(1, ge=1), db: AsyncSession = Depends(get_db),
+                            user: User = Depends(get_current_user)):
+    return await referrals.page(db, user, page)
+
+
+@router.get("/assigned/{feedback_id}", response_model=FeedbackThreadOut)
+async def assigned_thread(feedback_id: int, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(get_current_user)):
+    return await referrals.thread(db, user, feedback_id)
+
+
+@router.post("/assigned/{feedback_id}/replies", response_model=FeedbackThreadOut)
+async def assigned_reply(feedback_id: int, payload: FeedbackReplyIn,
+                         db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await referrals.thread(db, user, feedback_id, payload.body)
+
+
+@router.get("/{feedback_id}/referral-options")
+async def referral_options(feedback_id: int, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(get_current_user)):
+    _, site = await referrals.manageable(db, user, feedback_id)
+    return await referrals.candidates(db, site, user.id)
+
+
+@router.put("/{feedback_id}/referral", response_model=FeedbackThreadOut)
+async def refer_feedback(feedback_id: int, payload: ReferralIn, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(get_current_user)):
+    return await referrals.change(db, user, feedback_id, payload)
 
 
 # ---------- گفتگو برای بازبین ----------

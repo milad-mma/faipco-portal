@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { feedbackLoginPath, feedbackAfterLogin } from "../src/utils/feedbackLink.js";
 
 test("feedback notification login preserves exact conversation and reply", () => {
-  for (const path of ["/feedback-report?id=25", "/feedback-report?id=25&reply=51", "/feedback?tab=mine&id=25&reply=52"]) {
+  for (const path of ["/feedback?tab=assigned&id=25&reply=52","/feedback-report?id=25", "/feedback-report?id=25&reply=51", "/feedback?tab=mine&id=25&reply=52"]) {
     const link = new URL(path + "&source=android-app", "https://portal.invalid");
     const login = feedbackLoginPath(link.pathname, link.search);
     assert.equal(feedbackAfterLogin(new URL(login, link).searchParams), path);

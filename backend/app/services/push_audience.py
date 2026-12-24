@@ -112,6 +112,9 @@ async def restrict_business_audience(db, job):
         feedback = await db.get(FeedbackMessage, int(object_id))
         if feedback is None or feedback.is_deleted:
             return set()
+        if kind in {"referral", "referral_follow"}:
+            from app.services.feedback_referrals import delivery_users
+            return await delivery_users(db, feedback, ids, event_id)
         if kind == "reply":
             return ids & {feedback.sender_id}
         site = (await db.execute(select(Employee.site_id).join(User, User.employee_id == Employee.id)

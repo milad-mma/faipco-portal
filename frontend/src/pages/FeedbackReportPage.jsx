@@ -32,6 +32,8 @@ import {
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ForumOutlinedIcon from "@mui/icons-material/ForumOutlined";
 import PillTabs from "../components/PillTabs";
+import { ReferralPanel } from "../components/FeedbackReferral";
+import { apiClient } from "../api/client";
 import AnonymousName from "../components/AnonymousName";
 import { maskFeedbackSender } from "../utils/feedbackIdentity";
 import FeedbackThread, {
@@ -249,9 +251,12 @@ function FeedbackMessagesList({ canDelete }) {
                     <Chip
                       size="small"
                       label={statusText(m)}
-                      color={m.awaiting_reviewer ? "warning" : FEEDBACK_STATUS_COLORS[m.status] || "default"}
+                      color={m.awaiting_reviewer ? "warning" : FEEDBACK_STATUS_COLORS[m.status] || "default"} sx={m.referral_name && ["new","in_review"].includes(m.status) ? {bgcolor:"#007677",color:"white"} : undefined}
                     />
                     <WaitTime message={m} />
+                    {m.referral_name && <Typography variant="caption" color="text.secondary">
+                      ارجاع به {m.referral_name} · {new Date(m.referred_at).toLocaleString("fa-IR")}
+                    </Typography>}
                     {m.contains_profanity && (
                       <Chip
                         size="small"
@@ -322,18 +327,18 @@ function FeedbackMessagesList({ canDelete }) {
  * (مجوز feedback.reply برای سایت فرستنده). هویت فرستنده‌ی ناشناس در پیام و پاسخ‌هایش پنهان می‌ماند.
  * ورودی: id پیام، onClose، onUpdated(message) برای به‌روزرسانی کارت فهرست.
  */
-function FeedbackThreadDialog({ id, focusReply, onClose, onUpdated }) {
+export function FeedbackThreadDialog({ assigned = false, id, focusReply, onClose, onUpdated }) {
   const [thread, setThread] = useState(null); // { message, replies }؛ null = در حال بارگذاری
   const [error, setError] = useState("");
   const [isChangingStatus, setIsChangingStatus] = useState(false);
 
   useEffect(() => {
-    fetchFeedbackThread(id)
+    (assigned ? apiClient.get("/feedback/assigned/"+id).then(r=>r.data) : fetchFeedbackThread(id))
       .then(setThread)
       .catch((err) =>
         setError(err.response?.data?.detail || "دریافت گفتگو با خطا مواجه شد."),
       );
-  }, [id]);
+  }, [id, assigned]);
 
   function applyThread(data) {
     setThread(data);
@@ -369,7 +374,7 @@ function FeedbackThreadDialog({ id, focusReply, onClose, onUpdated }) {
             <Chip
               size="small"
               label={statusText(m)}
-              color={m.awaiting_reviewer ? "warning" : FEEDBACK_STATUS_COLORS[m.status] || "default"}
+              color={m.awaiting_reviewer ? "warning" : FEEDBACK_STATUS_COLORS[m.status] || "default"} sx={m.referral_name && ["new","in_review"].includes(m.status) ? {bgcolor:"#007677",color:"white"} : undefined}
             />
           )}
         </Stack>
@@ -432,6 +437,7 @@ function FeedbackThreadDialog({ id, focusReply, onClose, onUpdated }) {
                   {maskFeedbackSender(m) && " از فرستندهٔ ناشناس نخواهید خودش را معرفی کند."}
                 </Typography>
               )}
+              <ReferralPanel thread={thread} assigned={assigned} onUpdate={applyThread} />
               <FeedbackThread
                 hideSenderName={maskFeedbackSender(m)}
                 focusReply={focusReply}
@@ -440,7 +446,7 @@ function FeedbackThreadDialog({ id, focusReply, onClose, onUpdated }) {
                 canReply={m.can_reply}
                 closed={closed}
                 onSend={async (body) =>
-                  applyThread(await replyToFeedback(id, body))
+                  applyThread(assigned ? (await apiClient.post("/feedback/assigned/"+id+"/replies", {body})).data : await replyToFeedback(id, body))
                 }
               />
             </Stack>
@@ -448,7 +454,7 @@ function FeedbackThreadDialog({ id, focusReply, onClose, onUpdated }) {
         )}
       </DialogContent>
       <DialogActions sx={{ flexWrap: "wrap", gap: 0.5 }}>
-        {m?.can_reply && (
+        {!assigned && m?.can_reply && (
           <>
             {m.awaiting_reviewer && (
               <Button

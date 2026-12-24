@@ -38,6 +38,7 @@ const buckets = {
   "": "همه پیام‌ها",
 };
 const stylesByQueue = {
+  referred: [ForumOutlined, "#007677", "#DEF7F5", "#75E5E0"],
   waiting: [ScheduleRounded, "#A04409", "#FFF2DF", "#FFD090"],
   in_review: [ManageSearchRounded, "#1754AA", "#EAF3FF", "#A9D1FF"],
   answered: [TaskAltRounded, "#08734F", "#E4F8EF", "#84E3BB"],
@@ -45,7 +46,9 @@ const stylesByQueue = {
   "": [ForumOutlined, "#6D36AF", "#F3ECFF", "#D9BCFF"],
 };
 
-function FeedbackQueues({ counts, value, onSelect }) {
+function FeedbackQueues({ counts, value, onSelect, personal }) {
+  const groups = personal ? buckets : { ...buckets, referred: "ارجاع شده" };
+  if (!personal) {delete groups[""];groups[""]="همه پیام‌ها"}
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
   return (
     <Box sx={{ containerType: "inline-size", mb: 1.5 }}>
@@ -57,11 +60,11 @@ function FeedbackQueues({ counts, value, onSelect }) {
           gap: 1,
           gridTemplateColumns: "repeat(2,minmax(0,1fr))",
           "@container (min-width: 600px)": {
-            gridTemplateColumns: "repeat(5,minmax(0,1fr))",
+            gridTemplateColumns: personal ? "repeat(5,minmax(0,1fr))" : "repeat(6,minmax(0,1fr))",
           },
         }}
       >
-        {Object.entries(buckets).map(([key, label]) => {
+        {Object.entries(groups).map(([key, label]) => {
           const [Icon, tone, tint, night] = stylesByQueue[key];
           const selected = value === key;
           const count = key ? counts[key] || 0 : total;
@@ -75,12 +78,12 @@ function FeedbackQueues({ counts, value, onSelect }) {
                 const ink = dark ? night : tone;
                 return {
                   minWidth: 0,
-                  minHeight: key ? 64 : 44,
+                  minHeight: key || !personal ? 64 : 44,
                   borderRadius: "14px",
                   display: "flex",
-                  flexDirection: key ? "column" : "row",
-                  gap: key ? 0.25 : 1,
-                  gridColumn: key ? "auto" : "1 / -1",
+                  flexDirection: key || !personal ? "column" : "row",
+                  gap: key || !personal ? 0.25 : 1,
+                  gridColumn: key || !personal ? "auto" : "1 / -1",
                   p: 0.75,
                   "@container (min-width: 600px)": {
                     gridColumn: "auto",
@@ -155,6 +158,7 @@ function midnight(value, next = false) {
   ).toISOString();
 }
 export function statusText(m) {
+  if (m.referral_name && ["new","in_review"].includes(m.status)) return "ارجاع شده";
   if (m.awaiting_reviewer)
     return m.reply_count ? "در انتظار پاسخ مجدد" : "جدید";
   return buckets[m.status] || "جدید";
@@ -400,7 +404,7 @@ function Filters({
   const site = !personal && field("site_id", "سایت", choices?.sites || {});
   return (
     <Box ref={root} sx={{ minWidth: 0, mb: 1.5 }}>
-      <FeedbackQueues
+      <FeedbackQueues personal={personal}
         counts={counts}
         value={filters.queue}
         onSelect={(v) => change("queue", v)}

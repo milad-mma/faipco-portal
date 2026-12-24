@@ -35,7 +35,8 @@ async def pending_menu_counts(db, user):
         "feedback": ("feedback.reply", Employee.site_id,
                      select(func.count(FeedbackMessage.id)).join(User, User.id == FeedbackMessage.sender_id)
                      .outerjoin(Employee, Employee.id == User.employee_id)
-                     .where(FeedbackMessage.is_deleted.is_(False), feedback_queue() == "waiting")),
+                     .where(FeedbackMessage.is_deleted.is_(False), FeedbackMessage.referral_user_id.is_(None),
+                            feedback_queue() == "waiting")),
     }
     scopes = {}
     if not user.is_superuser:

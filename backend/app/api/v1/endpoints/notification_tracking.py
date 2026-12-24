@@ -38,7 +38,7 @@ KINDS = {
     "pending":"در انتظار اقدام", "issued":"صدور گواهی", "delivered":"تحویل حضوری", "void":"ابطال گواهی",
     "new_letter": "نامه جدید", "cc": "رونوشت", "referral": "ارجاع", "cancelled": "لغو",
     "transfer": "انتقال", "approval": "درخواست تأیید", "returned": "بازگشت برای اصلاح",
-    "reply": "پاسخ", "new_message": "پیام جدید", "follow_up": "پیگیری",
+    "reply": "پاسخ", "new_message": "پیام جدید", "follow_up": "پیگیری", "referral_follow": "پیگیری پیام ارجاع‌شده",
     "hr_submitted": "ارسال به منابع انسانی", "approver_pending": "در انتظار تأیید",
     "approved": "تأیید درخواست", "rejected": "رد درخواست", "paid": "پرداخت", "settled": "تسویه",
     "guarantor_requested": "درخواست ضمانت", "guarantor_left": "ترک کار ضامن",

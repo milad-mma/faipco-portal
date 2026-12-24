@@ -266,6 +266,12 @@ TEMPLATES: dict[str, dict[str, dict]] = {
         },
     },
     "feedback": {
+        "feedback.referral": {
+            "label": "ارجاع پیام",
+            "recipient": "مسئول پاسخ",
+            "when": "ارجاع یا تغییر مسئول پاسخ",
+            "default": "یک پیام از انتقادات و پیشنهادات برای پاسخ به شما ارجاع شد." + _VIEW,
+        },
         "feedback.new_message": {
             "label": "پیام جدید انتقادات و پیشنهادات",
             "recipient": "بازبین‌ها",

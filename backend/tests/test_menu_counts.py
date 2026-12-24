@@ -40,6 +40,8 @@ def test_menu_counts_follow_action_and_permission_scope():
         for table, rows in data.items():
             conn.exec_driver_sql(f"INSERT INTO {table} VALUES {rows}")
 
+        conn.exec_driver_sql("ALTER TABLE feedback_messages ADD COLUMN referral_user_id INTEGER")
+
         class DB:
             async def execute(self, statement):
                 return conn.execute(statement)
@@ -55,3 +57,5 @@ def test_menu_counts_follow_action_and_permission_scope():
         conn.exec_driver_sql("UPDATE certificate_requests SET state='delivered' WHERE id=1")
         conn.exec_driver_sql("UPDATE advance_requests SET status='paid' WHERE id=2")
         assert counts(7) == dict(certificates=0, careers=1, family=0, loans=1, advances=1, feedback=3)
+        conn.exec_driver_sql("UPDATE feedback_messages SET referral_user_id=8 WHERE id=1")
+        assert counts(7)["feedback"] == 2

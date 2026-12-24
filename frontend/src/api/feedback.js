@@ -85,6 +85,10 @@ export async function fetchMyFeedback() {
 }
 
 // GET /feedback/mine/unread-count؛ خروجی: { count } — پیام‌های با پاسخ دیده‌نشده (نشانگر داشبورد)
+export async function feedbackCounts() {
+  const { data } = await sharedGet("/feedback/mine/unread-count");
+  return {count:data.count||0,assigned:data.assigned||0};
+}
 export async function fetchMyFeedbackUnreadCount() {
   const { data } = await sharedGet("/feedback/mine/unread-count");
   return data.count || 0;

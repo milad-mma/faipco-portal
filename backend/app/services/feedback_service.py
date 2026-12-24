@@ -136,7 +136,7 @@ class FeedbackService:
 
         return feedback
 
-    async def _notify_reviewers_of_new_feedback(self, sender: User, feedback_id: int, event_id: int, *, follow_up: bool = False) -> None:
+    async def _notify_reviewers_of_new_feedback(self, sender: User, feedback_id: int, event_id: int, *, follow_up: bool = False, exclude=None) -> None:
         """
         به دارندگان مجوز feedback.view / feedback.view_all / feedback.reply (به‌جز خودِ فرستنده) اعلان Push می‌فرستد؛
         فقط کسانی که این مجوز را سراسری یا برای سایت فرستنده دارند.
@@ -159,7 +159,7 @@ class FeedbackService:
             site_condition = site_condition | (g.c.site_id == sender_site_id)
         stmt = stmt.where(site_condition)
         result = await self.db.execute(stmt)
-        user_ids = {row[0] for row in result.all()} - {sender.id}  # حذف خودِ فرستنده
+        user_ids = {row[0] for row in result.all()} - {sender.id, exclude}  # حذف خودِ فرستنده
         key = "feedback.follow_up" if follow_up else "feedback.new_message"
         url = f"/feedback-report?id={feedback_id}"
         if follow_up:
@@ -281,6 +281,9 @@ class FeedbackService:
             conditions.append(msg.created_at < until)
 
         bucket = feedback_queue()
+        if not personal:
+            bucket = case((and_(msg.referral_user_id.is_not(None), msg.status.in_(("new", "in_review"))),
+                           "referred"), else_=bucket)
         grouped = source.with_only_columns(bucket.label("bucket"), maintain_column_froms=True).where(*conditions).subquery()
         counts = dict((await self.db.execute(
             select(grouped.c.bucket, func.count()).group_by(grouped.c.bucket)
@@ -385,10 +388,15 @@ class FeedbackService:
             reply_count=count,
             last_reply_at=last_at,
             awaiting_reviewer=status == FeedbackStatus.new or (status == FeedbackStatus.answered and last_from_sender),
+            referral_name=feedback.referral_log[-1]["recipient"] if feedback.referral_user_id else None,
+            referred_at=feedback.referral_log[-1]["at"] if feedback.referral_user_id else None,
             can_reply=self._can_reply_to(reply_sites, employee.site_id if employee else None),
         )
 
-    async def _load_for_reviewer(self, current_user: User, feedback_id: int):
+    async def _load_for_reviewer(self, current_user: User, feedback_id: int, *, lock=False):
+        if lock:
+            await self.db.scalar(select(FeedbackMessage.id).where(
+                FeedbackMessage.id == feedback_id).with_for_update())
         """پیام + فرستنده + پرسنل + سایت، فقط اگر در محدوده‌ی دید بازبین باشد؛ وگرنه FeedbackNotFound/FeedbackAccessDenied."""
         accessible_site_ids, has_access = await self._get_accessible_scope(current_user)
         if not has_access:
@@ -443,14 +451,16 @@ class FeedbackService:
             viewer=current_user, profanity_reveal=profanity_reveal, reply_sites=reply_sites, stats=stats.get(feedback.id),
         )
         replies = await self._replies_out(feedback, current_user, message.sender_id is not None)
-        return FeedbackThreadOut(message=message, replies=replies)
+        from app.services.feedback_referrals import management
+        fields = await management(self.db, current_user, feedback, site_id_val)
+        return FeedbackThreadOut(message=message, replies=replies, **fields)
 
     async def add_reviewer_reply(self, current_user: User, feedback_id: int, body: str) -> FeedbackThreadOut:
         """
         پاسخ بازبین (feedback.reply برای سایت فرستنده یا سراسری). وضعیت پیام «پاسخ داده شد» می‌شود (حتی اگر بسته بود)
         و به فرستنده اعلان عمومی می‌رود. خطا: FeedbackAccessDenied بدون مجوز پاسخ.
         """
-        feedback, _sender, employee, *_ = await self._load_for_reviewer(current_user, feedback_id)
+        feedback, _sender, employee, *_ = await self._load_for_reviewer(current_user, feedback_id, lock=True)
         reply_sites = await self._reply_scope(current_user)
         if not self._can_reply_to(reply_sites, employee.site_id if employee else None):
             raise FeedbackAccessDenied("اجازه پاسخ به این پیام را ندارید")
@@ -464,7 +474,7 @@ class FeedbackService:
 
     async def set_status(self, current_user: User, feedback_id: int, status: FeedbackStatus) -> FeedbackThreadOut:
         """تغییر وضعیت پیگیری (در دست بررسی / بسته / بازگشایی) توسط بازبین با feedback.reply."""
-        feedback, _sender, employee, *_ = await self._load_for_reviewer(current_user, feedback_id)
+        feedback, _sender, employee, *_ = await self._load_for_reviewer(current_user, feedback_id, lock=True)
         reply_sites = await self._reply_scope(current_user)
         if not self._can_reply_to(reply_sites, employee.site_id if employee else None):
             raise FeedbackAccessDenied("اجازه تغییر وضعیت این پیام را ندارید")
@@ -569,6 +579,8 @@ class FeedbackService:
         الفاظ نامناسب مثل پیام اصلی تشخیص داده می‌شود و (اگر قابلیت روشن باشد) هویت کل گفتگو را آشکار می‌کند.
         به بازبین‌ها اعلان عمومی می‌رود.
         """
+        await self.db.scalar(select(FeedbackMessage.id).where(
+            FeedbackMessage.id == feedback_id, FeedbackMessage.sender_id == current_user.id).with_for_update())
         feedback = await self._load_mine(current_user, feedback_id)
         if feedback.status == FeedbackStatus.closed.value:
             raise FeedbackClosed("این گفتگو بسته شده است و امکان ارسال پاسخ ندارد.")
@@ -586,7 +598,11 @@ class FeedbackService:
         if contains_profanity:
             feedback.contains_profanity = True
         await self.db.flush()
-        await self._notify_reviewers_of_new_feedback(current_user, feedback.id, reply.id, follow_up=True)
+        assigned = None
+        if feedback.referral_user_id:
+            from app.services.feedback_referrals import alert
+            assigned = await alert(self.db, feedback, reply.id)
+        await self._notify_reviewers_of_new_feedback(current_user, feedback.id, reply.id, follow_up=True, exclude=assigned)
         await self.db.commit()
         return await self.get_my_thread(current_user, feedback_id)
 
@@ -606,7 +622,8 @@ class FeedbackService:
         حذف نرم یک پیام: رکورد باقی می‌ماند و فقط is_deleted، زمان و کاربر حذف‌کننده ثبت می‌شود.
         خروجی: True در صورت موفقیت، False اگر پیام یافت نشود یا از قبل حذف شده باشد.
         """
-        feedback = await self.db.get(FeedbackMessage, feedback_id)
+        feedback = await self.db.scalar(select(FeedbackMessage).where(
+            FeedbackMessage.id == feedback_id).with_for_update())
         if feedback is None or feedback.is_deleted:
             return False
         feedback.is_deleted = True

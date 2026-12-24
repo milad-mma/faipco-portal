@@ -47,7 +47,7 @@ import { apiClient } from "../api/client";
 import { fetchPendingLeaveRequestCount } from "../api/leaveRequests";
 import { fetchLoanInboxCount } from "../api/loans";
 import { fetchAdvanceInboxCount } from "../api/advances";
-import { fetchMyFeedbackUnreadCount } from "../api/feedback";
+import { feedbackCounts } from "../api/feedback";
 import { swr } from "../api/swrCache";
 import BirthdayStories from "../components/BirthdayStories";
 import DefaultPersonAvatar from "../components/DefaultPersonAvatar";
@@ -169,6 +169,7 @@ export default function PersonalDashboardPage() {
     (leaveDisabled ? 0 : pendingLeaveCount) +
     pendingLoanCount + pendingCertificates +
     pendingAdvanceCount; // تعداد درخواست‌های مرخصی/ماموریت منتظر تصمیم این کاربر
+  const [assignedFeedback,setAssignedFeedback] = useState(0);
   const [feedbackUnread, setFeedbackUnread] = useState(0); // پیام‌های انتقادات و پیشنهادات کاربر با پاسخ دیده‌نشده
   const [receiptUnread, setReceiptUnread] = useState({ payroll: 0, attendance_card: 0 }); // فیش‌های دیده‌نشده (شمارنده‌ی کارت‌ها)
   const isDesktop = useMediaQuery((theme) => theme.breakpoints.up("md")); // برای تعیین تعداد اطلاعیه‌های اخیر
@@ -223,9 +224,10 @@ export default function PersonalDashboardPage() {
       setPendingAdvanceCount(data?.count || 0),
     ).catch(() => {});
     // پاسخ‌های دیده‌نشده‌ی بازبین به پیام‌های انتقادات و پیشنهادات این کاربر
-    swr("dashboard:feedbackUnread", fetchMyFeedbackUnreadCount, (count) =>
-      setFeedbackUnread(count || 0),
-    ).catch(() => {});
+    swr("dashboard:feedbackCounts", feedbackCounts, (data) => {
+      setFeedbackUnread(data?.count || 0);
+      setAssignedFeedback(data?.assigned || 0);
+    }).catch(() => {});
     // فیش حقوقی/کارکرد دیگر در «اطلاعیه‌ها» نیستند؛ شمارنده‌ی کارت خودشان نشان می‌دهد فیش تازه آمده
     swr("dashboard:receiptUnread", fetchMyReceiptUnread, (data) =>
       setReceiptUnread({ payroll: data?.payroll || 0, attendance_card: data?.attendance_card || 0 }),
@@ -632,9 +634,9 @@ export default function PersonalDashboardPage() {
         <ToolCard
           icon={<ForumOutlinedIcon />}
           label="انتقادات و پیشنهادات"
-          badge={feedbackUnread}
+          badge={feedbackUnread + assignedFeedback}
           onClick={() =>
-            navigate(feedbackUnread ? "/feedback?tab=mine" : "/feedback")
+            navigate(assignedFeedback ? "/feedback?tab=assigned" : feedbackUnread ? "/feedback?tab=mine" : "/feedback")
           }
         />
         <ToolCard

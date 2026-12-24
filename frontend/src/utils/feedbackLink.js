@@ -14,6 +14,7 @@ export function feedbackLoginPath(pathname, search) {
   const fields = target(params);
   if (!fields) return null;
   if (pathname === "/feedback-report") return "/login?feedback=report&" + fields;
+  if (pathname === "/feedback" && params.get("tab") === "assigned") return "/login?feedback=assigned&" + fields;
   if (pathname === "/feedback" && params.get("tab") === "mine") return "/login?feedback=mine&" + fields;
   return null;
 }
@@ -22,6 +23,7 @@ export function feedbackAfterLogin(params) {
   const fields = target(params);
   if (!fields) return null;
   if (params.get("feedback") === "report") return "/feedback-report?" + fields;
+  if (params.get("feedback") === "assigned") return "/feedback?tab=assigned&" + fields;
   if (params.get("feedback") === "mine") return "/feedback?tab=mine&" + fields;
   return null;
 }

@@ -1,24 +1,11 @@
-"""
-مدل‌های «انتقادات و پیشنهادات»: پیام‌هایی که پرسنل می‌فرستند (با امکان
-درخواست ناشناس‌ماندن) و فهرست کلمات/عبارات نامناسب که تعیین می‌کند یک
-پیام از حالت محرمانه/ناشناس خارج شود یا نه.
-
-منطق محرمانگی (پیاده‌سازی در feedback_service.py):
-    - Admin واقعی (is_superuser) از پنل ادمین: همیشه فرستنده واقعی همه
-      پیام‌ها را می‌بیند - صرف‌نظر از درخواست ناشناس‌ماندن - و می‌بیند
-      که کاربر تیک ناشناس را زده یا نه.
-    - هر نقش دیگری با مجوز feedback.view (سایت‌محور) یا feedback.view_all
-      (سراسری): اگر is_anonymous_requested=True و contains_profanity=False
-      باشد، فرستنده برایش نمایش داده نمی‌شود؛ اگر پیام حاوی الفاظ نامناسب
-      باشد، فرستنده کاملاً قابل‌مشاهده می‌شود.
-"""
+"""Feedback identity is hidden for all reviewers unless disclosure is enabled and the message is flagged."""
 from __future__ import annotations
 
 import enum
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, String, Text
+from sqlalchemy import JSON, Integer, Boolean, DateTime, Enum, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
@@ -45,8 +32,7 @@ class FeedbackMessage(Base, TimestampMixin):
     __tablename__ = "feedback_messages"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # فرستنده همیشه ثبت می‌شود (حتی اگر ناشناس درخواست شده) تا Admin واقعی
-    # همیشه آن را ببیند و در صورت وجود الفاظ نامناسب، هویت برای دارنده مجوز هم آشکار شود.
+    # اتصال داخلی فرستنده برای مالکیت گفتگو و تحویل پاسخ حفظ می‌شود.
     sender_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     # نسخهٔ کد کاراوب هنگام ثبت پیام، فقط برای دیتابیس و خارج از خروجی‌های API
     sender_personnel_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -71,6 +57,12 @@ class FeedbackMessage(Base, TimestampMixin):
     # گفتگو (Migration 099): وضعیت پیگیری و آخرین زمانی که فرستنده گفتگوی این پیام را دیده
     # (برای نشانگر «پاسخ جدید» خودِ فرستنده؛ به بازبین هرگز نشان داده نمی‌شود)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=FeedbackStatus.new.value, server_default="new")
+    # Preserve the assignment even after an account is retired. Reads validate
+    # the live user, employee and site together before granting access.
+    referral_user_id: Mapped[int | None] = mapped_column(Integer)
+    referral_employee_id: Mapped[int | None] = mapped_column(Integer)
+    referral_site_id: Mapped[int | None] = mapped_column(Integer)
+    referral_log: Mapped[list | None] = mapped_column(JSON)
     sender_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

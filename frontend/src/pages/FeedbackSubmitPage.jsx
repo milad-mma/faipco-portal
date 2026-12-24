@@ -27,8 +27,10 @@ import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import BackLink from "../components/BackLink";
 import PillTabs from "../components/PillTabs";
 import { feedbackLinkId } from "../utils/feedbackLink";
+import { AssignedList } from "../components/FeedbackReferral";
+import { FeedbackThreadDialog } from "./FeedbackReportPage";
 import MyFeedbackList from "../components/MyFeedbackList";
-import { fetchFeedbackSettings, fetchMyFeedbackUnreadCount, submitFeedback } from "../api/feedback";
+import { fetchFeedbackSettings, feedbackCounts, submitFeedback } from "../api/feedback";
 
 const CATEGORY_LABELS = {  // برچسب فارسی دسته‌های پیام (کلید = مقدار ارسالی به سرور)
   complaint: "انتقاد",
@@ -52,7 +54,8 @@ const ANONYMITY_NOTICE_TEXT =
 export default function FeedbackSubmitPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = searchParams.get("tab") === "mine" ? "mine" : "new"; // تب فعال از URL (لینک اعلان: ?tab=mine)
+  const [assigned, setAssigned] = useState(0);
+  const tab = ["mine","assigned"].includes(searchParams.get("tab")) ? searchParams.get("tab") : "new"; // تب فعال از URL (لینک اعلان: ?tab=mine)
   const direct = tab === "mine" && searchParams.has("id");
   const directId = direct ? feedbackLinkId(searchParams.get("id")) : null;
   const [unread, setUnread] = useState(0); // پیام‌های با پاسخ دیده‌نشده (نشانگر تب)
@@ -73,14 +76,14 @@ export default function FeedbackSubmitPage() {
   }, []);
 
   useEffect(() => {
-    if (tab === "mine") return;
+
     let live = true;
-    fetchMyFeedbackUnreadCount().then(n => live && setUnread(n)).catch(() => {});
+    feedbackCounts().then(d => { if(live){setUnread(d.count);setAssigned(d.assigned);} }).catch(() => {});
     return () => { live = false; };
   }, [tab]);
 
   function changeTab(next) {
-    setSearchParams(next === "mine" ? { tab: "mine" } : {}, { replace: true });
+    setSearchParams(next !== "new" ? { tab: next } : {}, { replace: true });
   }
 
   // تیک زدن فقط دیالوگ تأیید را باز می‌کند؛ برداشتن تیک مستقیماً حالت ناشناس را خاموش می‌کند
@@ -130,6 +133,7 @@ export default function FeedbackSubmitPage() {
       <PillTabs
         value={tab}
         onChange={changeTab}
+        sx={{"& button":{minWidth:0,px:0.25,whiteSpace:"normal",height:42,lineHeight:1.35}}}
         tabs={[
           { key: "new", label: "ارسال پیام" },
           {
@@ -140,8 +144,18 @@ export default function FeedbackSubmitPage() {
               </Badge>
             ),
           },
+          ...((assigned || tab==="assigned") ? [{key:"assigned",label:<span>ارجاع‌شده به من {assigned>0 && <strong style={{color:"#c33737"}}>({assigned.toLocaleString("fa-IR")})</strong>}</span>}] : [])
         ]}
       />
+      {tab==="assigned" && (searchParams.has("id") ? (
+        feedbackLinkId(searchParams.get("id")) ? <FeedbackThreadDialog assigned
+          key={searchParams.get("id")} id={feedbackLinkId(searchParams.get("id"))}
+          focusReply={feedbackLinkId(searchParams.get("reply"))}
+          onUpdated={()=>setAssigned(n=>Math.max(0,n-1))}
+          onClose={()=>changeTab("assigned")} /> :
+          <Alert severity="warning" action={<Button onClick={()=>changeTab("assigned")}>بازگشت</Button>}>لینک پیام معتبر نیست.</Alert>
+      ) : <AssignedList onCount={setAssigned} onOpen={id=>setSearchParams({tab:"assigned",id:String(id)},{replace:true})}/>)}
+
 
       {direct && <Button onClick={() => changeTab("mine")} sx={{ mb: 1 }}>مشاهدهٔ همهٔ پیام‌های من</Button>}
       {tab === "mine" && (direct && !directId ? (

@@ -40,6 +40,8 @@ class FeedbackMessageOut(BaseModel):
     reply_count: int = 0
     last_reply_at: datetime | None = None
     awaiting_reviewer: bool = False  # آخرین نوشته از فرستنده است (یا پیام هنوز پاسخی ندارد) → بازبین باید اقدام کند
+    referral_name: str | None = None
+    referred_at: datetime | None = None
     can_reply: bool = False  # بیننده مجوز feedback.reply برای سایت این پیام دارد
 
     model_config = ConfigDict(from_attributes=True)
@@ -72,10 +74,27 @@ class FeedbackReplyOut(BaseModel):
     created_at: datetime
 
 
+class ReferralRecord(BaseModel):
+    action: str
+    at: datetime
+    actor: str
+    recipient: str | None
+    note: str | None = None
+
+
+class ReferralIn(BaseModel):
+    recipient: int | None = Field(..., gt=0)
+    version: int = Field(ge=0)
+    note: str = Field("", max_length=1000)
+
+
 class FeedbackThreadOut(BaseModel):
     """خروجی گفتگوی یک پیام: پیام اصلی (با قواعد محرمانگی بیننده) + پاسخ‌ها به ترتیب زمان."""
     message: FeedbackMessageOut
     replies: list[FeedbackReplyOut]
+    can_refer: bool = False
+    referral_version: int = 0
+    referrals: list[ReferralRecord] = Field(default_factory=list)
 
 
 class FeedbackStatusIn(BaseModel):
