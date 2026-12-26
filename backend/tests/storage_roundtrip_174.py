@@ -146,7 +146,13 @@ async def main():
                 run["filename"],
                 run["storage_filename"],
             }
-            print("Scheduled local backup: both files verified")
+            previous = run
+            run = await run_scheduled_backup(db)
+            assert run["ok"] and run["filename"] != previous["filename"], run
+            assert {p.name for p in (base / "destination").glob("*.zip")} == {
+                run["filename"], run["storage_filename"],
+            }
+            print("Scheduled local backup: both files verified, count=1 applied after second pair")
             run = await run_scheduled_backup(db, trigger="download", send_to_destinations=False, keep_file=True)
             assert run["ok"], run
             built = {

@@ -35,7 +35,11 @@ CHUNK = 1 << 20
 
 def _local_dir(raw: str | None, *, create: bool) -> Path:
     try:
-        path = Path(R.check_local_path(raw))
+        from app.services.backup_archive import BACKUP_DIR
+        path = Path(R.check_local_path(raw)).resolve()
+        source = BACKUP_DIR.resolve()
+        if path.is_relative_to(source) or (source.exists() and path.exists() and path.samefile(source)):
+            raise ValueError("پوشهٔ مبدأ بکاپ نمی‌تواند مقصد باشد")
     except ValueError as e:
         raise RemoteBackupError(str(e)) from None
     if create:
@@ -93,11 +97,12 @@ def upload_local(file_path: Path, filename: str, sha256: str, *, path: str | Non
         tmp.unlink(missing_ok=True)
 
 
-def retention_local(*, path: str | None, mode: str, retention_count: int, retention_days: int) -> int:
+def retention_local(*, path: str | None, mode: str, retention_count: int, retention_days: int, eligible, current) -> int:
     folder = _local_dir(path, create=False)
-    names = [n for n in os.listdir(folder) if BACKUP_FILENAME_PATTERN.fullmatch(n)]
+    names = [n for n in os.listdir(folder) if BACKUP_FILENAME_PATTERN.fullmatch(n)
+             and not (folder / n).is_symlink() and (folder / n).is_file()]
     victims = _files_to_delete_for_retention(names, mode=mode, retention_count=retention_count,
-                                             retention_days=retention_days)
+                                             retention_days=retention_days, eligible=eligible, current=current)
     for name in victims:
         (folder / name).unlink(missing_ok=True)
     return len(victims)
@@ -227,13 +232,13 @@ def upload_sftp(file_path: Path, filename: str, sha256: str, *, host, port, user
         transport.close()
 
 
-def retention_sftp(*, host, port, username, password, path, host_key, mode, retention_count, retention_days) -> int:
+def retention_sftp(*, host, port, username, password, path, host_key, mode, retention_count, retention_days, eligible, current) -> int:
     transport, sftp, _ = _sftp_connect(host, port, username, password, host_key, accept_new=False)
     try:
         _sftp_cd(sftp, path, create=False)
         names = [n for n in sftp.listdir(".") if BACKUP_FILENAME_PATTERN.fullmatch(n)]
         victims = _files_to_delete_for_retention(names, mode=mode, retention_count=retention_count,
-                                                 retention_days=retention_days)
+                                                 retention_days=retention_days, eligible=eligible, current=current)
         for name in victims:
             sftp.remove(name)
         return len(victims)
@@ -354,14 +359,14 @@ def upload_s3(file_path: Path, filename: str, sha256: str, *, endpoint, region, 
 
 
 def retention_s3(*, endpoint, region, bucket, prefix, access_key, secret_key, path_style, mode, retention_count,
-                 retention_days) -> int:
+                 retention_days, eligible, current) -> int:
     s3 = _S3(endpoint=endpoint, region=region, bucket=bucket, access_key=access_key, secret_key=secret_key,
              path_style=path_style)
     lp = _list_prefix(prefix)
-    names = [k[len(lp):] for k in _s3_list(s3, lp)]
+    names = [k[len(lp):] for k in _s3_list(s3, lp) if k.startswith(lp)]
     names = [n for n in names if "/" not in n and BACKUP_FILENAME_PATTERN.fullmatch(n)]
     victims = _files_to_delete_for_retention(names, mode=mode, retention_count=retention_count,
-                                             retention_days=retention_days)
+                                             retention_days=retention_days, eligible=eligible, current=current)
     for name in victims:
         resp = s3.request("DELETE", R.s3_key(prefix, name))
         if resp.status_code not in (200, 204):

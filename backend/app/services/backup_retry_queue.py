@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import re
+import uuid
 import json
 import logging
 import os
@@ -105,11 +108,17 @@ def enqueue(local_path: Path, filename: str, sha256: str, created_at: datetime, 
         _remove(name)
 
 
-def note_success(kind: str, created_at: datetime) -> None:
+def note_success(kind: str, created_at: datetime, *, pair: dict) -> None:
     """یک بکاپ جدیدتر به kind رسید → همان مقصد از ورودی‌های قدیمی‌تر صف حذف می‌شود (دیگر لازم نیست)."""
     ts = created_at.isoformat()
     for entry in list_entries():
         if kind in entry["kinds"] and R.superseded_kinds(entry["created_at"], {kind: ts}):
+            record = _record_path(entry["filename"])
+            previous = _read(record) if record else None
+            if (not previous or not pair.get("owner") or previous.get("owner") != pair["owner"]
+                    or previous["destinations"].get(kind) != pair["destinations"][kind]
+                    or previous["created_at"] != entry["created_at"]):
+                continue
             entry["kinds"].pop(kind)
             _save_or_remove(entry)
 
@@ -155,6 +164,8 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
             try:
                 if entry.get("tracked_pair") and not pair:
                     raise ValueError("گزارش جفت بکاپ یافت نشد")
+                if pair and pair.get("owner") and pair["owner"] != _owner():
+                    raise ValueError("این ارسال متعلق به نصب دیگری است")
                 if pair and pair["destinations"].get(kind) != destination_id(settings, kind):
                     raise ValueError("مقصد تغییر کرده است. یک بکاپ جدید تهیه کنید.")
                 if await asyncio.to_thread(R.sha256_file, path) != entry["sha256"]:
@@ -182,9 +193,6 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
                     latest = pair
             entry["kinds"].pop(kind)
             report.append(f"{R.LABELS[kind]}: با تلاش دوباره رسید ({entry['filename']}) — {msg}")
-            # One successful member cannot supersede a previous complete pair.
-            if not entry["filename"].endswith(("-storage.zip","-database.zip")):
-                note_success(kind, datetime.fromisoformat(entry["created_at"]))
         _save_or_remove(entry)
     for line in report:
         logger.info("صف تلاش دوباره‌ی بکاپ: %s", line)
@@ -240,7 +248,7 @@ def begin_pair(paths, hashes, created_at, settings, kinds):
     database, storage = (p.name for p in paths)
     if not database.endswith("-database.zip") or storage != database.removesuffix("database.zip") + "storage.zip":
         raise ValueError("دو فایل بکاپ هم‌مجموعه نیستند")
-    pair = dict(database=database, created_at=created_at.isoformat(), restore="untested",
+    pair = dict(owner=_owner(create=True), database=database, created_at=created_at.isoformat(), restore="untested",
                 members={name: {"sha256": hashes[name], "captured": True,
                                 "delivery": {k: "pending" for k in kinds}}
                          for name in (database, storage)},
@@ -256,3 +264,57 @@ def complete(pair):
         all(member["delivery"].get(k) == "delivered" for k in pair["destinations"])
         for member in pair["members"].values()
     )
+
+
+def _owner(*, create=False):
+    """Local identity is independent of database restores and destination credentials."""
+    from app.core.config import get_settings
+    from app.services.backup_archive import BACKUP_DIR
+
+    identity = BACKUP_DIR / ".installation-id"
+    try:
+        if create and not identity.exists():
+            try:
+                with identity.open("x") as f:
+                    os.fchmod(f.fileno(), 0o600)
+                    f.write(uuid.uuid4().hex)
+            except FileExistsError:
+                pass
+        token = identity.read_text().strip()
+        if not re.fullmatch("[0-9a-f]{32}", token):
+            return None
+        machine = Path("/etc/machine-id")
+        host = machine.read_text().strip() if machine.is_file() else ""
+        config = get_settings()
+        return hashlib.sha256(json.dumps([token, host, config.APP_ENV, config.FRONTEND_URL]).encode()).hexdigest()
+    except (OSError, ValueError):
+        logger.warning("شناسه نصب خوانده نشد؛ پاک‌سازی غیرفعال است")
+        return None
+
+
+def retention_scope(settings, kind, current):
+    """Read-only preview input. Ignore legacy, unverified and unrelated records."""
+    from app.services.backup_archive import BACKUP_DIR
+
+    owner = _owner()
+    dest = destination_id(settings, kind)
+    if not owner or current.get("owner") != owner:
+        return {}
+    eligible = {}
+    for path in (BACKUP_DIR / "delivery").glob("faipco-backup-*.json"):
+        row = _read(path)
+        try:
+            db = path.stem + "-database.zip"
+            names = {db, path.stem + "-storage.zip"}
+            if (not R.parse_filename_ok(db) or row["database"] != db or row["owner"] != owner
+                    or row["destinations"][kind] != dest or set(row["members"]) != names):
+                continue
+            created = datetime.fromisoformat(row["created_at"])
+            if created.tzinfo and all(
+                m["captured"] is True and re.fullmatch("[0-9a-f]{64}", m["sha256"])
+                and m["delivery"][kind] == "delivered" for m in row["members"].values()
+            ):
+                eligible[db] = created
+        except (KeyError, TypeError, ValueError):
+            continue
+    return eligible if current["database"] in eligible else {}

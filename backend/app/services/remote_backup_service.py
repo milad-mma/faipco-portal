@@ -38,7 +38,7 @@ class RemoteBackupError(Exception):
 
 def _parse_backup_timestamp(filename: str) -> datetime | None:
     """ورودی: نام فایل. خروجی: زمان ساخت بکاپ (UTC) از روی نام، یا None اگر با الگو نخواند."""
-    match = BACKUP_FILENAME_PATTERN.search(filename)
+    match = BACKUP_FILENAME_PATTERN.fullmatch(filename)
     if not match:
         return None
     try:
@@ -48,29 +48,30 @@ def _parse_backup_timestamp(filename: str) -> datetime | None:
 
 
 def _files_to_delete_for_retention(
-    filenames: list[str], *, mode: str, retention_count: int, retention_days: int
+    filenames: list[str], *, mode: str, retention_count: int, retention_days: int,
+    eligible: dict[str, datetime], current: str,
 ) -> list[str]:
-    """
-    از بین filenames، فقط آن‌هایی که با الگوی بکاپ خودمان مطابقت دارند در
-    نظر گرفته می‌شوند (فایل‌های دیگرِ همان پوشه/Share دست‌نخورده می‌مانند).
-    خروجی: نام فایل‌هایی که طبق mode (count/days) باید حذف شوند.
-    """
-    dated = [(name, ts) for name in filenames if (ts := _parse_backup_timestamp(name)) is not None]
-    dated.sort(key=lambda pair: pair[1], reverse=True)  # جدیدترین اول
+    """Pure preview. A delayed or incomplete set must never evict a good pair."""
+    names = set(filenames)
 
-    # حالت count: همه به‌جز N مورد جدیدتر حذف می‌شوند
-    if mode == "count":
-        # An incomplete pair does not evict the last good copy.
-        names = {name for name,_ in dated}
-        complete = [n for n,_ in dated if not n.endswith("-storage.zip") and
-                    (not n.endswith("-database.zip") or n[:-13]+"-storage.zip" in names)]
-        obsolete = set(complete[retention_count:])
-        obsolete.update(n[:-13]+"-storage.zip" for n in list(obsolete) if n.endswith("-database.zip"))
-        return [name for name,_ in dated if name in obsolete]
+    def storage(db):
+        return db.removesuffix("database.zip") + "storage.zip"
 
-    # حالت days: بکاپ‌های قدیمی‌تر از N روز حذف می‌شوند
-    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
-    return [name for name, ts in dated if ts < cutoff]
+    if current not in eligible or any(ts >= eligible[current] for n, ts in eligible.items() if n != current):
+        return []
+    complete = sorted((db for db in eligible if db.endswith("-database.zip")
+                       and _parse_backup_timestamp(db) and db in names and storage(db) in names),
+                      key=eligible.get, reverse=True)
+    if not complete or complete[0] != current:
+        return []
+    if mode == "count" and retention_count >= 1:
+        obsolete = complete[retention_count:]
+    elif mode == "days" and retention_days >= 1:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+        obsolete = [db for db in complete[1:] if eligible[db] < cutoff]
+    else:
+        return []
+    return [name for db in obsolete for name in (db, storage(db))]
 
 
 # ==================== SMB ====================
@@ -93,7 +94,7 @@ def _smb_auth_string(username: str, password: str, domain: str | None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _run_smbclient(target: str, auth: str, command: str, *, timeout: int = 60) -> str:
+def _run_smbclient(target: str, auth: str, command: str, *, timeout: int = 60, directory: str | None = None) -> str:
     """
     یک فرمان smbclient روی target اجرا می‌کند و stdout+stderr را برمی‌گرداند.
     auth محتوای فایل احراز هویت است (خروجی _smb_auth_string) که در یک فایل موقت 0600 نوشته و بعد از اجرا حذف می‌شود.
@@ -108,7 +109,7 @@ def _run_smbclient(target: str, auth: str, command: str, *, timeout: int = 60) -
         os.chmod(auth_path, 0o600)
         try:
             result = subprocess.run(
-                [smbclient, target, "--authentication-file", auth_path, "-c", command],
+                [smbclient, target, "--authentication-file", auth_path, *(["-D", directory] if directory else []), "-c", command],
                 capture_output=True,
                 timeout=timeout,
             )
@@ -123,7 +124,10 @@ def _run_smbclient(target: str, auth: str, command: str, *, timeout: int = 60) -
             os.unlink(auth_path)
         except OSError:
             pass
-    return result.stdout.decode(errors="ignore") + result.stderr.decode(errors="ignore")
+    output = result.stdout.decode(errors="ignore") + result.stderr.decode(errors="ignore")
+    if directory is not None and (result.returncode or re.search(r"NT_STATUS_(?!OK)\w+", output)):
+        raise RemoteBackupError("اجرای دستور روی مقصد SMB ناموفق بود")
+    return output
 
 
 def test_smb_connection(
@@ -180,19 +184,19 @@ def list_smb_backup_filenames(
     """خروجی: نام فایل‌های بکاپ پرتال موجود در مسیر SMB."""
     target = f"//{host}/{share}"
     auth = _smb_auth_string(username, password, domain)
-    cmd = f'cd "{path.strip("/")}"; ls' if path else "ls"
-    output = _run_smbclient(target, auth, cmd)
-    return [m.group(0) for m in BACKUP_FILENAME_PATTERN.finditer(output)]  # فقط فایل‌های بکاپ از خروجی ls
+    output = _run_smbclient(target, auth, "ls", directory=(path or "").strip("/"))
+    return [fields[0] for line in output.splitlines() if (fields := line.split())
+            and BACKUP_FILENAME_PATTERN.fullmatch(fields[0]) and len(fields) >= 2
+            and (fields[1].isdigit() or (len(fields) >= 3 and fields[2].isdigit() and "D" not in fields[1]))]
 
 
 def delete_smb_file(
     filename: str, *, host: str, share: str, path: str | None, username: str, password: str, domain: str | None
 ) -> None:
-    """یک فایل را از مسیر SMB حذف می‌کند (خروجی smbclient بررسی نمی‌شود)."""
+    """یک فایل را از مسیر SMB حذف می‌کند."""
     target = f"//{host}/{share}"
     auth = _smb_auth_string(username, password, domain)
-    cmd = f'cd "{path.strip("/")}"; del "{filename}"' if path else f'del "{filename}"'
-    _run_smbclient(target, auth, cmd)
+    _run_smbclient(target, auth, f'del "{filename}"', directory=(path or "").strip("/"))
 
 
 def apply_smb_retention(
@@ -206,13 +210,15 @@ def apply_smb_retention(
     mode: str,
     retention_count: int,
     retention_days: int,
+    eligible: dict[str, datetime],
+    current: str,
 ) -> int:
     """بکاپ‌های اضافی/قدیمی روی SMB را طبق سیاست نگهداری حذف می‌کند. خروجی: تعداد حذف‌شده."""
     filenames = list_smb_backup_filenames(
         host=host, share=share, path=path, username=username, password=password, domain=domain
     )
     to_delete = _files_to_delete_for_retention(
-        filenames, mode=mode, retention_count=retention_count, retention_days=retention_days
+        filenames, eligible=eligible, current=current, mode=mode, retention_count=retention_count, retention_days=retention_days
     )
     for name in to_delete:
         delete_smb_file(name, host=host, share=share, path=path, username=username, password=password, domain=domain)
@@ -392,7 +398,7 @@ def list_ftp_backup_filenames(
         except Exception:  # noqa: BLE001
             ftp.close()
     # nlst ممکن است مسیر کامل یا فقط نام برگرداند - فقط بخش نام فایل را نگه می‌داریم
-    return [Path(n).name for n in names if BACKUP_FILENAME_PATTERN.search(n)]
+    return [Path(n).name for n in names if BACKUP_FILENAME_PATTERN.fullmatch(Path(n).name)]
 
 
 def delete_ftp_file(
@@ -423,13 +429,15 @@ def apply_ftp_retention(
     mode: str,
     retention_count: int,
     retention_days: int,
+    eligible: dict[str, datetime],
+    current: str,
 ) -> int:
     """بکاپ‌های اضافی/قدیمی روی FTP را طبق سیاست نگهداری حذف می‌کند. خروجی: تعداد حذف‌شده."""
     filenames = list_ftp_backup_filenames(
         host=host, port=port, username=username, password=password, path=path, use_tls=use_tls
     )
     to_delete = _files_to_delete_for_retention(
-        filenames, mode=mode, retention_count=retention_count, retention_days=retention_days
+        filenames, eligible=eligible, current=current, mode=mode, retention_count=retention_count, retention_days=retention_days
     )
     for name in to_delete:
         delete_ftp_file(name, host=host, port=port, username=username, password=password, path=path, use_tls=use_tls)

@@ -1,5 +1,6 @@
 """Regression coverage for private paths and paired backup policies."""
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import zipfile
@@ -71,7 +72,10 @@ def test_retention_counts_pairs():
     a, b, c = pair(1), pair(2), pair(3)
 
     def obsolete(names):
-        return set(_files_to_delete_for_retention(names, mode="count", retention_count=1, retention_days=1))
+        eligible = {db: datetime(2026, 12, day, tzinfo=timezone.utc)
+                    for day, (db, storage) in enumerate((a, b, c), 1) if db in names and storage in names}
+        return set(_files_to_delete_for_retention(names, mode="count", retention_count=1, retention_days=1,
+                                                   eligible=eligible, current=max(eligible)))
 
     assert not obsolete(a + b[:1])
     assert obsolete(a + b + c[1:]) == set(a)

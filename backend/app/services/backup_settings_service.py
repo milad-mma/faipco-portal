@@ -1,6 +1,6 @@
 """
 سرویس تنظیمات «زمان‌بندی بکاپ + هدف راه‌دور» - شامل CRUD تنظیمات، و منطق
-اصلی «یک بکاپ بگیر و به همه هدف‌های فعال بفرست + Retention اعمال کن» که
+اصلی «یک بکاپ بگیر و به همه هدف‌های فعال بفرست اعمال کن» که
 هم توسط Scheduler (زمان‌بندی خودکار) و هم Endpoint «الان اجرا کن» صدا
 زده می‌شود.
 """
@@ -199,16 +199,14 @@ def _ftp_conn(settings: BackupSettings) -> dict:
 
 
 def _deliver_sync(settings: BackupSettings, kind: str, path: Path, filename: str, sha256: str) -> str:
-    """ارسال + بررسی سالم رسیدن + Retention برای یک مقصد غیر ایمیل (همگام). خروجی: پیام. خطا: RemoteBackupError."""
+    """ارسال + بررسی سالم رسیدن برای یک مقصد غیر ایمیل (همگام). خروجی: پیام. خطا: RemoteBackupError."""
     from app.services import backup_destinations as D
 
     size = path.stat().st_size
     metrics.record_size(size)
     full = sha256 if settings.verify_full else None
-    ret = _retention(settings)
     if kind == "local":
         D.upload_local(path, filename, sha256, path=settings.local_path)
-        deleted = D.retention_local(path=settings.local_path, **ret)
         check = "هش بررسی شد"
     elif kind == "smb":
         conn = _smb_conn(settings)
@@ -216,7 +214,6 @@ def _deliver_sync(settings: BackupSettings, kind: str, path: Path, filename: str
             upload_to_smb(path, filename, **conn)
         with metrics.timed_step("verify"):
             verify_smb_file(filename, size, full, **conn)
-        deleted = apply_smb_retention(**conn, **ret)
         check = "هش بررسی شد" if full else "حجم بررسی شد"
     elif kind == "ftp":
         conn = _ftp_conn(settings)
@@ -224,21 +221,34 @@ def _deliver_sync(settings: BackupSettings, kind: str, path: Path, filename: str
             upload_to_ftp(path, filename, **conn)
         with metrics.timed_step("verify"):
             verify_ftp_file(filename, size, full, **conn)
-        deleted = apply_ftp_retention(**conn, **ret)
         check = "هش بررسی شد" if full else "حجم بررسی شد"
     elif kind == "sftp":
         conn = _sftp_conn(settings)
         D.upload_sftp(path, filename, sha256, verify_full=settings.verify_full, **conn)
-        deleted = D.retention_sftp(**conn, **ret)
         check = "هش بررسی شد" if settings.verify_full else "حجم بررسی شد"
     elif kind == "s3":
         conn = _s3_conn(settings)
         D.upload_s3(path, filename, sha256, **conn)
-        deleted = D.retention_s3(**conn, **ret)
         check = "هش توسط S3 بررسی شد"
     else:
         raise RemoteBackupError(f"مقصد ناشناخته: {kind}")
-    return f"رسید و سالم است ({check}؛ {deleted} بکاپ قدیمی طبق سیاست نگهداری حذف شد)"
+    return f"رسید و سالم است ({check})"
+
+
+def _prune_verified(settings, kind, pair):
+    from app.services import backup_destinations as D, backup_retry_queue as queue
+
+    scope = queue.retention_scope(settings, kind, pair)
+    if not scope:
+        raise ValueError("مالکیت یا تحویل جفت بکاپ تأیید نشد")
+    prune, connection = {
+        "local": (D.retention_local, lambda s: {"path": s.local_path}),
+        "smb": (apply_smb_retention, _smb_conn),
+        "ftp": (apply_ftp_retention, _ftp_conn),
+        "sftp": (D.retention_sftp, _sftp_conn),
+        "s3": (D.retention_s3, _s3_conn),
+    }[kind]
+    return prune(**connection(settings), **_retention(settings), eligible=scope, current=pair["database"])
 
 
 async def deliver_to(db: AsyncSession, settings: BackupSettings, kind: str, path: Path, filename: str,
@@ -350,7 +360,14 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
                 local_path.unlink(missing_ok=True)
     for kind in kinds:
         if kind not in failed:
-            queue.note_success(kind,created_at)
+            queue.note_success(kind, created_at, pair=pair)
+            if kind != "email":
+                try:
+                    removed = await asyncio.to_thread(_prune_verified, settings, kind, pair)
+                    parts.append(f"{LABELS[kind]} — {removed} فایل قدیمی حذف شد")
+                except Exception:
+                    logger.exception("Backup retention failed for %s", kind)
+                    parts.insert(0, f"{LABELS[kind]} — تحویل کامل شد ولی پاک‌سازی انجام نشد یا ناقص ماند")
     await asyncio.to_thread(remove_old_local, {p.name for p in paths})
     if not parts:
         parts.append(f"دو بکاپ ساخته شد ({built['storage_count']} فایل)")

@@ -83,8 +83,10 @@ def test_local_destination():
             for d in ("20261001-000000", "20261002-000000", "20261003-000000"):
                 (dest / f"faipco-backup-{d}.zip").write_bytes(b"x")
             (dest / "other.txt").write_bytes(b"keep")
-            assert D.retention_local(path=str(dest), mode="count", retention_count=2, retention_days=0) == 2
-            assert sorted(os.listdir(dest)) == ["faipco-backup-20261003-000000.zip", src.name, "other.txt"]
+            before = set(dest.iterdir())
+            assert D.retention_local(path=str(dest), mode="count", retention_count=2, retention_days=0,
+                                     eligible={}, current=src.name) == 0
+            assert set(dest.iterdir()) == before
         finally:
             import importlib
 
@@ -107,10 +109,8 @@ def test_retry_queue_files():
         assert len(items) == R.MAX_QUEUED_ARCHIVES and items[0]["filename"].startswith("faipco-backup-20261104")
         assert not (Q.pending_dir() / "faipco-backup-20261101-100000.zip").exists()  # قدیمی‌ترین کنار رفت
         assert items[0]["kinds"]["sftp"]["attempts"] == 1
-        # بکاپ جدیدتری به SFTP رسید → SFTP از همه‌ی ورودی‌های قدیمی‌تر حذف می‌شود
-        Q.note_success("sftp", t + timedelta(days=10))
-        assert all(list(e["kinds"]) == ["s3"] for e in Q.list_entries())
-        Q.note_success("s3", t + timedelta(days=2, hours=1))  # فقط ورودی‌های قدیمی‌تر از این زمان
-        names = [e["filename"] for e in Q.list_entries()]
-        assert names == ["faipco-backup-20261104-100000.zip"]
-        assert not Q.discard("../../etc/passwd") and Q.discard(names[0]) and Q.list_entries() == []
+        # Legacy entries have no proof of ownership or matching destination.
+        Q.note_success("sftp", t + timedelta(days=10), pair={"owner": "new"})
+        assert Q.list_entries() == items
+        assert not Q.discard("../../etc/passwd") and Q.discard(items[0]["filename"])
+        assert len(Q.list_entries()) == 2

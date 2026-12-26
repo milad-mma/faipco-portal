@@ -206,6 +206,9 @@ export default function BackupScheduleSettings() {
 
         {form.schedule_enabled && (
           <Stack spacing={2} sx={{ pr: 3 }}>
+            <Typography variant="body2" color="text.secondary">
+              با فعال بودن مقصد، اولین بکاپ می‌تواند بلافاصله اجرا شود. پس از وقفه فقط آخرین نوبت از دست‌رفته جبران می‌شود.
+            </Typography>
             <TextField
               select
               size="small"
@@ -462,6 +465,10 @@ export default function BackupScheduleSettings() {
       <Stack spacing={2}>
         <Typography variant="body2" fontWeight={700}>
           نگهداری بکاپ‌های قدیمی روی مقصدها (به‌جز ایمیل)
+        </Typography>
+        <Typography variant="body2" color="text.secondary">
+          پس از تحویل هر دو فایل، فقط مجموعه‌های کامل همین نصب و مقصد پاک‌سازی می‌شوند.
+          فایل‌های قدیمی بدون شناسه و مجموعه‌های ناقص باقی می‌مانند. فضای آزاد را بررسی کنید و برای تست و اصلی پوشه‌های جدا انتخاب کنید.
         </Typography>
         <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="center">
           <TextField
