@@ -1,5 +1,5 @@
 {
-  "count": 621,
+  "count": 622,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -526,6 +526,7 @@
     "POST /api/v1/system/sms-settings/test",
     "POST /api/v1/system/smtp-settings/test",
     "POST /api/v1/users/bulk-assign-role",
+    "POST /api/v1/users/bulk-assign-role/preview",
     "POST /api/v1/users/role-catalog",
     "POST /api/v1/users/site-transfers/{transfer_id}/review",
     "POST /api/v1/users/{user_id}/roles",

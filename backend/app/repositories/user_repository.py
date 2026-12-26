@@ -140,7 +140,10 @@ class UserRepository:
         if user is not None:
             if not user.is_active:
                 user.is_active = True
-                await self.db.commit()
+                if commit:
+                    await self.db.commit()
+                else:
+                    await self.db.flush()
             return user
 
         # انتخاب username یکتا

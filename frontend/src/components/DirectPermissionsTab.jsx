@@ -76,16 +76,26 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [revision, setRevision] = useState(null);
+  const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!employee) return;
     let ignore = false;
+    setRevision(null);
+    setPermissions(null);
     setError("");
     setSuccess("");
     Promise.all([fetchPermissions(), fetchEmployeePermissions(employee.id)])
       .then(([perms, mine]) => {
         if (ignore) return;
+        if (mine?.employee_id !== employee.id || mine.employee_site_id !== employee.site_id || !mine.revision || !Array.isArray(mine.direct)
+            || !Array.isArray(mine.inherited) || !Array.isArray(perms) || !perms.length
+            || !(mine.allowed_site_ids === null || Array.isArray(mine.allowed_site_ids))
+            || !mine.direct.every(d => perms.some(p => p.id === d.permission_id)
+              && (d.site_ids === null || Array.isArray(d.site_ids)))) throw Error();
+        setRevision(mine.revision);
         setPermissions(perms);
         setInherited(mine.inherited || []);
         setAllowedSiteIds(mine.allowed_site_ids ?? null);
@@ -103,7 +113,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
     return () => {
       ignore = true;
     };
-  }, [employee]);
+  }, [employee.id, employee.site_id, retry]);
 
   // گروه‌بندی با پیشوند کد (مثل صفحه‌ی نقش‌ها) + فیلتر جست‌وجو و «فقط مستقیم»
   const grouped = useMemo(() => {
@@ -184,6 +194,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
   }
 
   async function handleSave() {
+    if (!revision || saving || !dirty) return;
     setSaving(true);
     setError("");
     setSuccess("");
@@ -192,7 +203,10 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
         permission_id: Number(id),
         site_ids: siteIds,
       }));
-      const result = await replaceEmployeePermissions(employee.id, payload);
+      const result = await replaceEmployeePermissions(employee.id, payload, revision);
+      if (result?.employee_id !== employee.id || !result.revision || !Array.isArray(result.direct)) throw Error();
+      setRevision(result.revision);
+      setAllowedSiteIds(result.allowed_site_ids);
       const state = {};
       for (const d of result.direct || [])
         state[d.permission_id] = d.site_ids === null ? null : [...d.site_ids];
@@ -201,13 +215,18 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
       setInherited(result.inherited || []);
       setSuccess("مجوزهای مستقیم ذخیره شد.");
     } catch (err) {
-      setError(err.response?.data?.detail || "ذخیره‌ی مجوزها ناموفق بود.");
+      if (err.response?.status === 409) setRevision(null);
+      const detail = err.response?.data?.detail;
+      setError(typeof detail === "string" ? detail : "ذخیره‌ی مجوزها ناموفق بود.");
     } finally {
       setSaving(false);
     }
   }
 
-  if (permissions === null && !error) {
+  if (!revision && error) return (
+    <Alert severity="error" action={<Button onClick={() => setRetry(n => n + 1)}>دریافت دوباره</Button>}>{error}</Alert>
+  );
+  if (!revision || permissions === null) {
     return (
       <Box sx={{ py: 3, textAlign: "center" }}>
         <CircularProgress size={22} />
@@ -341,7 +360,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
                               <span>
                                 <Checkbox
                                   size="small"
-                                  disabled={targets.length === 0}
+                                  disabled={saving || targets.length === 0}
                                   checked={targets.length > 0 && on === targets.length}
                                   indeterminate={on > 0 && on < targets.length}
                                   onChange={() => toggleGroupColumn(items, column)}
@@ -401,7 +420,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
                                   <Checkbox
                                     size="small"
                                     checked={direct}
-                                    disabled={locked}
+                                    disabled={saving || locked}
                                     onChange={() => toggleCell(p, column)}
                                     inputProps={{ "aria-label": `${p.code} — ${columnLabel(column)}` }}
                                   />

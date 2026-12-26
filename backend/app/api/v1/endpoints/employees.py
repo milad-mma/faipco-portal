@@ -808,15 +808,7 @@ async def list_employee_permissions(
     await _require_employee_site_permission(db, current_user, employee, "users.manage", allow_pending_transfer=True)
 
     allowed = None if current_user.is_superuser else await get_sites_with_permission(db, current_user, "users.manage")
-    user = (await db.execute(select(User).where(User.employee_id == employee_id))).scalar_one_or_none()
-    if user is None:
-        return {"direct": [], "inherited": [], "allowed_site_ids": allowed}
-    service = UserManagementService(db)
-    return {
-        "direct": await service.list_direct_permissions(user.id),
-        "inherited": await service.list_inherited_permissions(user.id),
-        "allowed_site_ids": allowed,
-    }
+    return await UserManagementService(db).direct_snapshot(employee, current_user, allowed)
 
 
 @router.put("/{employee_id}/permissions", response_model=EmployeePermissionsOut)
@@ -831,7 +823,8 @@ async def replace_employee_permissions(
     ساخته می‌شود. مجوز: users.manage برای سایت پرسنل و سایت‌های هر مجوز. خطاها: 404 پرسنل، 403 خارج از محدوده /
     اعطا به خود / مجوزی فراتر از مجوز فراخوان، 400 مجوز یا سایت نامعتبر.
     """
-    employee = await db.get(Employee, employee_id)
+    employee = await db.scalar(select(Employee).where(Employee.id == employee_id)
+                               .with_for_update(of=Employee).execution_options(populate_existing=True))
     if employee is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="پرسنل یافت نشد")
     accessible_site_ids = None
@@ -842,17 +835,20 @@ async def replace_employee_permissions(
         await _require_employee_site_permission(db, current_user, employee, "users.manage", allow_pending_transfer=True)
         accessible_site_ids = await get_sites_with_permission(db, current_user, "users.manage")
 
-    user = await UserRepository(db).get_or_create_employee_user(employee)
+    service = UserManagementService(db)
+    snapshot = await service.direct_snapshot(employee, current_user, accessible_site_ids)
+    if snapshot["revision"] != payload.revision:
+        raise HTTPException(409, "پرسنل، سایت یا مجوزها تغییر کرده‌اند. آخرین وضعیت را دوباره دریافت کنید.")
+    user = await UserRepository(db).get_or_create_employee_user(employee, commit=False)
     if user.id == current_user.id and not current_user.is_superuser:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="نمی‌توانید به حساب خودتان مجوز اختصاص دهید")
-    service = UserManagementService(db)
     try:
-        direct = await service.replace_direct_permissions(user.id, payload.grants, current_user, accessible_site_ids)
+        await service.replace_direct_permissions(user.id, payload.grants, current_user, accessible_site_ids)
     except RolePrivilegeError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    return {"direct": direct, "inherited": await service.list_inherited_permissions(user.id), "allowed_site_ids": accessible_site_ids}
+    return await service.direct_snapshot(employee, current_user, accessible_site_ids)
 
 
 @router.get("/{employee_id}/supervised-departments", response_model=list[int])

@@ -28,6 +28,7 @@ class PermissionOut(BaseModel):
 class RoleDetailOut(RoleOut):
     """جزئیات یک نقش به‌همراه مجوزهایش؛ پاسخ endpointهای /users/role-catalog (صفحه‌ی ویرایش نقش)."""
 
+    revision: str
     permissions: list[PermissionOut]
 
 
@@ -37,6 +38,12 @@ class RoleUpsertIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     description: str | None = None
     permission_ids: list[int] = []
+
+
+class RoleUpdateIn(RoleUpsertIn):
+    revision: str = Field(min_length=64, max_length=64)
+    permission_ids: list[int]
+    confirm_clear: bool = Field(default=False, strict=True)
 
 
 class UserRoleOut(BaseModel):
@@ -67,6 +74,10 @@ class BulkAssignRoleIn(BaseModel):
     employee_ids: list[int] | None = None
     site_id: int | None = None
     department_id: int | None = None
+
+
+class BulkApplyIn(BulkAssignRoleIn):
+    revision: str = Field(min_length=64, max_length=64)
 
 
 class BulkAssignRoleOut(BaseModel):
@@ -120,7 +131,8 @@ class DirectPermissionGrantIn(BaseModel):
 
 class DirectPermissionsIn(BaseModel):
     """بدنه‌ی PUT /employees/{id}/permissions: مجموعه‌ی کامل مجوزهای مستقیم (جایگزین مجموعه‌ی قبلی)."""
-    grants: list[DirectPermissionGrantIn] = Field(default_factory=list, max_length=500)
+    revision: str = Field(min_length=64, max_length=64)
+    grants: list[DirectPermissionGrantIn] = Field(max_length=500)
 
 
 class DirectPermissionOut(BaseModel):
@@ -140,6 +152,9 @@ class InheritedPermissionOut(BaseModel):
 
 class EmployeePermissionsOut(BaseModel):
     """پاسخ GET/PUT /employees/{id}/permissions. allowed_site_ids: سایت‌های users.manage فراخوان (None = نامحدود)."""
+    revision: str
+    employee_id: int
+    employee_site_id: int
     direct: list[DirectPermissionOut]
     inherited: list[InheritedPermissionOut]
     allowed_site_ids: list[int] | None = None

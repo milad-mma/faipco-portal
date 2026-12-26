@@ -1,7 +1,7 @@
 // صفحه‌ی مدیریت نقش‌ها و مجوزها.
 // فهرست نقش‌ها را نشان می‌دهد و امکان ساخت، ویرایش و حذف نقش با انتخاب از مجوزهای موجود
 // (درخت مجوزها گروه‌بندی‌شده بر اساس پیشوند) را فراهم می‌کند.
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -43,6 +43,7 @@ import {
   updateRole,
 } from "../api/users";
 import { useAuth } from "../context/AuthContext";
+import NoteDialog from "../components/NoteDialog";
 import SearchField from "../components/SearchField";
 
 const EMPTY_FORM = { name: "", description: "", permissionIds: [] };  // مقدار اولیه‌ی فرم نقش
@@ -87,15 +88,27 @@ export default function RoleManagementPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
-  // فهرست نقش‌ها را از سرور می‌گیرد
-  function loadRoles() {
-    fetchRoles().then(setRoles);
+  const request = useRef(0);
+  const listRequest = useRef(0);
+  const [listError, setListError] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [original, setOriginal] = useState(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  async function loadRoles() {
+    const id = ++listRequest.current;
+    setListError(false);
+    try {
+      const rows = await fetchRoles();
+      if (id === listRequest.current) setRoles(rows);
+    } catch {
+      if (id === listRequest.current) setListError(true);
+    }
   }
 
-  // بارگذاری اولیه‌ی نقش‌ها و مجوزها
   useEffect(() => {
     loadRoles();
-    fetchPermissions().then(setPermissions);
+    return () => { request.current++; listRequest.current++; };
   }, []);
 
   // گروه‌بندی مجوزها بر اساس پیشوند قبل از نقطه (مثلاً "notices.view" → گروه "notices")؛
@@ -126,32 +139,41 @@ export default function RoleManagementPage() {
       .filter(([, items]) => items.length > 0);
   }, [groupedPermissions, query, onlySelected, form.permissionIds]);
 
-  // دیالوگ را برای ساخت نقش جدید با فرم خالی باز می‌کند
-  async function openCreateDialog() {
-    setQuery("");
-    setOnlySelected(false);
-    setEditingRoleId(null);
-    setForm(EMPTY_FORM);
-    setError("");
-    setDialogOpen(true);
+  function closeEditor() {
+    if (isSaving) return;
+    request.current++;
+    setDialogOpen(false);
+    setConfirmClear(false);
   }
 
-  // دیالوگ ویرایش نقش را باز می‌کند و جزئیات نقش (شامل مجوزها) را از سرور در فرم می‌گذارد
-  async function openEditDialog(role) {
+  async function openEditor(roleId) {
+    const id = ++request.current;
     setQuery("");
     setOnlySelected(false);
-    setEditingRoleId(role.id);
+    setEditingRoleId(roleId);
+    setForm(EMPTY_FORM);
+    setPermissions(null);
+    setOriginal(null);
+    setLoadError("");
     setError("");
     setDialogOpen(true);
-    // ابتدا فرم با نام/توضیح و بدون مجوز پر می‌شود، سپس جزئیات کامل گرفته می‌شود
-    // چون فهرست خلاصه‌ی نقش‌ها (fetchRoles) مجوزها را ندارد
-    setForm({ name: role.name, description: role.description || "", permissionIds: [] });
-    const detail = await fetchRoleDetail(role.id);
-    setForm({
-      name: detail.name,
-      description: detail.description || "",
-      permissionIds: detail.permissions.map((p) => p.id),
-    });
+    try {
+      const [catalog, detail] = await Promise.all([
+        fetchPermissions(), roleId === null ? null : fetchRoleDetail(roleId),
+      ]);
+      if (id !== request.current) return;
+      if (!Array.isArray(catalog) || !catalog.length) throw Error();
+      if (roleId !== null) {
+        if (detail?.id !== roleId || !detail.revision || !Array.isArray(detail.permissions)
+            || !detail.permissions.every(p => catalog.some(c => c.id === p.id))) throw Error();
+        setOriginal(detail);
+        setForm({ name: detail.name, description: detail.description || "",
+          permissionIds: detail.permissions.map(p => p.id) });
+      }
+      setPermissions(catalog);
+    } catch {
+      if (id === request.current) setLoadError("دریافت کامل اطلاعات نقش و مجوزها ممکن نشد.");
+    }
   }
 
   // یک مجوز را در فرم انتخاب یا لغو انتخاب می‌کند
@@ -181,11 +203,18 @@ export default function RoleManagementPage() {
     setExpandedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
   }
 
-  const canSave = form.name.trim().length > 0 && !isSaving;
+  const ready = permissions !== null && !loadError && (editingRoleId === null || original?.id === editingRoleId);
+  const canSave = ready && form.name.trim().length > 0 && !isSaving;
 
   // نقش را (ساخت یا ویرایش) ذخیره می‌کند، فهرست را بازخوانی و اطلاعات کاربر جاری را تازه می‌کند
-  async function handleSave() {
+  async function handleSave(confirmed = false) {
     if (!canSave) return;
+    const clearing = original?.permissions.length > 0 && !form.permissionIds.length;
+    if (clearing && !confirmed) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
     setError("");
     setIsSaving(true);
     const payload = {
@@ -195,7 +224,7 @@ export default function RoleManagementPage() {
     };
     try {
       if (editingRoleId) {
-        await updateRole(editingRoleId, payload);
+        await updateRole(editingRoleId, { ...payload, revision: original.revision, confirm_clear: clearing });
       } else {
         await createRole(payload);
       }
@@ -204,7 +233,12 @@ export default function RoleManagementPage() {
       // فلگ‌های can_* کاربر جاری دوباره خوانده می‌شوند تا اگر نقش خودش تغییر کرده، منوها بی‌درنگ به‌روز شوند
       refetchUser().catch(() => {});
     } catch (err) {
-      setError(err.response?.data?.detail || "ذخیره نقش با خطا مواجه شد.");
+      if (err.response?.status === 409) {
+        setLoadError("این نقش تغییر کرده است. اطلاعات جدید را دریافت و تغییرات خود را دوباره بررسی کنید.");
+      } else {
+        const detail = err.response?.data?.detail;
+        setError(typeof detail === "string" ? detail : "ذخیره نقش با خطا مواجه شد.");
+      }
     } finally {
       setIsSaving(false);
     }
@@ -232,13 +266,15 @@ export default function RoleManagementPage() {
         <Typography variant="h5" fontWeight={700}>
           مدیریت نقش/مجوز
         </Typography>
-        <Button variant="contained" startIcon={<AddOutlinedIcon />} onClick={openCreateDialog}>
+        <Button variant="contained" startIcon={<AddOutlinedIcon />} onClick={() => openEditor(null)}>
           نقش جدید
         </Button>
       </Stack>
 
       {/* فهرست کارت‌های نقش (یا نشانگر بارگذاری) */}
-      {roles === null ? (
+      {listError ? (
+        <Alert severity="error" action={<Button onClick={loadRoles}>تلاش دوباره</Button>}>دریافت نقش‌ها ناموفق بود.</Alert>
+      ) : roles === null ? (
         <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
           <CircularProgress />
         </Box>
@@ -274,7 +310,7 @@ export default function RoleManagementPage() {
                 {/* دکمه‌های ویرایش و حذف (برای superadmin نمایش داده نمی‌شوند) */}
                 <Stack direction="row" sx={{ flexShrink: 0 }}>
                   {role.name !== "superadmin" && (
-                    <IconButton size="small" onClick={() => openEditDialog(role)} aria-label="ویرایش">
+                    <IconButton size="small" onClick={() => openEditor(role.id)} aria-label="ویرایش">
                       <EditOutlinedIcon fontSize="small" />
                     </IconButton>
                   )}
@@ -299,10 +335,13 @@ export default function RoleManagementPage() {
       )}
 
       {/* Dialog ساخت/ویرایش نقش */}
-      <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)} maxWidth="md" fullWidth>
+      <Dialog open={dialogOpen} onClose={closeEditor} maxWidth="md" fullWidth>
         <DialogTitle>{editingRoleId ? "ویرایش نقش" : "نقش جدید"}</DialogTitle>
         <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
+          {loadError ? (
+            <Alert severity="error" action={<Button onClick={() => openEditor(editingRoleId)}>دریافت دوباره</Button>}>{loadError}</Alert>
+          ) : !ready ? <CircularProgress size={24} aria-label="دریافت مجوزها" /> : (
+          <Stack spacing={2} sx={{ mt: 1 }} inert={isSaving ? "" : undefined}>
             <TextField
               label="نام نقش"
               value={form.name}
@@ -455,15 +494,20 @@ export default function RoleManagementPage() {
               )}
             </Box>
             {error && <Alert severity="error">{error}</Alert>}
-          </Stack>
+          </Stack>)}
         </DialogContent>
         <DialogActions sx={{ p: 2.5 }}>
-          <Button onClick={() => setDialogOpen(false)}>انصراف</Button>
-          <Button variant="contained" disabled={!canSave} onClick={handleSave}>
+          <Button disabled={isSaving} onClick={closeEditor}>انصراف</Button>
+          <Button variant="contained" disabled={!canSave} onClick={() => handleSave()}>
             {isSaving ? "در حال ذخیره..." : "ذخیره"}
           </Button>
         </DialogActions>
       </Dialog>
+
+      <NoteDialog open={confirmClear} hideNote title="حذف همهٔ مجوزهای نقش"
+        warning={`همهٔ مجوزهای نقش «${original?.name || ""}» حذف می‌شوند. این تغییر بر تمام دارندگان این نقش اثر می‌گذارد.`}
+        confirmLabel="حذف همهٔ مجوزها" onClose={() => setConfirmClear(false)}
+        onConfirm={() => handleSave(true)} />
 
       {/* Dialog تأیید حذف */}
       <Dialog open={Boolean(roleToDelete)} onClose={() => setRoleToDelete(null)} maxWidth="xs" fullWidth>

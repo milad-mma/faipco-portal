@@ -62,8 +62,9 @@ export async function deleteRole(roleId) {
 }
 
 // POST /users/bulk-assign-role؛ انتصاب گروهی نقش به پرسنل انتخابی یا همه‌ی پرسنل یک سایت/واحد؛ خروجی: آمار انتصاب
-export async function bulkAssignRole({ roleId, employeeIds, siteId, departmentId }) {
-  const { data } = await apiClient.post("/users/bulk-assign-role", {
+export async function bulkAssignRole({ roleId, employeeIds, siteId, departmentId, revision }, preview = false) {
+  const { data } = await apiClient.post(preview ? "/users/bulk-assign-role/preview" : "/users/bulk-assign-role", {
+    revision,
     role_id: roleId,
     employee_ids: employeeIds || undefined,
     site_id: siteId || undefined,

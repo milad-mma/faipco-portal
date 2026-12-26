@@ -163,7 +163,7 @@ export async function fetchEmployeePermissions(employeeId) {
 }
 
 // PUT /employees/{id}/permissions؛ جایگزینی کامل مجوزهای مستقیم: grants = [{permission_id, site_ids|null (= همه)}]
-export async function replaceEmployeePermissions(employeeId, grants) {
-  const { data } = await apiClient.put(`/employees/${employeeId}/permissions`, { grants });
+export async function replaceEmployeePermissions(employeeId, grants, revision) {
+  const { data } = await apiClient.put(`/employees/${employeeId}/permissions`, { grants, revision });
   return data;
 }

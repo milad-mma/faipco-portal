@@ -18,7 +18,7 @@ import GroupAddOutlinedIcon from "@mui/icons-material/GroupAddOutlined";
 import { fetchRoles, bulkAssignRole } from "../api/users";
 import { fetchSites } from "../api/sites";
 import { fetchDepartments } from "../api/departments";
-import { fetchEmployees } from "../api/employees";
+
 
 // کامپوننت صفحه؛ ورودی ندارد. فرم انتخاب نقش/سایت/واحد و دکمه انتصاب را رندر می‌کند
 export default function BulkRoleAssignmentPage() {
@@ -30,61 +30,60 @@ export default function BulkRoleAssignmentPage() {
   const [siteId, setSiteId] = useState("");
   const [departmentId, setDepartmentId] = useState("");
 
-  const [matchingCount, setMatchingCount] = useState(null);  // تعداد پرسنل منطبق با فیلتر فعلی؛ null = فیلتری انتخاب نشده
-  const [isLoadingCount, setIsLoadingCount] = useState(false);
-
+  const [preview, setPreview] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [catalogRetry, setCatalogRetry] = useState(0);
   const [isAssigning, setIsAssigning] = useState(false);
-  const [result, setResult] = useState(null); // { success, message } | null
+  const [result, setResult] = useState(null);
 
-  // بارگذاری اولیه نقش‌ها (به‌جز superadmin) و سایت‌ها
   useEffect(() => {
-    fetchRoles().then((data) => setRoles(data.filter((r) => r.name !== "superadmin")));
-    fetchSites().then(setSites);
-  }, []);
+    let active = true;
+    setCatalogFailed(false);
+    Promise.all([fetchRoles(), fetchSites()]).then(([rows, locations]) => {
+      if (!active) return;
+      setRoles(rows.filter(r => r.name !== "superadmin"));
+      setSites(locations);
+    }).catch(() => { if (active) setCatalogFailed(true); });
+    return () => { active = false; };
+  }, [catalogRetry]);
 
-  // با تغییر سایت، واحدهای همان سایت بارگذاری و انتخاب واحد پاک می‌شود
-  useEffect(() => {
-    if (!siteId) {
-      setDepartments([]);
-      setDepartmentId("");
-      return;
-    }
-    fetchDepartments(siteId).then(setDepartments);
-    setDepartmentId("");
-  }, [siteId]);
-
-  // شمارش پرسنل منطبق با فیلتر؛ با pageSize=1 فقط مقدار total از سرور خوانده می‌شود
-  useEffect(() => {
-    if (!siteId && !departmentId) {
-      setMatchingCount(null);
-      return;
-    }
-    setIsLoadingCount(true);
-    fetchEmployees({
-      siteId: siteId || undefined,
-      departmentIds: departmentId ? [departmentId] : undefined,
-      pageSize: 1,
-    })
-      .then((data) => setMatchingCount(data.total))
-      .finally(() => setIsLoadingCount(false));
-  }, [siteId, departmentId]);
-
-  // اعتبارسنجی (نقش و حداقل یک فیلتر الزامی است) و ارسال درخواست انتصاب دسته‌جمعی؛
-  // خروجی: پیام موفقیت با تعداد تازه‌منصوب/از قبل دارا/کل منطبق، یا پیام خطا در result
-  async function handleAssign() {
+  function resetPreview() {
+    setFailed(false);
     setResult(null);
-    if (!roleId) {
-      setResult({ success: false, message: "یک نقش انتخاب کنید." });
-      return;
-    }
-    if (!siteId && !departmentId) {
-      setResult({ success: false, message: "حداقل یک سایت یا واحد سازمانی برای فیلتر انتخاب کنید." });
-      return;
-    }
+    setPreview(null);
+  }
+
+  useEffect(() => {
+    if (!siteId) return;
+    let active = true;
+    Promise.all([fetchDepartments(siteId), roleId
+      ? bulkAssignRole({ roleId, siteId, departmentId }, true) : null])
+      .then(([units, data]) => {
+        if (!active) return;
+        if (!Array.isArray(units) || units.some(d => d.site_id !== siteId)
+            || (departmentId && !units.some(d => d.id === departmentId))) throw Error();
+        setDepartments(units);
+        if (!roleId) return;
+        if (data?.role_id !== roleId || data.site_id !== siteId
+            || data.department_id !== (departmentId || null) || !data.revision
+            || !Number.isInteger(data.total) || data.total < 0) throw Error();
+        setPreview(data);
+      }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [roleId, siteId, departmentId, retry]);
+
+  const ready = !failed && preview?.role_id === roleId && preview.site_id === siteId
+    && preview.department_id === (departmentId || null) && preview.total > 0;
+  async function handleAssign() {
+    if (isAssigning || !ready) return;
+    setResult(null);
     setIsAssigning(true);
     try {
       const data = await bulkAssignRole({
         roleId,
+        revision: preview.revision,
         siteId: siteId || undefined,
         departmentId: departmentId || undefined,
       });
@@ -93,7 +92,10 @@ export default function BulkRoleAssignmentPage() {
         message: `${data.assigned_count} نفر تازه این نقش را گرفتند. ${data.already_had_count} نفر از قبل داشتند (نادیده گرفته شد). مجموع پرسنل مطابق فیلتر: ${data.total_matched} نفر.`,
       });
     } catch (err) {
-      setResult({ success: false, message: err.response?.data?.detail || "انتصاب دسته‌جمعی با خطا مواجه شد." });
+      setPreview(null);
+      setFailed(true);
+      const detail = err.response?.data?.detail;
+      setResult({ success: false, message: typeof detail === "string" ? detail : "انتصاب دسته‌جمعی با خطا مواجه شد." });
     } finally {
       setIsAssigning(false);
     }
@@ -111,12 +113,13 @@ export default function BulkRoleAssignmentPage() {
       </Typography>
 
       <Card variant="outlined" sx={{ p: 3, borderRadius: 3 }}>
-        {roles === null || sites === null ? (
+        {catalogFailed ? <Alert severity="error" action={<Button onClick={() => setCatalogRetry(n => n + 1)}>تلاش دوباره</Button>}>
+          دریافت نقش‌ها یا سایت‌ها ناموفق بود.</Alert> : roles === null || sites === null ? (
           <CircularProgress size={20} />
         ) : (
           <Stack spacing={2.5}>
             {/* انتخاب نقش */}
-            <TextField select label="نقش" value={roleId} onChange={(e) => setRoleId(e.target.value)}>
+            <TextField select label="نقش" value={roleId} disabled={isAssigning} onChange={(e) => { resetPreview(); setRoleId(e.target.value); }}>
               {roles.map((r) => (
                 <MenuItem key={r.id} value={r.id}>
                   {r.name} {r.description ? `— ${r.description}` : ""}
@@ -124,9 +127,14 @@ export default function BulkRoleAssignmentPage() {
               ))}
             </TextField>
 
-            {/* انتخاب سایت (اختیاری؛ «همه سایت‌ها» = بدون فیلتر سایت) */}
-            <TextField select label="سایت" value={siteId} onChange={(e) => setSiteId(e.target.value)}>
-              <MenuItem value="">همه سایت‌ها</MenuItem>
+            {/* انتخاب سایت برای تعیین محدودهٔ پیش‌نمایش */}
+            <TextField select label="سایت" value={siteId} disabled={isAssigning} onChange={(e) => {
+              resetPreview();
+              setDepartments([]);
+              setDepartmentId("");
+              setSiteId(e.target.value);
+            }}>
+              <MenuItem value="">انتخاب سایت</MenuItem>
               {sites.map((s) => (
                 <MenuItem key={s.id} value={s.id}>
                   {s.name}
@@ -139,8 +147,8 @@ export default function BulkRoleAssignmentPage() {
               select
               label="واحد سازمانی (اختیاری)"
               value={departmentId}
-              onChange={(e) => setDepartmentId(e.target.value)}
-              disabled={!siteId || departments.length === 0}
+              onChange={(e) => { resetPreview(); setDepartmentId(e.target.value); }}
+              disabled={isAssigning || !siteId || departments.length === 0}
               helperText={!siteId ? "اول یک سایت انتخاب کنید" : ""}
             >
               <MenuItem value="">همه واحدها</MenuItem>
@@ -152,12 +160,13 @@ export default function BulkRoleAssignmentPage() {
             </TextField>
 
             {/* نمایش تعداد پرسنل منطبق با فیلتر فعلی */}
-            {(siteId || departmentId) && (
+            {failed ? <Alert severity="error" action={<Button onClick={() => { resetPreview(); setRetry(n => n + 1); }}>تلاش دوباره</Button>}>
+              پیش‌نمایش معتبر نیست. اطلاعات گروه را دوباره دریافت کنید.</Alert> : siteId && roleId && (
               <Alert severity="info">
-                {isLoadingCount ? (
+                {!preview ? (
                   <CircularProgress size={14} />
                 ) : (
-                  <>این فیلتر الان روی <strong>{matchingCount} نفر</strong> منطبق است.</>
+                  <>این فیلتر الان روی <strong>{preview.total} نفر</strong> منطبق است.</>
                 )}
               </Alert>
             )}
@@ -173,7 +182,7 @@ export default function BulkRoleAssignmentPage() {
                 variant="contained"
                 startIcon={isAssigning ? <CircularProgress size={18} color="inherit" /> : <GroupAddOutlinedIcon />}
                 onClick={handleAssign}
-                disabled={isAssigning || !roleId || (!siteId && !departmentId)}
+                disabled={isAssigning || !ready}
               >
                 {isAssigning ? "در حال انتصاب..." : "اختصاص نقش به این گروه"}
               </Button>

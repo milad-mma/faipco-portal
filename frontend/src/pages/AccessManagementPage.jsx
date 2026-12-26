@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from "react";
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -44,18 +45,21 @@ export default function AccessManagementPage() {
   const [accessEmployee, setAccessEmployee] = useState(null); // پرسنلی که دیالوگ دسترسی برایش باز است؛ null = دیالوگ بسته
   const [transfersRefreshKey, setTransfersRefreshKey] = useState(0); // افزایش آن فهرست جابه‌جایی‌ها را تازه می‌کند
 
-  // بارگذاری اولیه: فهرست سایت‌ها، نمای کلی دسترسی‌ها و سایت‌های مجاز کاربر
+  const [scopeError, setScopeError] = useState(false);
+  const [scopeRetry, setScopeRetry] = useState(0);
   useEffect(() => {
-    fetchSites().then(setSites);
-    loadOverview();
-    // سایت‌هایی که کاربر روی آن‌ها users.manage دارد گرفته می‌شود تا جست‌وجوی
-    // پرسنل فقط به همین سایت‌ها محدود شود (null = دسترسی نامحدود)
-    fetchMyAccessibleSites("users.manage").then(
-      ({ unrestricted, sites: accessibleSites }) => {
-        setMySiteIds(unrestricted ? null : accessibleSites.map((s) => s.id));
-      },
-    );
-  }, []);
+    let active = true;
+    setScopeError(false);
+    Promise.all([fetchSites(), fetchMyAccessibleSites("users.manage")])
+      .then(([locations, scope]) => {
+        if (!active) return;
+        const ids = scope.unrestricted ? null : scope.sites.map(s => s.id);
+        setSites(locations);
+        setMySiteIds(ids);
+      }).catch(() => { if (active) setScopeError(true); });
+    return () => { active = false; };
+  }, [scopeRetry]);
+  useEffect(() => { loadOverview(); }, []);
 
   // نمای کلی دسترسی‌ها را از سرور می‌گیرد و در overview می‌گذارد
   function loadOverview() {
@@ -102,6 +106,12 @@ export default function AccessManagementPage() {
     loadOverview(); // بعد از تغییر احتمالی، جدول نمای کلی را تازه کن
     setTransfersRefreshKey((k) => k + 1); // نقش‌های نمایش‌داده‌شده در کارت جابه‌جایی‌ها هم تازه شوند
   }
+
+  if (scopeError) return <Alert severity="error"
+    action={<Button onClick={() => setScopeRetry(n => n + 1)}>تلاش دوباره</Button>}>
+    دریافت سایت‌ها و محدودهٔ دسترسی ناموفق بود.
+  </Alert>;
+  if (mySiteIds === undefined) return <CircularProgress size={24} />;
 
   return (
     <Box>
@@ -329,7 +339,7 @@ export default function AccessManagementPage() {
       <AssignAccessDialog
         employee={accessEmployee}
         sites={
-          mySiteIds === null || mySiteIds === undefined
+          mySiteIds === null
             ? sites
             : sites.filter((s) => mySiteIds.includes(s.id))
         }

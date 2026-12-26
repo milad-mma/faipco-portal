@@ -5,12 +5,14 @@
 - ساخت/ویرایش/حذف تعریف نقش‌ها و فهرست مجوزها. انتصاب نقش پایه‌ی سلسله‌مراتب ارسال اطلاعیه است.
 نقش «superadmin» هیچ‌گاه از این سرویس قابل انتصاب، ویرایش یا حذف نیست.
 """
+import hashlib
+import json
 from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.core.site_access import all_site_ids, covers_all_sites, get_sites_with_permission_prefix
 from app.models.employee import Department, Employee
@@ -18,10 +20,28 @@ from app.models.site import Site
 from app.models.site_transfer import SiteTransfer
 from app.models.user import Permission, Role, RolePermission, User, UserPermission, UserRole
 from app.repositories.user_repository import UserRepository
-from app.schemas.user_management import AssignRoleIn, RoleUpsertIn
+from app.schemas.user_management import AssignRoleIn, RoleUpdateIn, RoleUpsertIn
 
 # مجوزهایی با این پیشوند (تنظیمات سیستم، پشتیبان، IP allowlist...) فقط توسط superuser به نقش‌ها داده می‌شوند
 SYSTEM_PERMISSION_PREFIX = "system."
+
+
+class AccessConflict(Exception):
+    """The submitted access snapshot no longer matches the locked records."""
+
+
+def access_revision(*values):
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def role_revision(role):
+    return access_revision(role.id, role.name, role.description, role.is_system,
+                           sorted(rp.permission_id for rp in role.permissions))
+
+
+def require_revision(expected, actual):
+    if expected != actual:
+        raise AccessConflict("اطلاعات تغییر کرده است. آخرین وضعیت را دوباره دریافت و بررسی کنید.")
 
 
 class RolePrivilegeError(Exception):
@@ -134,6 +154,17 @@ class UserManagementService:
             .order_by(Permission.code, Role.name)
         )
         return [{"code": code, "role_name": role_name, "site_id": site_id} for code, role_name, site_id in result.all()]
+
+    async def direct_snapshot(self, employee, caller, allowed):
+        user_id = await self.db.scalar(select(User.id).where(User.employee_id == employee.id))
+        direct = await self.list_direct_permissions(user_id) if user_id else []
+        inherited = await self.list_inherited_permissions(user_id) if user_id else []
+        keys = sorted((row["permission_id"], None if row["site_ids"] is None else sorted(row["site_ids"]))
+                      for row in direct)
+        revision = access_revision(employee.id, employee.site_id, user_id, caller.id, keys,
+                                   None if allowed is None else sorted(allowed), sorted(await all_site_ids(self.db)))
+        return dict(employee_id=employee.id, employee_site_id=employee.site_id, revision=revision, direct=direct,
+                    inherited=inherited, allowed_site_ids=allowed)
 
     async def replace_direct_permissions(
         self, user_id: int, grants: list, granted_by: User, allowed_site_ids: set[int] | None
@@ -278,6 +309,8 @@ class UserManagementService:
         site_id: int | None = None,
         department_id: int | None = None,
         skip_employee_id: int | None = None,
+        revision: str | None = None,
+        preview: bool = False,
     ) -> dict:
         """
         نقش را به فهرست employee_ids یا همه‌ی پرسنل فعال یک سایت/واحد اختصاص می‌دهد؛ حساب User پرسنل در صورت نبود ساخته می‌شود.
@@ -286,7 +319,11 @@ class UserManagementService:
         تا کسی نتواند با انتصاب گروهی به خودش نقش بدهد.
         خروجی: dict شامل assigned_count، already_had_count، not_found_count و total_matched. خطا: ValueError.
         """
-        role = await self.db.get(Role, role_id)
+        role = await self.get_role_detail(role_id, lock=not preview)
+        if department_id is not None and site_id is not None:
+            department_site = await self.db.scalar(select(Department.site_id).where(Department.id == department_id))
+            if department_site != site_id:
+                raise ValueError("واحد انتخاب‌شده متعلق به این سایت نیست")
         if role is None:
             raise ValueError("نقش پیدا نشد")
         if role.name == "superadmin":
@@ -304,10 +341,22 @@ class UserManagementService:
         else:
             raise ValueError("باید یا فهرست پرسنل یا حداقل یک فیلتر (سایت/واحد) داده شود")
 
+        stmt = stmt.order_by(Employee.id)
+        if preview:
+            stmt = stmt.options(load_only(Employee.id, Employee.site_id))
+        else:
+            stmt = stmt.with_for_update(of=Employee).execution_options(populate_existing=True)
         result = await self.db.execute(stmt)
         employees = list(result.scalars().all())
         if skip_employee_id is not None:
             employees = [e for e in employees if e.id != skip_employee_id]
+
+        fingerprint = access_revision(role_revision(role), site_id, department_id, skip_employee_id,
+                                      sorted(employee_ids or []), [(e.id, e.site_id) for e in employees])
+        if preview:
+            return dict(revision=fingerprint, total=len(employees), role_id=role_id,
+                        site_id=site_id, department_id=department_id)
+        require_revision(revision, fingerprint)
 
         not_found_count = len(employee_ids) - len(employees) if employee_ids else 0  # idهایی که پرسنلی برایشان پیدا نشد
 
@@ -319,7 +368,7 @@ class UserManagementService:
         for employee in employees:
             # سایت انتصاب: site_id فیلتر در صورت وجود، وگرنه سایت خودِ پرسنل (هرگز None/سراسری)
             effective_site_id = site_id if site_id is not None else employee.site_id
-            user = await user_repo.get_or_create_employee_user(employee)
+            user = await user_repo.get_or_create_employee_user(employee, commit=False)
             existing = await self.db.execute(
                 select(UserRole).where(
                     UserRole.user_id == user.id,
@@ -615,14 +664,13 @@ class UserManagementService:
         result = await self.db.execute(select(Permission).order_by(Permission.code))
         return list(result.scalars().all())
 
-    async def get_role_detail(self, role_id: int) -> Role | None:
-        """نقش را همراه با RolePermissionها و Permission هر کدام (eager load) برمی‌گرداند؛ اگر نبود None."""
-        result = await self.db.execute(
-            select(Role)
-            .options(selectinload(Role.permissions).selectinload(RolePermission.permission))
-            .where(Role.id == role_id)
-        )
-        return result.scalar_one_or_none()
+    async def get_role_detail(self, role_id: int, *, lock=False) -> Role | None:
+        stmt = (select(Role).where(Role.id == role_id)
+                .options(selectinload(Role.permissions).selectinload(RolePermission.permission))
+                .execution_options(populate_existing=True))
+        if lock:
+            stmt = stmt.with_for_update(of=Role)
+        return (await self.db.execute(stmt)).scalar_one_or_none()
 
     async def create_role(self, payload: RoleUpsertIn, caller: User | None = None) -> Role:
         """
@@ -651,13 +699,13 @@ class UserManagementService:
         await self.db.commit()
         return await self.get_role_detail(role.id)
 
-    async def update_role(self, role_id: int, payload: RoleUpsertIn, caller: User | None = None) -> Role | None:
+    async def update_role(self, role_id: int, payload: RoleUpdateIn, caller: User | None = None) -> Role | None:
         """
         نام، توضیح و مجوزهای نقش را به‌روزرسانی می‌کند (نقش‌های is_system فقط توسط superuser).
         caller (غیر-superuser): نمی‌تواند مجوز system.* یا مجوزی که خودش ندارد را در نقش بگذارد.
         خروجی: جزئیات نقش، یا None اگر نقش نبود. خطا: ValueError برای superadmin یا نام تکراری؛ RolePrivilegeError.
         """
-        role = await self.db.get(Role, role_id)
+        role = await self.get_role_detail(role_id, lock=True)
         if role is None:
             return None
         # superadmin قابل ویرایش نیست، چون منطق منع انتصاب نقش همین نام را چک می‌کند
@@ -666,6 +714,14 @@ class UserManagementService:
         # نقش‌های سیستمی (ساخته‌شده هنگام نصب) فقط توسط superuser تغییر می‌کنند
         if role.is_system and caller is not None and not caller.is_superuser:
             raise RolePrivilegeError("نقش‌های سیستمی فقط توسط مدیر ارشد (superuser) قابل ویرایش هستند")
+        require_revision(payload.revision, role_revision(role))
+        if role.permissions and not payload.permission_ids and not payload.confirm_clear:
+            raise ValueError("حذف همهٔ مجوزها نیاز به تأیید دارد")
+        requested = set(payload.permission_ids)
+        if requested:
+            valid = set(await self.db.scalars(select(Permission.id).where(Permission.id.in_(requested))))
+            if requested != valid:
+                raise ValueError("فهرست مجوزها معتبر نیست")
         await self._check_payload_permissions(caller, payload.permission_ids)
         if payload.name != role.name:
             existing = await self.db.execute(select(Role).where(Role.name == payload.name, Role.id != role_id))
@@ -675,13 +731,12 @@ class UserManagementService:
         role.name = payload.name
         role.description = payload.description
 
-        # جایگزینی کامل مجوزهای نقش با فهرست جدید (مطابق چک‌باکس‌های تیک‌خورده در فرانت‌اند)
-        await self.db.execute(delete(RolePermission).where(RolePermission.role_id == role_id))
-        if payload.permission_ids:
-            result = await self.db.execute(select(Permission.id).where(Permission.id.in_(payload.permission_ids)))
-            valid_ids = {row[0] for row in result.all()}
-            for permission_id in valid_ids:
-                self.db.add(RolePermission(role_id=role_id, permission_id=permission_id))
+        previous = {rp.permission_id for rp in role.permissions}
+        if previous - requested:
+            await self.db.execute(delete(RolePermission).where(
+                RolePermission.role_id == role_id, RolePermission.permission_id.in_(previous - requested)))
+        for pid in requested - previous:
+            self.db.add(RolePermission(role_id=role_id, permission_id=pid))
 
         await self.db.commit()
         return await self.get_role_detail(role_id)

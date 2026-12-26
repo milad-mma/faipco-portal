@@ -20,6 +20,8 @@ from app.schemas.user_management import (
     AccessOverviewEntry,
     AssignRoleIn,
     BulkAssignRoleIn,
+    BulkApplyIn,
+    RoleUpdateIn,
     BulkAssignRoleOut,
     PermissionOut,
     RoleDetailOut,
@@ -28,7 +30,7 @@ from app.schemas.user_management import (
     SiteTransferOut,
     UserRoleOut,
 )
-from app.services.user_management_service import RolePrivilegeError, UserManagementService
+from app.services.user_management_service import AccessConflict, RolePrivilegeError, UserManagementService, role_revision
 
 router = APIRouter()
 
@@ -51,6 +53,7 @@ def _role_to_detail_out(role: Role) -> RoleDetailOut:
     خروجی: RoleDetailOut با لیست Permissionها (تبدیل دستی، چون ساختار دو مدل متفاوت است).
     """
     return RoleDetailOut(
+        revision=role_revision(role),
         id=role.id,
         name=role.name,
         description=role.description,
@@ -195,18 +198,29 @@ async def assign_role(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@router.post("/bulk-assign-role/preview")
+async def preview_bulk_role(payload: BulkAssignRoleIn, db: AsyncSession = Depends(get_db),
+                            current_user: User = Depends(require_permission("users.manage"))):
+    return await _bulk_role(payload, db, current_user, preview=True)
+
+
 @router.post("/bulk-assign-role", response_model=BulkAssignRoleOut)
-async def bulk_assign_role(
-    payload: BulkAssignRoleIn,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_permission("users.manage")),
-):
+async def bulk_assign_role(payload: BulkApplyIn, db: AsyncSession = Depends(get_db),
+                           current_user: User = Depends(require_permission("users.manage"))):
+    return await _bulk_role(payload, db, current_user, preview=False)
+
+
+async def _bulk_role(payload, db, current_user, *, preview):
     """
     یک نقش را یک‌جا به فهرستی از پرسنل (employee_ids) یا همه‌ی پرسنل یک سایت/واحد اختصاص می‌دهد و آمار نتیجه را برمی‌گرداند.
     دسترسی: users.manage؛ غیر superuser فقط برای سایت/واحد/پرسنل تحت اختیار خود.
     خطاها: 403 (خارج از سایت‌های مجاز، انتصاب به خود، یا نقشی با مجوز فراتر از فراخوان)، 400 (داده‌ی نامعتبر).
     """
     service = UserManagementService(db)
+    if payload.employee_ids and (payload.site_id is not None or payload.department_id is not None):
+        raise HTTPException(400, "فهرست پرسنل و فیلتر سایت یا واحد را هم‌زمان وارد نکنید")
+    if not preview:
+        await service.get_role_detail(payload.role_id, lock=True)
     # محدودیت چندسایتی: سایت، واحد و تک‌تک پرسنل هدف باید در سایت‌های تحت اختیار باشند
     if not current_user.is_superuser:
         # سایت‌هایی که انتصاب روی آن‌ها ذخیره می‌شود (مثل bulk_assign_role سرویس): site_id فیلتر، وگرنه سایت
@@ -263,10 +277,13 @@ async def bulk_assign_role(
             site_id=payload.site_id,
             department_id=payload.department_id,
             skip_employee_id=None if current_user.is_superuser else current_user.employee_id,
+            preview=preview, revision=None if preview else payload.revision,
         )
+    except AccessConflict as e:
+        raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    return BulkAssignRoleOut(**result)
+    return result if preview else BulkAssignRoleOut(**result)
 
 
 @router.delete("/roles/{user_role_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -345,7 +362,7 @@ async def create_role(
 @router.patch("/role-catalog/{role_id}", response_model=RoleDetailOut)
 async def update_role(
     role_id: int,
-    payload: RoleUpsertIn,
+    payload: RoleUpdateIn,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("users.manage")),
 ):
@@ -357,6 +374,8 @@ async def update_role(
     await _require_org_wide_users_manage(db, current_user)
     try:
         role = await UserManagementService(db).update_role(role_id, payload, caller=current_user)
+    except AccessConflict as e:
+        raise HTTPException(409, str(e)) from e
     except RolePrivilegeError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except ValueError as e:

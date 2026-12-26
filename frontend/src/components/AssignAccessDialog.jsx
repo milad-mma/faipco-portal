@@ -4,6 +4,7 @@ import {
   Button,
   Checkbox,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -33,7 +34,12 @@ import DirectPermissionsTab from "./DirectPermissionsTab";
 // مقدار ویژه‌ی گزینه‌ی «همه‌ی سایت‌ها» در انتخاب چندگانه (شناسه‌ی سایت‌ها عددی‌اند و تداخلی ندارد)
 const ALL_SITES = "__all__";
 
-export default function AssignAccessDialog({ employee, sites, allSites, onClose }) {
+export default function AssignAccessDialog(props) {
+  const { employee } = props;
+  return employee ? <EmployeeAccess key={`${employee.id}:${employee.site_id}`} {...props} /> : null;
+}
+
+function EmployeeAccess({ employee, sites, allSites, onClose }) {
   const [roles, setRoles] = useState([]); // همه‌ی نقش‌های تعریف‌شده
   const [employeeRoles, setEmployeeRoles] = useState([]); // انتصاب‌های نقش این پرسنل (هر ردیف: role_id + site_id)
   const [allDepartments, setAllDepartments] = useState([]);
@@ -46,19 +52,23 @@ export default function AssignAccessDialog({ employee, sites, allSites, onClose 
   const [success, setSuccess] = useState("");
   const [tab, setTab] = useState(0); // 0 = نقش‌ها و سرپرستی، 1 = مجوزهای مستقیم
 
-  // با تغییر پرسنل، پیام‌ها پاک و نقش‌ها، انتصاب‌ها، واحدها و سرپرستی‌ها از سرور بارگذاری می‌شوند
+  const [load, setLoad] = useState("loading");
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
-    if (!employee) return;
-    setError("");
-    setSuccess("");
-    setTab(0);
-    fetchRoles().then(setRoles);
-    fetchEmployeeRoles(employee.id).then(setEmployeeRoles);
-    fetchDepartments().then(setAllDepartments);
-    fetchSupervisedDepartments(employee.id).then(setSupervisedDeptIds);
-  }, [employee]);
-
-  if (!employee) return null;
+    let active = true;
+    setLoad("loading");
+    Promise.all([fetchRoles(), fetchEmployeeRoles(employee.id), fetchDepartments(),
+      fetchSupervisedDepartments(employee.id)]).then(([catalog, assigned, units, supervised]) => {
+      if (!active) return;
+      if (![catalog, assigned, units, supervised].every(Array.isArray)) throw Error();
+      setRoles(catalog);
+      setEmployeeRoles(assigned);
+      setAllDepartments(units);
+      setSupervisedDeptIds(supervised);
+      setLoad("ready");
+    }).catch(() => { if (active) setLoad("failed"); });
+    return () => { active = false; };
+  }, [employee.id, retry]);
 
   // نام سایت از روی id
   const siteLabel = (id) => sites.find((s) => s.id === id)?.name || "—";
@@ -124,6 +134,8 @@ export default function AssignAccessDialog({ employee, sites, allSites, onClose 
         </DialogContent>
       )}
       <DialogContent sx={{ display: tab === 0 ? "flex" : "none", flexDirection: "column", gap: 2, pt: 1 }}>
+        {load === "failed" ? <Alert severity="error" action={<Button onClick={() => setRetry(n => n + 1)}>تلاش دوباره</Button>}>
+          دریافت دسترسی‌های پرسنل ناموفق بود.</Alert> : load === "loading" ? <CircularProgress size={24} /> : <>
         {/* نقش‌های سازمانی فعلی؛ انتصاب بدون site_id به‌صورت «سراسری — قدیمی» نمایش داده می‌شود */}
         <Stack spacing={1}>
           <Typography variant="subtitle2" fontWeight={700}>
@@ -255,6 +267,7 @@ export default function AssignAccessDialog({ employee, sites, allSites, onClose 
             />
           ))}
         </Stack>
+        </>}
       </DialogContent>
       <DialogActions sx={{ p: 2.5 }}>
         <Button onClick={onClose}>بستن</Button>
