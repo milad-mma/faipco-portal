@@ -413,7 +413,9 @@ async def get_retry_queue(_user=Depends(require_permission("system.backup"))):
                 "created_at": e["created_at"],
                 "size": e.get("size"),
                 "destinations": [
-                    {"kind": k, "label": LABELS.get(k, k), "attempts": v["attempts"], "next_at": v["next_at"],
+                    {"kind": k, "label": LABELS.get(k, k), "attempts": v["attempts"],
+                     "paused": bool(v.get("paused")),
+                     "next_at": None if v.get("paused") else v["next_at"],
                      "last_error": v.get("last_error")}
                     for k, v in e["kinds"].items()
                 ],

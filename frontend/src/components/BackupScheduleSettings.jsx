@@ -67,11 +67,12 @@ export default function BackupScheduleSettings() {
   }, []);
 
   // دریافت تنظیمات از سرور و مقداردهی فرم با رمزهای خالی
-  function loadSettings() {
+  function loadSettings(refreshOnly = false) {
     fetchBackupSettings()
       .then((data) => {
         setSettings(data);
-        setForm(withEmptySecrets(data));
+        setError("");
+        if (!refreshOnly) setForm(withEmptySecrets(data));
       })
       .catch((err) => setError(err.response?.data?.detail || "دریافت تنظیمات با خطا مواجه شد."));
   }
@@ -163,7 +164,7 @@ export default function BackupScheduleSettings() {
   }
 
   // خطای بارگذاری یا لودر تا آماده شدن فرم
-  if (error) return <Alert severity="error">{error}</Alert>;
+  if (error && !form) return <Alert severity="error">{error}</Alert>;
   if (!form) {
     return (
       <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}>
@@ -188,7 +189,8 @@ export default function BackupScheduleSettings() {
       )}
 
       {/* ارسال‌های ناموفق که خودکار دوباره امتحان می‌شوند */}
-      <BackupRetryQueue refreshKey={settings?.last_run_at} onChanged={loadSettings} />
+      {error && <Alert severity="warning">{error}</Alert>}
+      <BackupRetryQueue refreshKey={settings?.last_run_at} onChanged={() => loadSettings(true)} />
 
       {/* بخش زمان‌بندی: روزانه/هفتگی (ساعت و دقیقه، و روز هفته) یا هر چند ساعت یک‌بار */}
       <Stack spacing={2}>

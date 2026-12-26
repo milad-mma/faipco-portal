@@ -78,3 +78,39 @@ async def test_stale_discard_is_rejected(monkeypatch):
     await backup.discard_retry_item("test", queue.entry_version(item), None, None)
     discard.assert_called_once_with("test")
     assert unlock.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_retry_keeps_file_and_allows_manual_recovery(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from app.api.v1.endpoints.backup import get_retry_queue
+
+    monkeypatch.setattr(archive, "BACKUP_DIR", tmp_path)
+    settings = SimpleNamespace(last_run_success=False)
+    monkeypatch.setattr(service.BackupSettingsService, "get_settings", AsyncMock(return_value=settings))
+    send = AsyncMock(side_effect=OSError("SMB offline"))
+    monkeypatch.setattr(service, "deliver_to", send)
+    name = "faipco-backup-20261226-101010-" + "c" * 32 + "-database.zip"
+    path = tmp_path / name
+    path.write_bytes(b"fixture")
+    queue.enqueue(path, name, queue.R.sha256_file(path), datetime.now(timezone.utc), {"smb": "offline"})
+    db = AsyncMock()
+    for attempt in range(1, queue.R.MAX_ATTEMPTS + 2):
+        await queue.retry_due(db, force=True)
+        item, = (await get_retry_queue(None))["items"]
+        dest, = item["destinations"]
+        assert dest["attempts"] == attempt + 1 and dest["last_error"] == "SMB offline"
+        assert dest["paused"] == (attempt >= queue.R.MAX_ATTEMPTS)
+        assert bool(dest["next_at"]) != dest["paused"]
+        assert (queue.pending_dir() / name).read_bytes() == b"fixture"
+    entry, = queue.list_entries()
+    entry["kinds"]["smb"]["next_at"] = "2020-01-01T00:00:00+00:00"
+    queue._write(entry)
+    send.reset_mock()
+    await queue.retry_due(db)
+    send.assert_not_awaited()
+    send.side_effect = None
+    send.return_value = "delivered"
+    await queue.retry_due(db, force=True)
+    send.assert_awaited_once()
+    assert not queue.list_entries()

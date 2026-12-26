@@ -5,8 +5,8 @@
 یک فایل JSON با مقصدهای باقی‌مانده، تعداد تلاش، زمان تلاش بعدی و آخرین خطا نوشته می‌شود. Job زمان‌بندی (هر ۵ دقیقه،
 زیر قفل بکاپ) مقصدهای سررسیده را دوباره امتحان می‌کند:
 - موفق → آن مقصد از صف خارج می‌شود (و از ورودی‌های قدیمی‌تر هم، چون بکاپ جدیدتر رسیده است)؛
-- ناموفق → تلاش بعدی با فاصله‌ی بیشتر (core/backup_dest_rules.RETRY_DELAYS_MIN)؛ بعد از سقف تلاش کنار گذاشته می‌شود؛
-- ورودی بدون مقصد باقی‌مانده با فایلش پاک می‌شود. حداکثر MAX_QUEUED_ARCHIVES فایل روی دیسک می‌ماند.
+- ناموفق → تلاش بعدی با فاصله‌ی بیشتر (core/backup_dest_rules.RETRY_DELAYS_MIN)؛ بعد از سقف تلاش فقط ارسال دستی ممکن است؛
+- ورودی بدون مقصد باقی‌مانده با فایلش پاک می‌شود. حداکثر MAX_QUEUED_ARCHIVES مجموعه روی دیسک می‌ماند.
 """
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
             raise ValueError("اطلاعات صف با جفت بکاپ همخوانی ندارد")
         for kind in list(entry["kinds"]):
             state = entry["kinds"][kind]
-            if not force and datetime.fromisoformat(state["next_at"]) > now:
+            if not force and (state.get("paused") or datetime.fromisoformat(state["next_at"]) > now):
                 continue
             try:
                 if entry.get("tracked_pair") and not pair:
@@ -168,9 +168,9 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
                 state["last_error"] = str(e)[:500]
                 nxt = R.next_retry_at(state["attempts"], now)
                 if nxt is None:
-                    entry["given_up"][kind] = state["last_error"]
-                    entry["kinds"].pop(kind)
-                    report.append(f"{R.LABELS[kind]}: بعد از {state['attempts'] - 1} تلاش کنار گذاشته شد — {state['last_error']}")
+                    # Keep the archive and failed destination available to a manual retry.
+                    state["paused"] = True
+                    report.append(f"{R.LABELS[kind]}: تلاش خودکار متوقف شد — {state['last_error']}")
                 else:
                     state["next_at"] = nxt.isoformat()
                     report.append(f"{R.LABELS[kind]}: باز هم ناموفق — {state['last_error']}")
