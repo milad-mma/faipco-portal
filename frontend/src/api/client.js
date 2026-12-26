@@ -4,6 +4,7 @@
  * و درخواست را تکرار می‌کند؛ درخواست‌های هم‌زمان در صف منتظر نتیجه‌ی رفرش می‌مانند.
  */
 import axios from "axios";
+import { invalidateAfterWrite, clearApiCache } from "./swrCache";
 import { beginPortalWrite } from "../utils/forcedRefresh";
 import { createPendingReads } from "./pendingReads";
 import { normalizeSearchText } from "../utils/searchText";
@@ -32,6 +33,25 @@ apiClient.defaults.adapter = async (config) => {
 };
 
 const reads = createPendingReads();
+// Axios copies defaults synchronously, before any async request interceptors.
+apiClient.defaults.portalSession = 0;
+const obsolete = config => config?.portalSession != null &&
+  config.portalSession !== apiClient.defaults.portalSession;
+const canceled = () => new axios.CanceledError("Previous portal session");
+let refreshFlight = null;
+let rotation = null;
+
+export function resetSessionReads() {
+  apiClient.defaults.portalSession++;
+  refreshFlight = null;
+  rotation = null;
+  reads.clear();
+  clearApiCache();
+}
+
+export function resetScopeReads() {
+  reads.clear();
+}
 
 // Only for JSON endpoints called with ordinary query parameters.
 export function sharedGet(url, { params } = {}) {
@@ -42,7 +62,7 @@ export function sharedGet(url, { params } = {}) {
 }
 
 function invalidateOnWrite(config) {
-  if (config?.method && config.method !== "get") reads.clear();
+  if (config?.method && config.method !== "get") reads.detach();
 }
 
 // خطای اعتبارسنجی FastAPI (422) فهرستی از اشیای {type, loc, msg, ...} است، نه متن. صفحه‌هایی که
@@ -132,6 +152,7 @@ const SEARCH_PARAM_KEYS = ["search", "q"]; // نام پارامترهای جست
 
 // --- تزریق خودکار Access Token در هر درخواست ---
 apiClient.interceptors.request.use((config) => {
+  if (obsolete(config) && config.url !== "/auth/logout") throw canceled();
   invalidateOnWrite(config);
   const token = localStorage.getItem("access_token");
   // Never replace an explicitly pinned Authorization header (logout can be
@@ -155,28 +176,52 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-let isRefreshing = false; // آیا یک درخواست رفرش توکن در جریان است
-let pendingQueue = []; // درخواست‌های 401 که منتظر پایان رفرش جاری هستند
-
-// همه‌ی درخواست‌های صف را با توکن جدید resolve یا با خطا reject می‌کند و صف را خالی می‌کند
-function resolvePendingQueue(error, token) {
-  pendingQueue.forEach(({ resolve, reject }) => {
-    if (error) reject(error);
-    else resolve(token);
-  });
-  pendingQueue = [];
+// A delayed refresh cannot replace a later login, revoke its credentials or
+// disable notifications. Token rotation alone does not reset the SWR cache.
+async function refreshAccess(config, refreshToken) {
+  const valid = () => !obsolete(config) && localStorage.getItem("refresh_token") === refreshToken;
+  try {
+    const { data } = await axios.post(`${API_BASE_URL}/auth/refresh`, { refresh_token: refreshToken });
+    if (!valid()) throw canceled();
+    rotation = { from: config.headers?.Authorization, to: data.access_token };
+    localStorage.setItem("access_token", data.access_token);
+    localStorage.setItem("refresh_token", data.refresh_token);
+    return data.access_token;
+  } catch (error) {
+    if (!valid()) throw canceled();
+    if (error.response?.status === 401) {
+      // Only a confirmed rejection of the still-current credentials signs out.
+      resetSessionReads();
+      const revoked = apiClient.defaults.portalSession;
+      localStorage.removeItem("access_token");
+      localStorage.removeItem("refresh_token");
+      import("../utils/pushSession").then(({ setDevicePushEnabled }) => {
+        if (revoked === apiClient.defaults.portalSession && !localStorage.getItem("access_token")) {
+          return setDevicePushEnabled(false);
+        }
+      }).catch(() => {});
+      const noticeId = /^\/notices\/([1-9]\d{0,9})\/?$/.exec(window.location.pathname)?.[1];
+      window.location.href = "/login?reason=signed_out" + (noticeId ? "&notice=" + noticeId : "");
+    }
+    throw error;
+  }
 }
 
 // --- در صورت دریافت 401، یک‌بار تلاش برای Refresh و تکرار درخواست ---
 apiClient.interceptors.response.use(
   (response) => {
+    if (obsolete(response.config)) throw canceled();
     invalidateOnWrite(response.config);
+    if (/^(post|put|patch|delete)$/i.test(response.config?.method)) {
+      invalidateAfterWrite(response.config.url);
+    }
     // تغییر رمز همه‌ی توکن‌های قبلی کاربر را باطل می‌کند و سرور جفت توکن تازه برمی‌گرداند؛
     // همین‌جا ذخیره می‌شود تا نشست جاری بدون ورود مجدد ادامه یابد
     if (
       response.config?.url?.includes("/auth/me/password") &&
       response.data?.access_token
     ) {
+      rotation = { from: response.config.headers?.Authorization, to: response.data.access_token };
       localStorage.setItem("access_token", response.data.access_token);
       if (response.data.refresh_token)
         localStorage.setItem("refresh_token", response.data.refresh_token);
@@ -185,6 +230,7 @@ apiClient.interceptors.response.use(
   },
   async (error) => {
     const originalRequest = error.config;
+    if (obsolete(originalRequest)) throw canceled();
     invalidateOnWrite(originalRequest);
     normalizeErrorDetail(error);
 
@@ -206,7 +252,7 @@ apiClient.interceptors.response.use(
       });
     }
 
-    if (error.response?.status !== 401 || originalRequest._retry) {
+    if (error.response?.status !== 401 || !originalRequest || originalRequest._retry || originalRequest.url === "/auth/logout") {
       return Promise.reject(error);
     }
 
@@ -221,47 +267,26 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // اگر رفرش دیگری در جریان است، درخواست در صف می‌ماند و پس از گرفتن توکن جدید تکرار می‌شود
-    if (isRefreshing) {
-      return new Promise((resolve, reject) => {
-        pendingQueue.push({ resolve, reject });
-      }).then((token) => {
-        originalRequest.headers.Authorization = `Bearer ${token}`;
-        return apiClient(originalRequest);
-      });
-    }
-
-    // علامت‌گذاری درخواست تا فقط یک‌بار دوباره تلاش شود
     originalRequest._retry = true;
-    isRefreshing = true;
-
-    // گرفتن توکن‌های جدید، ذخیره در localStorage، آزاد کردن صف و تکرار درخواست اصلی
-    try {
-      const { data } = await axios.post(`${API_BASE_URL}/auth/refresh`, {
-        refresh_token: refreshToken,
-      });
-      localStorage.setItem("access_token", data.access_token);
-      localStorage.setItem("refresh_token", data.refresh_token);
-      resolvePendingQueue(null, data.access_token);
-      originalRequest.headers.Authorization = `Bearer ${data.access_token}`;
+    const currentToken = localStorage.getItem("access_token");
+    const sent = originalRequest.headers?.Authorization;
+    if (sent && currentToken && sent !== `Bearer ${currentToken}`) {
+      // Another request already rotated the token. Never retry a pinned
+      // request with credentials belonging to a different login.
+      if (rotation?.from !== sent || rotation.to !== currentToken) throw canceled();
+      originalRequest.headers.Authorization = `Bearer ${currentToken}`;
       return apiClient(originalRequest);
-    } catch (refreshError) {
-      resolvePendingQueue(refreshError, null);
-      // توکن‌ها فقط وقتی پاک می‌شوند و کاربر به صفحه‌ی ورود می‌رود که سرور رفرش‌توکن را با 401 رد کند؛
-      // در خطای شبکه (آفلاین) توکن‌ها می‌مانند تا AuthContext پس از وصل شدن اینترنت دوباره تلاش کند.
-      // reason=signed_out: صفحه‌ی ورود توضیح می‌دهد که نشست این دستگاه باطل شده (ورود دستگاه جدید،
-      // خروج از راه دور، تغییر رمز) نه این‌که کاربر خودش خارج شده باشد.
-      if (refreshError.response?.status === 401) {
-        import("../utils/pushSession").then(({ setDevicePushEnabled }) =>
-          setDevicePushEnabled(false).catch(() => {})).catch(() => {});
-        localStorage.removeItem("access_token");
-        localStorage.removeItem("refresh_token");
-        const noticeId = /^\/notices\/([1-9]\d{0,9})\/?$/.exec(window.location.pathname)?.[1];
-        window.location.href = "/login?reason=signed_out" + (noticeId ? "&notice=" + noticeId : "");
-      }
-      return Promise.reject(refreshError);
-    } finally {
-      isRefreshing = false;
     }
+    if (!refreshFlight || refreshFlight.token !== refreshToken) {
+      const flight = { token: refreshToken };
+      flight.promise = refreshAccess(originalRequest, refreshToken).finally(() => {
+        if (refreshFlight === flight) refreshFlight = null;
+      });
+      refreshFlight = flight;
+    }
+    const token = await refreshFlight.promise;
+    if (obsolete(originalRequest) || token !== localStorage.getItem("access_token")) throw canceled();
+    originalRequest.headers.Authorization = `Bearer ${token}`;
+    return apiClient(originalRequest);
   },
 );

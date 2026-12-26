@@ -1,3 +1,4 @@
+import { useReadScope } from "../context/AuthContext";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, CircularProgress, Stack, Typography } from "@mui/material";
 import JalaliMonthYearFilter from "../components/JalaliMonthYearFilter";
@@ -27,6 +28,11 @@ function staffLabel(e) {
 }
 
 export default function MyStaffAttendancePage() {
+  const scope = useReadScope();
+  return <ScopedPage key={scope} />;
+}
+
+function ScopedPage() {
   const [staff, setStaff] = useState(null); // null = هنوز بارگذاری نشده
   const [staffError, setStaffError] = useState("");
   // همان فیلد جست‌وجوی مشترک پرسنل، ولی روی فهرست «پرسنل من» که یک بار از سرور آمده (کلیدواژه: نام/کد/واحد)
@@ -73,11 +79,13 @@ export default function MyStaffAttendancePage() {
 
   // با تغییر پرسنل یا ماه، گزارش او گرفته می‌شود (کش جدا برای هر نفر/ماه)
   useEffect(() => {
+    const requestId = ++latestRequest.current;
     if (!selected) {
+      setIsLoading(false);
+      setError("");
       setReport(null);
       return;
     }
-    const requestId = ++latestRequest.current;
     const params = { year: period.year, month: period.month };
     setIsLoading(true);
     setError("");
@@ -88,7 +96,7 @@ export default function MyStaffAttendancePage() {
       (data, fromCache) => {
         if (requestId !== latestRequest.current) return;
         if (fromCache) shownFromCache = true;
-        setReport(data);
+        setReport({ id: selected.id, ...params, data });
         setIsLoading(false);
       },
     )
@@ -102,7 +110,11 @@ export default function MyStaffAttendancePage() {
       .finally(
         () => requestId === latestRequest.current && setIsLoading(false),
       );
+    return () => { latestRequest.current++; };
   }, [selected, period.year, period.month]);
+
+  const currentReport = report && selected && report.id === selected.id &&
+    report.year === period.year && report.month === period.month ? report.data : null;
 
   return (
     <Box sx={{ maxWidth: 1100, mx: "auto" }}>
@@ -167,11 +179,11 @@ export default function MyStaffAttendancePage() {
             </Alert>
           )}
 
-          {isLoading && !report ? (
+          {isLoading && !currentReport ? (
             <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
               <CircularProgress />
             </Box>
-          ) : report && selected ? (
+          ) : currentReport && selected ? (
             <>
               <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1.5 }}>
                 {staffLabel(selected)}
@@ -179,7 +191,7 @@ export default function MyStaffAttendancePage() {
                   ? ` — ${selected.department_name}`
                   : ""}
               </Typography>
-              <MonthlyAttendanceTable report={report} />
+              <MonthlyAttendanceTable report={currentReport} />
             </>
           ) : null}
         </>

@@ -3,7 +3,7 @@ import { apiClient } from "../api/client";
 
 const modules = /^\/(careers|family|loans|certificates|advances|feedback)(\/|$)/;
 
-export function useMenuCounts(user, online) {
+export function useMenuCounts(user, online, scope) {
   const [result, setResult] = useState(null);
   const owner = user?.id;
   const eligible = Boolean(user?.can_manage_careers || user?.can_manage_family || user?.can_reply_feedback
@@ -23,7 +23,7 @@ export function useMenuCounts(user, online) {
       busy = true;
       try {
         const { data } = await apiClient.get("/auth/me/menu-counts");
-        if (active) setResult({ owner, counts: data });
+        if (active) setResult({ owner, scope, counts: data });
       } catch {
         // Keep the last successful count during a temporary connection failure.
       } finally {
@@ -49,7 +49,7 @@ export function useMenuCounts(user, online) {
       document.removeEventListener("visibilitychange", refresh);
       apiClient.interceptors.response.eject(interceptor);
     };
-  }, [owner, eligible, online]);
+  }, [owner, eligible, online, scope]);
 
-  return eligible && result?.owner === owner ? result.counts : {};
+  return eligible && result?.owner === owner && result.scope === scope ? result.counts : {};
 }

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { swr } from "../api/swrCache";
+import { useEffect, useRef, useState } from "react";
+import { swr, cacheGeneration } from "../api/swrCache";
 import { useSearchParams } from "react-router-dom";
 import {
   Alert,
@@ -32,7 +32,7 @@ import {
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import BackLink from "../components/BackLink";
 import { compactTableSx, faDateTime, hideXs, onlyXs } from "../utils/dateTimeFa";
-import { useAuth } from "../context/AuthContext";
+import { useAuth, useReadScope } from "../context/AuthContext";
 import JalaliDateTimePicker from "../components/JalaliDateTimePicker";
 import { gregorianToJalali, JALALI_MONTH_NAMES } from "../utils/jalaliDate";
 import TimeSelect24 from "../components/TimeSelect24";
@@ -191,6 +191,7 @@ function compactToTimeString(compact) {
  * فیلدها بسته به نوع انتخابی (روزانه/ساعتی/ماموریت/تردد فراموش‌شده) تغییر می‌کنند.
  */
 function SubmitRequestForm({ onSubmitted }) {
+  const scope = useReadScope();
   const [types, setTypes] = useState(null); // انواع فعال درخواست؛ null = هنوز بارگذاری نشده
   const [typeId, setTypeId] = useState(""); // شناسه‌ی نوع انتخابی
   const [startDate, setStartDate] = useState(new Date()); // تاریخ شروع مرخصی/ماموریت
@@ -210,8 +211,10 @@ function SubmitRequestForm({ onSubmitted }) {
 
   // بارگذاری انواع فعال درخواست
   useEffect(() => {
-    swr("leave:types", fetchActiveLeaveRequestTypes, setTypes).catch(() => {});
-  }, []);
+    const controller = new AbortController();
+    swr("leave:types", fetchActiveLeaveRequestTypes, setTypes, { signal: controller.signal }).catch(() => {});
+    return () => controller.abort();
+  }, [scope]);
 
   const selectedType = types?.find((t) => t.id === Number(typeId)); // شیء نوع انتخابی
   const bounds = submitBounds(selectedType); // بازه‌ی تاریخ قابل ثبت این نوع
@@ -1000,7 +1003,7 @@ export default function LeaveRequestPage() {
       </Box>
     );
   }
-  return <LeaveRequestPageContent />;
+  return <LeaveRequestPageContent key={user?.id} />;
 }
 
 /**
@@ -1009,6 +1012,8 @@ export default function LeaveRequestPage() {
  * تب جاری در query string نگه داشته می‌شود.
  */
 function LeaveRequestPageContent() {
+  const scope = useReadScope();
+  const inboxRequest = useRef(0);
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = ["submit", "my-requests", "pending"].indexOf(searchParams.get("tab")); // ایندکس تب از URL؛ -1 اگر نامعتبر
   const [showInbox, setShowInbox] = useState(false);
@@ -1033,6 +1038,7 @@ function LeaveRequestPageContent() {
 
   // بارگذاری درخواست‌های خود کاربر
   function loadMyRequests() {
+    if (scope !== cacheGeneration()) return;
     // آخرین فهرست Cache شده فوراً نمایش داده و با پاسخ تازه جایگزین می‌شود
     swr("leave:my", fetchMyLeaveRequests, setMyRequests)
       .catch((err) => setError(err.response?.data?.detail || "دریافت درخواست‌های من با خطا مواجه شد."));
@@ -1040,19 +1046,29 @@ function LeaveRequestPageContent() {
 
   // بارگذاری کارتابل (درخواست‌های در انتظار تصمیم کاربر)؛ در خطا لیست خالی
   function loadPending() {
+    if (scope !== cacheGeneration()) return;
+    const id = ++inboxRequest.current;
+    const current = () => scope === cacheGeneration() && inboxRequest.current === id;
     fetchApprovalInbox().then(data => {
+      if (!current()) return;
       setPending(data.items);
       setShowInbox(data.can_approve);
     }).catch(() => {
+      if (!current()) return;
       setShowInbox(false);
       setPending([]);
     });
   }
 
   useEffect(() => {
+    setMyRequests(null);
+    setPending(null);
+    setShowInbox(false);
+    setDecidingItem(null);
     loadMyRequests();
     loadPending();
-  }, []);
+    return () => { inboxRequest.current++; };
+  }, [scope]);
 
   // تغییر تب و همگام کردن آن با query string
   function handleTabChange(newIndex) {

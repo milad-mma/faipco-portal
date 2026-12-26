@@ -35,7 +35,7 @@ import AccountTreeOutlinedIcon from "@mui/icons-material/AccountTreeOutlined";
 import WorkOutlineOutlinedIcon from "@mui/icons-material/WorkOutlineOutlined";
 import CakeOutlinedIcon from "@mui/icons-material/CakeOutlined";
 import { useNavigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
+import { useAuth, useReadScope } from "../context/AuthContext";
 import { fetchMyNotices, fetchMyReceiptUnread } from "../api/notices";
 import { fetchMonthlyAttendanceReport } from "../api/monthlyAttendance";
 import { gregorianToJalali } from "../utils/jalaliDate";
@@ -48,7 +48,7 @@ import { fetchPendingLeaveRequestCount } from "../api/leaveRequests";
 import { fetchLoanInboxCount } from "../api/loans";
 import { fetchAdvanceInboxCount } from "../api/advances";
 import { feedbackCounts } from "../api/feedback";
-import { swr } from "../api/swrCache";
+import { swr, swrAbortable, cacheGeneration } from "../api/swrCache";
 import BirthdayStories from "../components/BirthdayStories";
 import DefaultPersonAvatar from "../components/DefaultPersonAvatar";
 import ProfilePhotoDialog from "../components/ProfilePhotoDialog";
@@ -151,6 +151,11 @@ function ToolCard({ icon, label, comingSoon, disabled, onClick, badge = 0 }) {
 
 // کامپوننت صفحه؛ داده‌های داشبورد شخصی را بارگذاری و چیدمان Grid را رندر می‌کند
 export default function PersonalDashboardPage() {
+  const scope = useReadScope();
+  return <ScopedPage key={scope} scope={scope} />;
+}
+
+function ScopedPage({ scope }) {
   const { user } = useAuth();
   const leaveDisabled = Boolean(user?.leave_requests_disabled); // ماژول مرخصی برای سایت این پرسنل غیرفعال است
   const navigate = useNavigate();
@@ -178,6 +183,7 @@ export default function PersonalDashboardPage() {
   // ثبت/تغییر واکنش تبریک فقط همین بخش دوباره خوانده شود
   // (آخرین داده‌ی Cache شده فوراً نمایش داده می‌شود و پاسخ تازه جایگزینش می‌شود)
   function loadBirthdays() {
+    if (scope !== cacheGeneration()) return;
     swr(
       "dashboard:birthdays",
       () => fetchTodayBirthdays({ respectPrivacy: true }),
@@ -242,23 +248,27 @@ export default function PersonalDashboardPage() {
       return;
     }
     // Blob در Cache می‌ماند تا با برگشت به داشبورد عکس فوراً نمایش داده شود؛ عکس کمتر از ۱۰ دقیقه‌ای دوباره گرفته نمی‌شود
+    const controller = new AbortController();
     const urls = [];
     let lastBlob = null;
-    swr(
+    swrAbortable(
       `photo:${user.employee_id}`,
-      () => fetchEmployeePhotoThumbnailBlob(user.employee_id),
+      signal => fetchEmployeePhotoThumbnailBlob(user.employee_id, signal),
       (blob) => {
-        if (blob === lastBlob) return;
+        if (controller.signal.aborted || blob === lastBlob) return;
         lastBlob = blob;
         const url = URL.createObjectURL(blob);
         urls.push(url);
         setPhotoUrl(url);
       },
-      { maxAgeMs: 10 * 60 * 1000 },
+      { maxAgeMs: 10 * 60 * 1000, signal: controller.signal },
     ).catch(() => {
-      if (!lastBlob) setPhotoUrl(null);
+      if (!controller.signal.aborted && !lastBlob) setPhotoUrl(null);
     });
-    return () => urls.forEach((u) => URL.revokeObjectURL(u));
+    return () => {
+      controller.abort();
+      urls.forEach(u => URL.revokeObjectURL(u));
+    };
   }, [user?.employee_id, user?.has_photo]);
 
   useEffect(() => {

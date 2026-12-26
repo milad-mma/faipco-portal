@@ -1,3 +1,4 @@
+import { useReadScope } from "../context/AuthContext";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Grid, CircularProgress, Typography } from "@mui/material";
 import GroupsIcon from "@mui/icons-material/Groups";
@@ -22,6 +23,11 @@ import { useAccessGateStatus } from "../hooks/useAccessGateStatus";
  * دسترسی به گزارش با AccessGateDialog محدود می‌شود (ارزیابی‌های معوق یا اطلاعیه‌های نخوانده).
  */
 export default function MonthlyAttendanceReportPage() {
+  const scope = useReadScope();
+  return <ScopedPage key={scope} />;
+}
+
+function ScopedPage() {
   const navigate = useNavigate();
   const [period, setPeriod] = useState({ year: null, month: null }); // ماه انتخابی؛ مقدار اولیه از پاسخ سرور (ماه جاری) پر می‌شود
   const [report, setReport] = useState(null); // پاسخ سرور: { year, month, days, max_transits_in_month }
@@ -90,6 +96,8 @@ export default function MonthlyAttendanceReportPage() {
       .finally(
         () => requestId === latestRequest.current && setIsLoading(false),
       );
+    // The automatic transition from "current" to the returned month must
+    // retain the ongoing background refresh for that same request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period.year, period.month]);
 
@@ -110,7 +118,14 @@ export default function MonthlyAttendanceReportPage() {
         <JalaliMonthYearFilter
           year={period.year}
           month={period.month}
-          onChange={(next) => setPeriod(next)}
+          onChange={(next) => {
+            if (next.year === period.year && next.month === period.month) return;
+            latestRequest.current++;
+            skipNextFetch.current = false;
+            setReport(null);
+            setIsLoading(true);
+            setPeriod(next);
+          }}
           disabled={isLoading}
         />
       </Box>

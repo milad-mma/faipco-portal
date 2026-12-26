@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Box } from "@mui/material";
 import { fetchBirthdayPhotoThumbnailBlob } from "../api/employees";
-import { swrAbortable } from "../api/swrCache";
+import { useReadScope } from "../context/AuthContext";
+import { swrAbortable, cacheGeneration } from "../api/swrCache";
 import DefaultPersonAvatar from "./DefaultPersonAvatar";
 
 /**
@@ -12,6 +13,12 @@ import DefaultPersonAvatar from "./DefaultPersonAvatar";
  * خروجی: کادر دایره‌ای شامل Canvas تصویر یا DefaultPersonAvatar.
  */
 export default function EmployeeAvatar({ employeeId, hasPhoto, size = 30 }) {
+  const scope = useReadScope();
+  return <ViewerAvatar key={`${scope}:${employeeId}:${Boolean(hasPhoto)}`}
+    employeeId={employeeId} hasPhoto={hasPhoto} size={size} />;
+}
+
+function ViewerAvatar({ employeeId, hasPhoto, size }) {
   const [photoUrl, setPhotoUrl] = useState(null); // object URL تصویر دریافت‌شده؛ null = نمایش آیکون پیش‌فرض
   const canvasRef = useRef(null);
 
@@ -51,14 +58,21 @@ export default function EmployeeAvatar({ employeeId, hasPhoto, size = 30 }) {
   useEffect(() => {
     if (!photoUrl || !canvasRef.current) return;
     const canvas = canvasRef.current;
+    const generation = cacheGeneration();
     const img = new Image();
     img.onload = () => {
+      if (generation !== cacheGeneration() || canvas !== canvasRef.current || !active) return;
       canvas.width = img.naturalWidth;
       canvas.height = img.naturalHeight;
       const ctx = canvas.getContext("2d");
       ctx?.drawImage(img, 0, 0);
     };
+    let active = true;
     img.src = photoUrl;
+    return () => {
+      active = false;
+      img.onload = null;
+    };
   }, [photoUrl]);
 
   return (

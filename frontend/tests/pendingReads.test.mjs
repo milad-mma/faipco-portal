@@ -17,7 +17,7 @@ test("a write invalidates old reads and a rejected read permits retry", async ()
   reads.clear();
   let finish;
   const next = reads.run("a", "/sites", () => new Promise(resolve => { finish = resolve; }));
-  await old;
+  await assert.rejects(old, { code: "ERR_CANCELED" });
   assert.equal(reads.run("a", "/sites", async () => 3), next);
   finish(2);
   assert.equal(await next, 2);

@@ -6,10 +6,10 @@
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { fetchCurrentUser, loginRequest, verifyMobileCode } from "../api/auth";
-import { apiClient } from "../api/client";
+import { apiClient, resetSessionReads, resetScopeReads } from "../api/client";
 import { useOnlineStatus } from "./OnlineStatusContext";
 import { useMenuCounts } from "./useMenuCounts";
-import { setCacheOwner } from "../api/swrCache";
+import { setCacheOwner, cacheGeneration } from "../api/swrCache";
 import { classifySessionRestoreError } from "../utils/authRestorePolicy";
 import { localPushReader } from "../utils/localPush";
 import { connectReleaseNotifications } from "../utils/releaseSocket";
@@ -19,16 +19,36 @@ import { takeLaunchRecovery, isAndroidApp } from "../utils/androidApp";
 import { recoverMissingSession, blockRecovery, allowRecovery } from "../utils/androidSessionRecovery";
 
 const AuthContext = createContext(null);
+const ReadScope = createContext(0);
+export const useReadScope = () => useContext(ReadScope);
+
+function ownerScope(user) {
+  if (!user) return null;
+  const flags = Object.keys(user).filter(k => k.startsWith("can_") && user[k]).sort();
+  return JSON.stringify([user.id, user.employee_id, user.site_id, user.department_id,
+    user.is_superuser, user.has_photo, user.has_monthly_attendance, flags]);
+}
 const RETRY_DELAYS_MS = [2500, 5000, 10000, 20000];
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
+  const [{ user, scope }, publish] = useState(() => ({ user: null, scope: cacheGeneration() }));
+  const currentOwner = useRef(null);
+  const userRead = useRef(0);
+  const setUser = useCallback(next => {
+    const owner = ownerScope(next);
+    if (owner !== currentOwner.current) {
+      if (currentOwner.current !== null) resetScopeReads();
+      setCacheOwner(owner);
+      currentOwner.current = owner;
+    }
+    publish({ user: next, scope: cacheGeneration() });
+  }, []);
   const [isLoading, setIsLoading] = useState(true);
   const [restoreError, setRestoreError] = useState(false);
   const [isRecovering, setIsRecovering] = useState(false);
   const [retrySequence, setRetrySequence] = useState(0);
   const { isOnline } = useOnlineStatus();
-  const menuCounts = useMenuCounts(user, isOnline);
+  const menuCounts = useMenuCounts(user, isOnline, scope);
   const restorePromiseRef = useRef(null);
   const retryCountRef = useRef(0);
   // A logout or new login must invalidate an older, outstanding restore.
@@ -44,7 +64,7 @@ export function AuthProvider({ children }) {
     return () => { disconnect(); local.stop(); };
   }, [user?.id]);
 
-  setCacheOwner(user?.id);
+
 
   const tryRestoreSession = useCallback(({ retry = false } = {}) => {
     if (restorePromiseRef.current) return restorePromiseRef.current;
@@ -62,6 +82,7 @@ export function AuthProvider({ children }) {
     }
 
     const epoch = sessionEpochRef.current;
+    const request = ++userRead.current;
     if (retry) {
       setIsRecovering(true);
     } else {
@@ -82,14 +103,14 @@ export function AuthProvider({ children }) {
           }
         }
         const currentUser = await fetchCurrentUser();
-        if (epoch !== sessionEpochRef.current) return null;
+        if (epoch !== sessionEpochRef.current || request !== userRead.current) return null;
         setUser(currentUser);
         setRestoreError(false);
         setRetrySequence(0);
         retryCountRef.current = 0;
         return currentUser;
       } catch (error) {
-        if (epoch !== sessionEpochRef.current) return null;
+        if (epoch !== sessionEpochRef.current || request !== userRead.current) return null;
         if (classifySessionRestoreError(error) === "invalid") {
           // Only a verified 401 warrants discarding the session. The axios
           // interceptor has already attempted a refresh for /auth/me.
@@ -167,11 +188,14 @@ export function AuthProvider({ children }) {
   }
 
   async function completeLogin(tokens) {
-    sessionEpochRef.current += 1;
+    const epoch = ++sessionEpochRef.current;
+    const request = ++userRead.current;
+    resetSessionReads();
     localStorage.setItem("access_token", tokens.access_token);
     localStorage.setItem("refresh_token", tokens.refresh_token);
     allowRecovery();
     const currentUser = await fetchCurrentUser();
+    if (epoch !== sessionEpochRef.current || request !== userRead.current) return null;
     setUser(currentUser);
     setRestoreError(false);
     setIsRecovering(false);
@@ -182,7 +206,10 @@ export function AuthProvider({ children }) {
   }
 
   async function refetchUser() {
+    const epoch = sessionEpochRef.current;
+    const request = ++userRead.current;
     const currentUser = await fetchCurrentUser();
+    if (epoch !== sessionEpochRef.current || request !== userRead.current) return null;
     setUser(currentUser);
     setRestoreError(false);
     return currentUser;
@@ -194,6 +221,7 @@ export function AuthProvider({ children }) {
     // Backend revokes the SID and drops its subscription independently of this.
     void setDevicePushEnabled(false).catch(() => {});
     sessionEpochRef.current += 1;
+    resetSessionReads();
     const token = localStorage.getItem("access_token");
     const refreshToken = localStorage.getItem("refresh_token");
     localStorage.removeItem("access_token");
@@ -217,7 +245,7 @@ export function AuthProvider({ children }) {
       user, menuCounts, isLoading, restoreError, isRecovering, tryRestoreSession,
       login, loginWithMobile, logout, refetchUser,
     }}>
-      {children}
+      <ReadScope.Provider value={scope}>{children}</ReadScope.Provider>
     </AuthContext.Provider>
   );
 }
