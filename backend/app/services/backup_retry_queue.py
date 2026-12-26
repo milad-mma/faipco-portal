@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -53,7 +54,7 @@ def _remove(filename: str) -> None:
     (d / f"{filename}.json").unlink(missing_ok=True)
 
 
-def list_entries() -> list[dict]:
+def list_entries(*, strict=False) -> list[dict]:
     """ورودی‌های صف، جدیدترین اول. هر ورودی: {filename, created_at, sha256, size, kinds: {kind: {attempts, next_at, last_error}}, given_up: {kind: error}}"""
     out = []
     from app.services.backup_archive import BACKUP_DIR
@@ -63,11 +64,15 @@ def list_entries() -> list[dict]:
         return out
     for meta in pending_dir().glob("*.json"):
         entry = _read(meta)
-        if entry and R.parse_filename_ok(entry.get("filename", "")):
-            if not (pending_dir() / entry["filename"]).exists():
-                meta.unlink(missing_ok=True)  # فایل ZIP نیست → ورودی بی‌فایده
-                continue
-            out.append(entry)
+        if not isinstance(entry, dict) or not R.parse_filename_ok(entry.get("filename", "")) or meta.name != entry["filename"] + ".json":
+            if strict:
+                raise ValueError("اطلاعات صف قابل خواندن نیست")
+            continue
+        if not (pending_dir() / entry["filename"]).is_file():
+            if strict:
+                raise ValueError("فایل صف موجود نیست")
+            continue
+        out.append(entry)
     out.sort(key=lambda e: e.get("created_at") or "", reverse=True)
     return out
 
@@ -87,6 +92,7 @@ def enqueue(local_path: Path, filename: str, sha256: str, created_at: datetime, 
         "created_at": created_at.isoformat(),
         "sha256": sha256,
         "size": target.stat().st_size,
+        "tracked_pair": bool(_record_path(filename) and _record_path(filename).is_file()),
         "kinds": {
             k: {"attempts": 1, "next_at": R.next_retry_at(1, now).isoformat(), "last_error": msg[:500]}
             for k, msg in failures.items()
@@ -133,17 +139,31 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
     settings = await BackupSettingsService(db).get_settings()
     now = datetime.now(timezone.utc)
     report: list[str] = []
-    had_failure = False
+    latest = None
     for entry in sorted(list_entries(), key=lambda e: e["created_at"]):  # قدیمی‌ترین اول
         path = pending_dir() / entry["filename"]
+        record = _record_path(entry["filename"])
+        pair = _read(record) if record else None
+        member = pair["members"].get(entry["filename"]) if pair else None
+        if pair and (not member or pair["created_at"] != entry["created_at"] or
+                     member["sha256"] != entry["sha256"]):
+            raise ValueError("اطلاعات صف با جفت بکاپ همخوانی ندارد")
         for kind in list(entry["kinds"]):
             state = entry["kinds"][kind]
             if not force and datetime.fromisoformat(state["next_at"]) > now:
                 continue
             try:
+                if entry.get("tracked_pair") and not pair:
+                    raise ValueError("گزارش جفت بکاپ یافت نشد")
+                if pair and pair["destinations"].get(kind) != destination_id(settings, kind):
+                    raise ValueError("مقصد تغییر کرده است. یک بکاپ جدید تهیه کنید.")
+                if await asyncio.to_thread(R.sha256_file, path) != entry["sha256"]:
+                    raise ValueError("هش فایل صف معتبر نیست")
                 msg = await deliver_to(db, settings, kind, path, entry["filename"], entry["sha256"])
             except Exception as e:  # noqa: BLE001 — هر خطا در صف ثبت شود
-                had_failure = True
+                if member:
+                    member["delivery"][kind] = "failed"
+                    save_pair(pair)
                 state["attempts"] += 1
                 state["last_error"] = str(e)[:500]
                 nxt = R.next_retry_at(state["attempts"], now)
@@ -155,6 +175,11 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
                     state["next_at"] = nxt.isoformat()
                     report.append(f"{R.LABELS[kind]}: باز هم ناموفق — {state['last_error']}")
                 continue
+            if member:
+                member["delivery"][kind] = "delivered"
+                save_pair(pair)
+                if settings.last_run_at == datetime.fromisoformat(pair["created_at"]):
+                    latest = pair
             entry["kinds"].pop(kind)
             report.append(f"{R.LABELS[kind]}: با تلاش دوباره رسید ({entry['filename']}) — {msg}")
             # One successful member cannot supersede a previous complete pair.
@@ -163,10 +188,71 @@ async def retry_due(db, *, force: bool = False) -> list[str]:
         _save_or_remove(entry)
     for line in report:
         logger.info("صف تلاش دوباره‌ی بکاپ: %s", line)
-    if report:
-        # فقط وضعیت و پیام؛ last_run_at دست نمی‌خورد چون زمان‌بندی بکاپ بعدی بر اساس آن است
-        remaining = any(e["kinds"] for e in list_entries())
-        settings.last_run_success = not had_failure and not remaining
-        settings.last_run_message = ("تلاش دوباره — " + " | ".join(report))[:2000]
+    if latest:
+        settings.last_run_success = complete(latest)
+        summary = ("هر دو فایل به همهٔ مقصدها ارسال شدند" if settings.last_run_success
+                   else "ارسال جفت بکاپ هنوز کامل نیست")
+        settings.last_run_message = (summary + "؛ بازیابی آزمایش نشده است. " + " | ".join(report))[:2000]
         await db.commit()
     return report
+
+
+def entry_version(entry):
+    import hashlib
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+
+
+def destination_id(settings, kind):
+    """Match the destination after configuration changes without recording credentials."""
+    import hashlib
+    fields = {
+        "local": "path", "smb": "host share path username domain",
+        "ftp": "host port username path use_tls", "sftp": "host port username path host_key",
+        "s3": "endpoint region bucket prefix path_style", "email": "recipients",
+    }
+    values = [getattr(settings, f"{kind}_{key}", None)
+              for key in ["enabled", *fields[kind].split()]]
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def _record_path(filename):
+    from app.services.backup_archive import backup_dir
+    if not R.parse_filename_ok(filename) or not filename.endswith(("-database.zip", "-storage.zip")):
+        return None
+    directory = backup_dir() / "delivery"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return directory / (filename.rsplit("-", 1)[0] + ".json")
+
+
+def save_pair(pair):
+    path = _record_path(pair["database"])
+    if not path:
+        raise ValueError("شناسه جفت بکاپ معتبر نیست")
+    temp = path.with_suffix(".tmp")
+    with temp.open("w", encoding="utf-8") as file:
+        json.dump(pair, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temp, path)
+
+
+def begin_pair(paths, hashes, created_at, settings, kinds):
+    database, storage = (p.name for p in paths)
+    if not database.endswith("-database.zip") or storage != database.removesuffix("database.zip") + "storage.zip":
+        raise ValueError("دو فایل بکاپ هم‌مجموعه نیستند")
+    pair = dict(database=database, created_at=created_at.isoformat(), restore="untested",
+                members={name: {"sha256": hashes[name], "captured": True,
+                                "delivery": {k: "pending" for k in kinds}}
+                         for name in (database, storage)},
+                destinations={k: destination_id(settings, k) for k in kinds})
+    save_pair(pair)
+    return pair
+
+
+def complete(pair):
+    names = {pair["database"], pair["database"].removesuffix("database.zip") + "storage.zip"}
+    return bool(pair["destinations"]) and set(pair["members"]) == names and all(
+        member["captured"] and len(member["sha256"]) == 64 and
+        all(member["delivery"].get(k) == "delivered" for k in pair["destinations"])
+        for member in pair["members"].values()
+    )

@@ -91,7 +91,7 @@ export async function runRetryQueueNow() {
 }
 
 // DELETE /backup/retry-queue/{filename}؛ حذف یک فایل از صف
-export async function discardRetryItem(filename) {
-  const { data } = await apiClient.delete(`/backup/retry-queue/${encodeURIComponent(filename)}`);
+export async function discardRetryItem(filename, version) {
+  const { data } = await apiClient.delete(`/backup/retry-queue/${encodeURIComponent(filename)}`, { params: { version } });
   return data;
 }

@@ -1,6 +1,6 @@
 // صف تلاش دوباره‌ی ارسال‌های ناموفق بکاپ (GET /backup/retry-queue). اگر صف خالی باشد چیزی نشان نمی‌دهد.
 // هر ردیف: فایل بکاپ، مقصدهای منتظر با تعداد تلاش، زمان تلاش بعدی و آخرین خطا؛ دکمه‌های «تلاش دوباره الان» و «حذف از صف».
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import ReplayOutlinedIcon from "@mui/icons-material/ReplayOutlined";
 import { discardRetryItem, fetchRetryQueue, runRetryQueueNow } from "../api/backup";
@@ -11,13 +11,30 @@ export default function BackupRetryQueue({ refreshKey, onChanged }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null); // { success, message }
 
-  const load = useCallback(() => {
-    fetchRetryQueue().then(setQueue).catch(() => setQueue(null));
+  const sequence = useRef(0);
+  const timer = useRef(null);
+  const [state, setState] = useState("loading");
+  const load = useCallback(async () => {
+    const request = ++sequence.current;
+    setState("loading");
+    try {
+      const data = await fetchRetryQueue();
+      if (request !== sequence.current) return;
+      if (!Array.isArray(data?.items)) throw new Error();
+      setQueue(data);
+      setState("ready");
+    } catch (error) {
+      if (request !== sequence.current) return;
+      setQueue(null);
+      setState(error.response?.status === 403 ? "denied" : "error");
+    }
   }, []);
 
   useEffect(() => {
     load();
+    return () => { sequence.current += 1; };
   }, [load, refreshKey]);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   async function handleRunNow() {
     setBusy(true);
@@ -26,7 +43,8 @@ export default function BackupRetryQueue({ refreshKey, onChanged }) {
       const data = await runRetryQueueNow();
       setMessage({ success: true, message: data.message });
       // نتیجه در پس‌زمینه آماده می‌شود؛ چند ثانیه بعد دوباره خوانده می‌شود
-      setTimeout(() => {
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
         load();
         onChanged?.();
       }, 8000);
@@ -37,16 +55,34 @@ export default function BackupRetryQueue({ refreshKey, onChanged }) {
     }
   }
 
-  async function handleDiscard(filename) {
+  async function handleDiscard(item) {
+    const names = item.destinations.map((d) => d.label).join("، ");
+    if (!window.confirm([
+      "این فایل از صف و دیسک سرور برای همیشه حذف می‌شود.",
+      item.filename,
+      "ارسال مجدد به این مقصدها متوقف می‌شود", names,
+      "این کار قابل بازگشت نیست. حذف شود؟",
+    ].join("\n"))) return;
+    setBusy(true);
     setMessage(null);
     try {
-      await discardRetryItem(filename);
-      load();
+      await discardRetryItem(item.filename, item.version);
+      setMessage({ success: true, message: "فایل از صف حذف شد." });
     } catch (err) {
       setMessage({ success: false, message: err.response?.data?.detail || "حذف از صف ناموفق بود." });
+    } finally {
+      await load();
+      setBusy(false);
     }
   }
 
+  if (state === "loading") return <CircularProgress size={18} aria-label="دریافت صف بکاپ" />;
+  if (state === "denied") return <Alert severity="warning">دسترسی به صف بکاپ مجاز نیست.</Alert>;
+  if (state === "error") return (
+    <Alert severity="error" action={<Button color="inherit" onClick={load}>تلاش دوباره</Button>}>
+      وضعیت صف بکاپ مشخص نیست. دریافت فهرست ناموفق بود.
+    </Alert>
+  );
   if (!queue?.items?.length) return message ? <Alert severity={message.success ? "success" : "error"}>{message.message}</Alert> : null;
 
   return (
@@ -70,7 +106,7 @@ export default function BackupRetryQueue({ refreshKey, onChanged }) {
                 {d.last_error ? ` — خطا: ${d.last_error}` : ""}
               </Typography>
             ))}
-            <Button size="small" color="inherit" onClick={() => handleDiscard(item.filename)} sx={{ mt: 0.5 }}>
+            <Button size="small" color="inherit" disabled={busy || !item.version} onClick={() => handleDiscard(item)} sx={{ mt: 0.5 }}>
               حذف از صف
             </Button>
           </Box>

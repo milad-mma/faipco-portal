@@ -347,6 +347,7 @@ export default function EmployeesPage() {
 
   // دیالوگ پاک‌سازی را باز و پیش‌نمایش پرسنل غیرفعال بدون سابقه را از سرور می‌گیرد
   async function handleOpenCleanupDialog() {
+    setCleanupPreview(null);
     setCleanupDialogOpen(true);
     setCleanupResult(null);
     setIsCleanupLoading(true);
@@ -374,7 +375,7 @@ export default function EmployeesPage() {
     }
     setIsCleanupDeleting(true);
     try {
-      const { deleted_count } = await executeOrphanedInactiveCleanup();
+      const { deleted_count } = await executeOrphanedInactiveCleanup(cleanupPreview.token);
       setCleanupResult({
         success: true,
         message: `${deleted_count} پرسنل بدون سابقه حذف شدند.`,
@@ -646,12 +647,8 @@ export default function EmployeesPage() {
         <DialogTitle>پاک‌سازی پرسنل غیرفعال بدون سابقه</DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ mb: 2 }}>
-            پرسنلی که <strong>هیچ سابقه‌ای</strong> در پرتال ندارند (نه فیش
-            حقوقی، نه فیش کارکرد، نه ورود/خروج، نه Session آنلاین، نه حساب
-            کاربری با رمز اختصاصی، نه خواندن هیچ اطلاعیه‌ای) — احتمالاً هرگز
-            واقعاً فعال نبوده‌اند، فقط قبل از رفع باگ Sync اشتباهاً وارد پرتال
-            شده بودند. پرسنلی که حتی یک نشانه از فعالیت واقعی داشته باشد، هرگز
-            حذف نمی‌شود.
+            فقط پرسنل غیرفعال همگام‌شده بدون حساب متصل، عکس یا سابقهٔ وابسته
+            در سایت‌های مجاز نمایش داده می‌شوند. اگر فهرست تغییر کند، باید دوباره آن را بررسی کنید.
           </DialogContentText>
 
           {isCleanupLoading && (
@@ -703,8 +700,8 @@ export default function EmployeesPage() {
         <DialogActions>
           <Button onClick={() => setCleanupDialogOpen(false)}>بستن</Button>
           {cleanupPreview &&
-            cleanupPreview.count > 0 &&
-            !cleanupResult?.success && (
+            cleanupPreview.token && cleanupPreview.count > 0 &&
+            !cleanupResult && (
               <Button
                 color="error"
                 variant="contained"

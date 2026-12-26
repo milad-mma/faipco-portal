@@ -255,6 +255,8 @@ async def deliver_to(db: AsyncSession, settings: BackupSettings, kind: str, path
         )
     data = path.read_bytes()
     recipients = [r.strip() for r in (settings.email_recipients or "").splitlines() if r.strip()]
+    if not recipients:
+        raise PermanentDeliveryError("گیرنده ایمیل تعیین نشده است")
     failures, ok = [], 0
     for recipient in recipients:
         try:
@@ -318,10 +320,12 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
     filename = built["filename"]
     created_at = datetime.now(timezone.utc)
     paths = [built["path"], built["storage_path"]]
+    hashes = {p.name: await asyncio.to_thread(sha256_file, p) for p in paths} if kinds else {}
+    pair = queue.begin_pair(paths, hashes, created_at, settings, kinds) if kinds else None
     parts, failed = [], set()
     for local_path in paths:
         label = "فایل‌ها" if local_path == paths[1] else "دیتابیس"
-        sha256 = await asyncio.to_thread(sha256_file, local_path) if kinds else ""
+        sha256 = hashes.get(local_path.name, "")
         failures = {}
         for kind in kinds:
             try:
@@ -333,6 +337,11 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
                 if not isinstance(exc, PermanentDeliveryError):
                     failures[kind] = msg
                     msg += " — در صف تلاش دوباره"
+            else:
+                pair["members"][local_path.name]["delivery"][kind] = "delivered"
+            if pair["members"][local_path.name]["delivery"][kind] != "delivered":
+                pair["members"][local_path.name]["delivery"][kind] = "retry" if kind in failures else "failed"
+            queue.save_pair(pair)
             parts.append(f"{LABELS[kind]} ({label}) — {msg}")
         if not keep_file:
             if failures:
@@ -351,7 +360,7 @@ async def run_scheduled_backup(db: AsyncSession, trigger: str = "scheduled", use
     message = " | ".join(parts)[:2000]
     if trigger != "download":
         settings.last_run_at, settings.last_run_success, settings.last_run_message = (
-            datetime.now(timezone.utc), not any_failure, message
+            created_at, not any_failure, message
         )
         await db.commit()
     return {"ok": not any_failure, "filename": filename, "storage_filename": paths[1].name, "message": message, "credential_warning": warning}

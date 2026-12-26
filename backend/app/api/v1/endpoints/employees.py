@@ -11,8 +11,8 @@ Endpoint های پرسنل (/employees): لیست/جستجوی صفحه‌بند
 """
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import and_, func, or_, select
+from fastapi import Body, APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import text, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, undefer
 
@@ -28,7 +28,7 @@ from app.core.site_access import (
 )
 from app.services.employee_cleanup_service import (
     delete_orphaned_inactive_employees,
-    find_orphaned_inactive_employees,
+    find_orphaned_inactive_employees, preview_token,
 )
 from app.core.persian_date import get_current_jalali_date
 from app.core.security import WeakPasswordError
@@ -618,6 +618,26 @@ async def _require_employee_site_permission(
 # ---------- پاک‌سازی پرسنل غیرفعال «بدون سابقه» ----------
 
 
+async def _cleanup_scope(db, actor, *, lock=False):
+    from app.core.permission_grants import grants_subquery
+
+    if lock:
+        await db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        await db.execute(text("LOCK TABLE user_roles, user_permissions, role_permissions, "
+                              "roles, permissions IN SHARE MODE"))
+        await db.refresh(actor, with_for_update={"read": True})
+    if not actor.is_active:
+        raise HTTPException(403, "دسترسی مجاز نیست")
+    if actor.is_superuser:
+        return None
+    grants = grants_subquery()
+    sites = set(await db.scalars(select(grants.c.site_id).where(
+        grants.c.user_id == actor.id, grants.c.code == "users.manage")))
+    if not sites:
+        raise HTTPException(403, "مجوز مدیریت پرسنل موجود نیست")
+    return None if None in sites else sites
+
+
 @router.get("/cleanup-orphaned-inactive/preview")
 async def preview_orphaned_inactive_cleanup(
     db: AsyncSession = Depends(get_db),
@@ -628,7 +648,7 @@ async def preview_orphaned_inactive_cleanup(
     مجوز: users.manage (فقط پرسنل سایت‌هایی که این مجوز برایشان هست). معیار «بدون سابقه» در
     app/services/employee_cleanup_service.py است.
     """
-    allowed_sites = await get_sites_with_permission(db, current_user, "users.manage")
+    allowed_sites = await _cleanup_scope(db, current_user)
     employees = await find_orphaned_inactive_employees(db, allowed_sites)
     # نام سایت‌ها با یک کوئری جمعی
     site_ids = {e.site_id for e in employees}
@@ -636,6 +656,7 @@ async def preview_orphaned_inactive_cleanup(
     site_names = dict(sites_result.all())
     return {
         "count": len(employees),
+        "token": preview_token(current_user.id, employees),
         "items": [
             {
                 "id": e.id,
@@ -651,6 +672,7 @@ async def preview_orphaned_inactive_cleanup(
 
 @router.post("/cleanup-orphaned-inactive/execute")
 async def execute_orphaned_inactive_cleanup(
+    token: str = Body(..., embed=True, min_length=64, max_length=64),
     confirm: bool = Query(default=False, description="باید صریحاً true باشد وگرنه هیچ حذفی انجام نمی‌شود"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("users.manage")),
@@ -664,8 +686,10 @@ async def execute_orphaned_inactive_cleanup(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="برای حذف واقعی باید confirm=true ارسال شود",
         )
-    allowed_sites = await get_sites_with_permission(db, current_user, "users.manage")
-    deleted_count = await delete_orphaned_inactive_employees(db, allowed_sites)
+    allowed_sites = await _cleanup_scope(db, current_user, lock=True)
+    deleted_count = await delete_orphaned_inactive_employees(
+        db, allowed_sites, actor_id=current_user.id, token=token
+    )
     return {"deleted_count": deleted_count}
 
 

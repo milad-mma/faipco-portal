@@ -126,8 +126,8 @@ export async function previewOrphanedInactiveCleanup() {
 }
 
 // POST /employees/cleanup-orphaned-inactive/execute با تأیید؛ حذف همان پرسنل؛ خروجی: تعداد حذف‌شده
-export async function executeOrphanedInactiveCleanup() {
-  const { data } = await apiClient.post("/employees/cleanup-orphaned-inactive/execute", null, {
+export async function executeOrphanedInactiveCleanup(token) {
+  const { data } = await apiClient.post("/employees/cleanup-orphaned-inactive/execute", { token }, {
     params: { confirm: true },
   });
   return data; // { deleted_count }

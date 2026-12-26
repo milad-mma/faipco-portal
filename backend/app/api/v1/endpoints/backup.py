@@ -398,14 +398,18 @@ async def run_backup_now(
 async def get_retry_queue(_user=Depends(require_permission("system.backup"))):
     """فایل‌های بکاپی که ارسالشان به یک یا چند مقصد ناموفق بوده و منتظر تلاش دوباره‌اند. مجوز system.backup."""
     from app.core.backup_dest_rules import LABELS, MAX_ATTEMPTS
-    from app.services.backup_retry_queue import list_entries
+    from app.services.backup_retry_queue import entry_version, list_entries
 
-    entries = await asyncio.to_thread(list_entries)
+    try:
+        entries = await asyncio.to_thread(list_entries, strict=True)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "فهرست کامل صف بکاپ در دسترس نیست.") from exc
     return {
         "max_attempts": MAX_ATTEMPTS,
         "items": [
             {
                 "filename": e["filename"],
+                "version": entry_version(e),
                 "created_at": e["created_at"],
                 "size": e.get("size"),
                 "destinations": [
@@ -429,10 +433,24 @@ async def run_retry_queue_now(_user=Depends(require_permission("system.backup"))
 
 
 @router.delete("/retry-queue/{filename}")
-async def discard_retry_item(filename: str, _user=Depends(require_permission("system.backup"))):
-    """یک فایل از صف تلاش دوباره (و از دیسک سرور) حذف می‌شود. مجوز system.backup."""
-    from app.services.backup_retry_queue import discard
+async def discard_retry_item(filename: str, version: str, db: AsyncSession = Depends(get_db),
+                             _user=Depends(require_permission("system.backup"))):
+    from app.services.backup_retry_queue import discard, entry_version, list_entries
+    from app.core.scheduler import _BACKUP_LOCK_KEY, _advisory_unlock, _try_advisory_lock
 
-    if not await asyncio.to_thread(discard, filename):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="این فایل در صف نیست")
+    if not await _try_advisory_lock(db, _BACKUP_LOCK_KEY):
+        raise HTTPException(409, "پشتیبان‌گیری در حال اجراست. صف را دوباره بررسی کنید.")
+    try:
+        entries = await asyncio.to_thread(list_entries, strict=True)
+        item = next((e for e in entries if e["filename"] == filename), None)
+        if not item:
+            raise HTTPException(404, "این فایل در صف نیست")
+        if entry_version(item) != version:
+            raise HTTPException(409, "وضعیت صف تغییر کرده است. فهرست را دوباره بررسی کنید.")
+        if not await asyncio.to_thread(discard, filename):
+            raise HTTPException(404, "این فایل در صف نیست")
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "وضعیت صف را دوباره بررسی کنید.") from exc
+    finally:
+        await _advisory_unlock(db, _BACKUP_LOCK_KEY)
     return {"success": True}
