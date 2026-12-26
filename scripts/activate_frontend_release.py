@@ -6,7 +6,11 @@ the old release or its static assets occurs during the switch.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
+import hashlib
+import stat
+import uuid
 import json
 import os
 import re
@@ -40,6 +44,122 @@ def validate(staged: Path) -> str:
     return build
 
 
+def _assets(root):
+    """Only regular Vite files. Do not follow links into another tree."""
+    folder = root / "assets"
+    if folder.is_symlink():
+        raise RuntimeError("Unexpected assets directory link")
+    if not folder.exists():
+        return {}
+    files = {}
+    for path in folder.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise RuntimeError("Unexpected asset type")
+        if path.is_file():
+            files[path.relative_to(folder).as_posix()] = path
+    return files
+
+
+def _digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_assets(staged, live):
+    """Reject same immutable URL with different bytes, including before migration."""
+    fresh, previous = _assets(staged), _assets(live)
+    for name in fresh.keys() & previous.keys():
+        if _digest(fresh[name]) != _digest(previous[name]):
+            raise RuntimeError(f"Conflicting content at immutable URL /assets/{name}")
+    return fresh, previous
+
+
+def _carry_assets(staged, live, build, releases):
+    fresh, previous = check_assets(staged, live)
+    shared = 0
+    inherited = sorted(previous.keys() - fresh.keys())
+    for name in sorted(fresh.keys() | previous.keys()):
+        dest = staged / "assets" / name
+        old = previous.get(name)
+        if old is not None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            st = old.stat()
+            # Never change owner or permissions on a previous release. Legacy
+            # writable assets are imported once as independent, read-only copies.
+            if st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o444:
+                tmp = dest.with_name(".link-" + uuid.uuid4().hex)
+                try:
+                    os.link(old, tmp, follow_symlinks=False)
+                except OSError as exc:
+                    if exc.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EPERM, errno.EMLINK, errno.ENOSYS):
+                        raise
+                else:
+                    os.replace(tmp, dest)
+                    shared += 1
+                    continue
+            if name not in fresh:
+                shutil.copyfile(old, dest)
+        if dest.stat().st_nlink != 1:
+            raise RuntimeError("Staged asset is not an independent file")
+        dest.chmod(0o444)
+    # Nginx needs directory traversal even when npm ran with a restrictive umask.
+    folder = staged / "assets"
+    folder.chmod(0o755)
+    for directory in folder.rglob("*"):
+        if directory.is_dir():
+            directory.chmod(0o755)
+    # Private inventory, outside the web root. No retention period is inferred
+    # from mtime: an older browser may still need an unfetched lazy chunk.
+    inventory = releases / ".asset-manifests"
+    if inventory.is_symlink():
+        raise RuntimeError("Unexpected inventory link")
+    inventory.mkdir(mode=0o700, exist_ok=True)
+    manifest = {"build": build, "original": sorted(fresh), "inherited": inherited,
+                "linked": shared, "created_at": int(time.time())}
+    tmp = inventory / (uuid.uuid4().hex + ".tmp")
+    with tmp.open("x", encoding="utf-8") as file:
+        json.dump(manifest, file, ensure_ascii=False)
+    os.replace(tmp, inventory / f"build-{build}.json")
+    print(f"[FAIPCO] Assets build={build} original={len(fresh)} inherited={len(inherited)} shared={shared}")
+
+
+def asset_report(project_root):
+    """Account for dist once and count shared blocks only once across releases."""
+    frontend = project_root / "frontend"
+    live = (frontend / "dist").resolve(strict=True)
+    releases = frontend / "releases"
+    seen = set()
+
+    def measure(root):
+        files = _assets(root)
+        logical = allocated = unique = 0
+        for path in files.values():
+            st = path.stat()
+            logical += st.st_size
+            key = st.st_dev, st.st_ino
+            if key not in seen:
+                seen.add(key)
+                unique += st.st_size
+                allocated += st.st_blocks * 512
+        return dict(release=root.name, files=len(files), logical_bytes=logical,
+                    additional_unique_bytes=unique, additional_allocated_bytes=allocated)
+
+    active = measure(live)
+    retained = []
+    if releases.is_dir():
+        for root in sorted(releases.iterdir()):
+            if (root.name.startswith(("build-", "legacy-")) and not root.is_symlink()
+                    and root.is_dir() and root.resolve() != live):
+                retained.append(measure(root))
+    all_rows = [active, *retained]
+    return {"live": active, "retained": retained, "unique_files": len(seen),
+            "total_allocated_bytes": sum(r["additional_allocated_bytes"] for r in all_rows),
+            "shared_logical_bytes": sum(r["logical_bytes"] - r["additional_unique_bytes"] for r in all_rows)}
+
+
 def activate(project_root: Path, staged_path: Path) -> str:
     frontend = project_root / "frontend"
     fd = os.open(frontend, os.O_RDONLY)
@@ -55,9 +175,13 @@ def _activate(frontend: Path, staged_path: Path) -> str:
     live = frontend / "dist"
     releases.mkdir(parents=True, exist_ok=True)
     staged = staged_path.resolve(strict=True)
-    if not staged.is_dir() or staged.parent != releases:
+    if (not staged.is_dir() or staged.parent != releases or staged_path.is_symlink()
+            or staged.name.startswith(("build-", "legacy-"))):
         raise RuntimeError("Staging path must be directly under frontend/releases")
     build = validate(staged)
+    final = releases / f"build-{build}"
+    if final.exists() or final.is_symlink() or staged == live.resolve():
+        raise RuntimeError(f"Duplicate release directory: {final}")
 
     # Preserve TWA digital asset links and legacy chunks that may still be used
     # by an open tab from an older release.  Never discard during activation.
@@ -72,20 +196,8 @@ def _activate(frontend: Path, staged_path: Path) -> str:
         old_well_known = live / ".well-known"
         if old_well_known.is_dir():
             shutil.copytree(old_well_known, staged / ".well-known", dirs_exist_ok=True)
-        old_assets = live / "assets"
-        if old_assets.is_dir():
-            new_assets = staged / "assets"
-            new_assets.mkdir(exist_ok=True)
-            for old_file in old_assets.iterdir():
-                if old_file.is_file() and not (new_assets / old_file.name).exists():
-                    # preserve metadata + don't replace Vite's new hashed chunks
-                    shutil.copy2(old_file, new_assets / old_file.name)
-
-    # Validate again after carryover and then publish to a permanent release.
+    _carry_assets(staged, live, build, releases)
     validate(staged)
-    final = releases / f"build-{build}"
-    if final.exists():
-        raise RuntimeError(f"Duplicate release directory: {final}")
     staged.rename(final)
     next_link = frontend / ".dist-next"
     if next_link.exists() or next_link.is_symlink():
@@ -109,6 +221,9 @@ def _activate(frontend: Path, staged_path: Path) -> str:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--asset-report":
+        print(json.dumps(asset_report(Path(sys.argv[2]).resolve()), indent=2))
+        sys.exit(0)
     if len(sys.argv) != 3:
         raise SystemExit("Usage: activate_frontend_release.py PROJECT_ROOT STAGING_DIR")
     build = activate(Path(sys.argv[1]).resolve(), Path(sys.argv[2]))

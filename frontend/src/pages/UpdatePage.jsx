@@ -116,7 +116,7 @@ function UpdateAdminPage() {
       }
       if (status.is_failed) {
         const stage = {
-          selection: "انتخاب نسخه", prerequisites: "آماده‌سازی پیش‌نیازها",
+          direct_ssl: "بررسی گواهی HTTPS", selection: "انتخاب نسخه", prerequisites: "آماده‌سازی پیش‌نیازها",
           frontend_build: "ساخت و بررسی رابط کاربری", checkout: "تطبیق سورس",
           backend_setup: "آماده‌سازی بک‌اند", schema_check: "بررسی نسخه دیتابیس",
           migration: "ارتقای دیتابیس", metadata: "ثبت نسخه", services: "راه‌اندازی سرویس‌ها",
@@ -246,6 +246,11 @@ function UpdateAdminPage() {
       {/* کارت اعمال آپدیت؛ فقط وقتی نسخه‌ی جدید وجود دارد */}
       {checkResult?.has_update && (
         <Card variant="outlined" sx={{ p: 3, borderRadius: 3 }}>
+          {updateLog.includes("[FAIPCO-TLS] RENEWAL_FAILED") && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              تمدید گواهی HTTPS انجام نشد. گواهی فعلی هنوز معتبر است. پیش از انقضا، وضعیت تمدید خودکار را بررسی کنید.
+            </Alert>
+          )}
           {updateResult?.success && (
             <Alert severity="success" sx={{ mb: 2 }}>
               {updateResult.message} — اکنون صفحه به‌طور خودکار بازخوانی می‌شود.

@@ -78,3 +78,80 @@ def test_activation_preserves_unexpired_force_command(tmp_path):
         worker.write(f"\n{marker}\n")
     module.activate(tmp_path, stage)
     assert marker in (live / "sw.js").read_text()
+
+
+def test_three_releases_preserve_lazy_assets_without_duplicate_blocks(tmp_path):
+    frontend = tmp_path / "frontend"
+    releases = frontend / "releases"
+    live = frontend / "dist"
+    for label in "abc":
+        staged = releases / (".staging-" + label)
+        make_release(staged, label)
+        (staged / "assets" / f"lazy-{label}.js").write_text(label)
+        module.activate(tmp_path, staged)
+    first = releases / "build-a"
+    assert (live / "assets/lazy-a.js").read_text() == "a"
+    assert (first / "assets/lazy-a.js").samefile(live / "assets/lazy-a.js")
+    assert (first / "assets/index.js").samefile(live / "assets/index.js")
+    assert not (first / "sw.js").samefile(live / "sw.js")
+    assert not (live / "assets/index.js").stat().st_mode & 0o222
+    report = module.asset_report(tmp_path)
+    assert report["live"]["files"] == 4 and len(report["retained"]) == 2
+    assert report["unique_files"] == 4 and report["shared_logical_bytes"] > 0
+    manifest = json.loads((releases / ".asset-manifests/build-c.json").read_text())
+    assert manifest["inherited"] == ["lazy-a.js", "lazy-b.js"]
+    assert manifest["original"] == ["index.js", "lazy-c.js"]
+    assert not (live / ".asset-manifests").exists()
+    assert not (first / "assets/lazy-c.js").exists()
+
+
+def test_legacy_writable_assets_are_isolated_and_link_fallback_works(tmp_path, monkeypatch):
+    frontend = tmp_path / "frontend"
+    live = frontend / "dist"
+    releases = frontend / "releases"
+    make_release(live, "legacy")
+    (live / "assets/nested").mkdir()
+    (live / "assets/nested/old.js").write_text("legacy")
+    stage = releases / ".staging-1"
+    make_release(stage, "first")
+    module.activate(tmp_path, stage)
+    previous = next(releases.glob("legacy-*"))
+    assert not (previous / "assets/nested/old.js").samefile(live / "assets/nested/old.js")
+    (previous / "assets/nested/old.js").write_text("changed")
+    def no_link(*args, **kwargs):
+        raise OSError(module.errno.EXDEV, "separate mount")
+    monkeypatch.setattr(module.os, "link", no_link)
+    stage = releases / ".staging-2"
+    make_release(stage, "second")
+    module.activate(tmp_path, stage)
+    assert (live / "assets/nested/old.js").read_text() == "legacy"
+    assert not (releases / "build-first/assets/index.js").samefile(live / "assets/index.js")
+
+
+@pytest.mark.parametrize("case", ["collision", "symlink", "duplicate", "switch"])
+def test_failed_asset_activation_keeps_active_release(tmp_path, case, monkeypatch):
+    frontend = tmp_path / "frontend"
+    releases = frontend / "releases"
+    live = frontend / "dist"
+    stage = releases / ".staging-1"
+    make_release(stage, "a")
+    module.activate(tmp_path, stage)
+    previous = live.resolve()
+    stage = releases / ".staging-2"
+    make_release(stage, "a" if case == "duplicate" else "b")
+    if case == "collision":
+        (stage / "assets/index.js").write_text("unrelated bytes")
+    if case == "symlink":
+        (stage / "assets/link").symlink_to(stage / "version.json")
+    if case == "switch":
+        replace = module.os.replace
+        def fail_switch(src, dest):
+            if dest == live:
+                raise OSError("switch rejected")
+            return replace(src, dest)
+        monkeypatch.setattr(module.os, "replace", fail_switch)
+    with pytest.raises((OSError, RuntimeError)):
+        module.activate(tmp_path, stage)
+    assert live.resolve() == previous
+    assert (live / "assets/index.js").read_text() == "console.log('ok')"
+    assert not (live / "assets/link").exists()

@@ -606,6 +606,17 @@ run_migrations() {
   deactivate
 }
 
+own_frontend_shell() {
+  # Only the shell and runtime-generated branding need the service owner.
+  # Never recursively chown immutable assets shared with earlier releases.
+  local dir="$1" entry
+  chown www-data:www-data "$dir"
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [[ -e "$entry" && "$entry" != "$dir/assets" ]] || continue
+    chown -Rh www-data:www-data "$entry"
+  done
+}
+
 build_frontend() {
   log "Installing frontend dependencies..."
   DEPLOY_PHASE=frontend_build
@@ -636,8 +647,11 @@ EOF
     return 1
   fi
   STAGED_BUILD="$(cd "$source/scripts" && python3 -c 'from pathlib import Path; import sys
-from activate_frontend_release import validate
-print(validate(Path(sys.argv[1])))' "$FRONTEND_STAGED_DIST")"
+from activate_frontend_release import validate, check_assets
+stage = Path(sys.argv[1])
+build = validate(stage)
+check_assets(stage, Path(sys.argv[2]))
+print(build)' "$FRONTEND_STAGED_DIST" "$INSTALL_DIR/frontend/dist")"
   log "validated_build=$STAGED_BUILD"
   cd "$INSTALL_DIR"
   if [[ -n "$BUILD_SOURCE" ]]; then
@@ -645,7 +659,7 @@ print(validate(Path(sys.argv[1])))' "$FRONTEND_STAGED_DIST")"
     BUILD_SOURCE=""
   fi
   # Do NOT switch here: keep the current site intact through the remaining steps.
-  chown -R www-data:www-data "$FRONTEND_STAGED_DIST" 2>/dev/null || true
+  own_frontend_shell "$FRONTEND_STAGED_DIST"
 }
 
 verify_checkout() {
@@ -708,7 +722,7 @@ publish_frontend_release() {
   FRONTEND_STAGED_DIST=""
   # The backend edits index.html and assetlinks.json later from its www-data
   # account. The activation script may have copied files as root.
-  chown -R www-data:www-data "$(readlink -f "$INSTALL_DIR/frontend/dist")" 2>/dev/null || true
+  own_frontend_shell "$(readlink -f "$INSTALL_DIR/frontend/dist")"
 
   # Brand settings + Android TWA fingerprints are written into the new live
   # release after switching; backend startup earlier saw the previous release.
@@ -751,7 +765,9 @@ StateDirectoryMode=0700
 WantedBy=multi-user.target
 EOF
 
-  chown -R www-data:www-data "$INSTALL_DIR"
+  # Published releases have their own permissions; leave their shared files intact.
+  find "$INSTALL_DIR" -path "$INSTALL_DIR/frontend/releases" -prune -o \
+    -exec chown -h www-data:www-data {} +
   verify_private_storage
 
   # اجازه محدود و دقیق (فقط همین دو دستور ثابت، بدون رمز) به www-data
@@ -844,9 +860,51 @@ request_ssl_certificate() (
   fi
   /usr/bin/certbot certonly --webroot -w "$ACME_ROOT" -d "$DOMAIN" \
     --cert-name "faipco-$DOMAIN" --agree-tos --non-interactive \
-    --register-unsafely-without-email --keep-until-expiring
+    --register-unsafely-without-email --keep-until-expiring || return 1
   [[ -s "$cert_dir/fullchain.pem" && -s "$cert_dir/privkey.pem" ]]
 )
+
+verify_current_tls() {
+  # Only an already configured, unchanged direct HTTPS site qualifies.
+  [[ -s "$INSTALL_DIR/backend/.env" && -s "$SSL_STATE" &&
+     "$(cat "$SSL_STATE")" == "$DOMAIN" &&
+     -s "$cert_dir/fullchain.pem" && -s "$cert_dir/privkey.pem" ]] || return 1
+  python3 - "$DOMAIN" "$cert_dir" <<'PYTLS'
+import socket
+import ssl
+import sys
+from pathlib import Path
+
+domain, folder = sys.argv[1], Path(sys.argv[2])
+chain = folder / "fullchain.pem"
+try:
+    # Nginx must also be able to reload with the current on-disk key.
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(chain, folder / "privkey.pem", password=lambda: b"")
+    pem = chain.read_text(encoding="ascii").split("-----END CERTIFICATE-----", 1)[0]
+    leaf = ssl.PEM_cert_to_DER_cert(pem + "-----END CERTIFICATE-----")
+    client = ssl.create_default_context()
+    with socket.create_connection(("127.0.0.1", 443), timeout=5) as raw:
+        with client.wrap_socket(raw, server_hostname=domain) as conn:
+            if leaf != conn.getpeercert(binary_form=True):
+                sys.exit("TLS certificate on disk differs from the active certificate")
+            print("[FAIPCO-DEPLOY] tls_current_verified expires=" + conn.getpeercert()["notAfter"])
+except (OSError, ValueError, KeyError) as exc:
+    sys.exit("TLS verification failed: " + type(exc).__name__)
+PYTLS
+}
+
+ensure_ssl_certificate() {
+  if [[ -s "$cert_dir/fullchain.pem" && -s "$cert_dir/privkey.pem" &&
+        -s "$INSTALL_DIR/backend/.env" && -s "$SSL_STATE" && "$(cat "$SSL_STATE")" == "$DOMAIN" ]]; then
+    if ! request_ssl_certificate; then
+      verify_current_tls || { err "Renewal failed; current HTTPS could not be verified"; return 1; }
+      warn "[FAIPCO-TLS] RENEWAL_FAILED: continuing with verified existing certificate. Check certbot.timer and renew before expiry."
+    fi
+  else
+    request_ssl_certificate
+  fi
+}
 
 prepare_direct_ssl() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot
@@ -854,7 +912,7 @@ prepare_direct_ssl() {
   ufw allow 80/tcp
   ufw allow 443/tcp
   local cert_dir="/etc/letsencrypt/live/faipco-$DOMAIN"
-  request_ssl_certificate
+  ensure_ssl_certificate
   install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
   cat > /etc/letsencrypt/renewal-hooks/deploy/faipco-reload-nginx <<'HOOK'
 #!/bin/sh
@@ -1396,7 +1454,11 @@ PYACTIVE
   stage "Step 1 - Installing prerequisites"
   ensure_swap
   install_prerequisites
-  if [[ "$DIRECT_SSL" == true ]]; then prepare_direct_ssl; fi
+  if [[ "$DIRECT_SSL" == true ]]; then
+    DEPLOY_PHASE=direct_ssl
+    prepare_direct_ssl
+    DEPLOY_PHASE=prerequisites
+  fi
   install_nodejs
 
   # On a normal upgrade use the existing public key. Older bootstrap scripts
