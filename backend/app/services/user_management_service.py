@@ -14,7 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
-from app.core.site_access import all_site_ids, covers_all_sites, get_sites_with_permission_prefix
+from app.core.site_access import all_site_ids, get_sites_with_permission_prefix
 from app.models.employee import Department, Employee
 from app.models.site import Site
 from app.models.site_transfer import SiteTransfer
@@ -172,7 +172,7 @@ class UserManagementService:
         """
         مجموعه‌ی مجوزهای مستقیم کاربر را با grants جایگزین می‌کند (هر مورد: permission_id و site_ids یا None = همه).
         - غیر-superuser: هر مجوز **تازه** باید برای همان محدوده در اختیار خودش باشد (_check_grantable_codes)؛ مجوز
-          «همه‌ی سایت‌ها» فقط اگر فراخوان آن را سراسری دارد. allowed_site_ids (سایت‌های users.manage فراخوان؛ None =
+          تغییر مجوز سراسری فقط برای مدیر ارشد است. allowed_site_ids (سایت‌های users.manage فراخوان؛ None =
           همه): ردیف‌های خارج از اختیار فراخوان (سایت دیگر یا سراسری) اگر از قبل وجود دارند دست‌نخورده می‌مانند — چه
           در درخواست تکرار شوند چه نه — و نمی‌شود ردیف تازه‌ای برایشان ساخت. ردیف موجودی که فراخوان خودش آن مجوز را
           ندارد هم بررسی نمی‌شود (فقط ردیف‌های تازه).
@@ -195,19 +195,34 @@ class UserManagementService:
         for row in result.scalars().all():
             existing.setdefault((row.permission_id, row.site_id), []).append(row)
 
+        if len(permission_ids) != len(grants):
+            raise ValueError("برای هر مجوز فقط یک محدوده ارسال کنید")
+        global_ids = {pid for pid, sid in existing if sid is None}
+
         def in_scope(site_id: int | None) -> bool:
-            return allowed_site_ids is None or (site_id is not None and site_id in allowed_site_ids)
+            if site_id is None:
+                return granted_by.is_superuser
+            return allowed_site_ids is None or site_id in allowed_site_ids
 
         wanted: set[tuple[int, int | None]] = set()
         for g in grants:
             if g.site_ids is None:
+                # A legacy global row may be echoed, but never silently created.
+                if not granted_by.is_superuser and (g.include_future_sites or g.permission_id not in global_ids):
+                    raise RolePrivilegeError("فقط مدیر ارشد می‌تواند به سایت‌های آینده دسترسی بدهد")
+                if g.permission_id not in global_ids and not g.include_future_sites:
+                    raise ValueError("اعطای دسترسی به سایت‌های آینده باید صریح باشد")
+                if g.permission_id in global_ids:
+                    wanted.update(key for key in existing if key[0] == g.permission_id)
+                    continue
                 site_ids: set[int | None] = {None}
             else:
+                if g.permission_id in global_ids and not granted_by.is_superuser:
+                    raise RolePrivilegeError("فقط مدیر ارشد می‌تواند مجوز سراسری را تغییر دهد")
                 bad = set(g.site_ids) - every_site
                 if bad:
                     raise ValueError("سایت نامعتبر: " + "، ".join(str(i) for i in sorted(bad)))
-                # انتخاب همه‌ی سایت‌های موجود = «همه‌ی سایت‌ها» (یک ردیف سراسری؛ سایت‌های آینده را هم می‌گیرد)
-                site_ids = {None} if covers_all_sites(set(g.site_ids), every_site) else set(g.site_ids)
+                site_ids = set(g.site_ids)
             for s in site_ids:
                 key = (g.permission_id, s)
                 if key in existing and not in_scope(s):
@@ -218,9 +233,6 @@ class UserManagementService:
         new_keys = wanted - set(existing)
         # جلوگیری از ارتقای سطح دسترسی: هر مجوز تازه برای محدوده‌اش باید در اختیار فراخوان باشد
         if not granted_by.is_superuser and new_keys:
-            global_codes = {codes_by_id[pid] for pid, s in new_keys if s is None}
-            if global_codes:
-                await self._check_grantable_codes(granted_by, global_codes, None)
             by_site: dict[int, set[str]] = {}
             for pid, s in new_keys:
                 if s is not None:
@@ -229,10 +241,9 @@ class UserManagementService:
                 await self._check_grantable_codes(granted_by, codes, [site_id])
 
         for key, rows in existing.items():
-            if key in wanted:
-                for extra in rows[1:]:
-                    await self.db.delete(extra)  # ردیف تکراری (دو درخواست هم‌زمان قدیمی)
-            elif in_scope(key[1]):
+            if key[0] in global_ids and not granted_by.is_superuser:
+                continue
+            if key not in wanted and in_scope(key[1]):
                 for row in rows:
                     await self.db.delete(row)
         for key in new_keys:
@@ -255,35 +266,32 @@ class UserManagementService:
         result = await self.db.execute(select(UserRole).where(UserRole.user_id == user_id))
         return list(result.scalars().all())
 
-    async def assign_role(self, user_id: int, payload: AssignRoleIn) -> list[UserRole]:
-        """
-        نقش payload.role_id را برای هر سایت در payload.site_ids به کاربر می‌دهد (یک ردیف به ازای هر سایت).
-        سایت‌هایی که از قبل همین انتصاب را دارند نادیده گرفته می‌شوند. خروجی: انتصاب‌های تازه‌ساخته‌شده.
-        خطا: ValueError برای نقش superadmin.
-        """
-        role = await self.db.get(Role, payload.role_id)
-        if role is not None and role.name == "superadmin":
-            # نقش superadmin هرگز از طریق UI/API قابل انتصاب نیست — فقط کاربر
-            # «admin» که هنگام نصب ساخته می‌شود این دسترسی را دارد.
+    async def assign_role(self, user_id: int, payload: AssignRoleIn, *, caller: User) -> list[UserRole]:
+        """Finite grants keep their explicit sites. Serialize NULL inserts on the role row."""
+        if payload.include_future_sites and not caller.is_superuser:
+            raise RolePrivilegeError("فقط مدیر ارشد می‌تواند نقش را به سایت‌های آینده اختصاص دهد")
+        role = await self.db.scalar(select(Role).where(Role.id == payload.role_id)
+                                    .with_for_update().execution_options(populate_existing=True))
+        if role is None:
+            raise ValueError("نقش پیدا نشد")
+        if role.name == "superadmin":
             raise ValueError("نقش superadmin را نمی‌توان از این طریق اختصاص داد")
-
-        # سایت‌هایی از فهرست که از قبل همین انتصاب را دارند (بی‌صدا نادیده گرفته می‌شوند، نه خطای
-        # Unique Constraint) تا ارسال دوباره‌ی فهرست سایت‌ها بی‌خطر باشد
+        if not await self.db.get(User, user_id):
+            raise ValueError("کاربر پیدا نشد")
+        if payload.site_ids and not set(payload.site_ids) <= await all_site_ids(self.db):
+            raise ValueError("سایت نامعتبر است")
+        if not caller.is_superuser:
+            await self.assert_can_grant_role(caller, role.id, payload.site_ids)
         existing_result = await self.db.execute(
-            select(UserRole.site_id).where(
-                UserRole.user_id == user_id,
-                UserRole.role_id == payload.role_id,
-                UserRole.site_id.in_(payload.site_ids),
-            )
+            select(UserRole.site_id).where(UserRole.user_id == user_id, UserRole.role_id == role.id)
         )
-        already_assigned = {row[0] for row in existing_result.all()}
-
-        # ساخت یک ردیف UserRole برای هر سایت جدید
+        already_assigned = set(existing_result.scalars())
+        sites = [None] if payload.include_future_sites else dict.fromkeys(payload.site_ids)
         created: list[UserRole] = []
-        for site_id in payload.site_ids:
+        for site_id in sites:
             if site_id in already_assigned:
                 continue
-            user_role = UserRole(user_id=user_id, role_id=payload.role_id, site_id=site_id)
+            user_role = UserRole(user_id=user_id, role_id=role.id, site_id=site_id)
             self.db.add(user_role)
             created.append(user_role)
 
@@ -718,6 +726,12 @@ class UserManagementService:
         if role.permissions and not payload.permission_ids and not payload.confirm_clear:
             raise ValueError("حذف همهٔ مجوزها نیاز به تأیید دارد")
         requested = set(payload.permission_ids)
+        # A new permission on a globally assigned role is itself a future-site grant.
+        if (requested - {rp.permission_id for rp in role.permissions}
+                and not (caller and caller.is_superuser)
+                and await self.db.scalar(select(UserRole.id).where(
+                    UserRole.role_id == role_id, UserRole.site_id.is_(None)).limit(1)) is not None):
+            raise RolePrivilegeError("این نقش برای سایت‌های آینده هم واگذار شده است. فقط مدیر ارشد می‌تواند مجوز اضافه کند")
         if requested:
             valid = set(await self.db.scalars(select(Permission.id).where(Permission.id.in_(requested))))
             if requested != valid:

@@ -23,6 +23,7 @@ import { assignRoleToEmployee, fetchEmployeeRoles, fetchSupervisedDepartments } 
 import { fetchRoles, removeRoleAssignment } from "../api/users";
 import { assignDepartmentSupervisor, fetchDepartments } from "../api/departments";
 import { roleDisplayName } from "../utils/roleLabels";
+import { useAuth } from "../context/AuthContext";
 import DirectPermissionsTab from "./DirectPermissionsTab";
 
 /**
@@ -31,7 +32,7 @@ import DirectPermissionsTab from "./DirectPermissionsTab";
  * خروجی: Dialog با دو تب: «نقش‌ها و سرپرستی» (فهرست نقش‌های فعلی با امکان حذف، فرم اختصاص نقش جدید برای یک یا
  * چند سایت، چک‌باکس واحدهای سازمانی برای سرپرستی) و «مجوزهای مستقیم» (DirectPermissionsTab؛ Migration 106).
  */
-// مقدار ویژه‌ی گزینه‌ی «همه‌ی سایت‌ها» در انتخاب چندگانه (شناسه‌ی سایت‌ها عددی‌اند و تداخلی ندارد)
+// مقدار ویژه‌ی گزینه‌ی «همهٔ سایت‌های فعلی» در انتخاب چندگانه (شناسه‌ی سایت‌ها عددی‌اند و تداخلی ندارد)
 const ALL_SITES = "__all__";
 
 export default function AssignAccessDialog(props) {
@@ -40,6 +41,10 @@ export default function AssignAccessDialog(props) {
 }
 
 function EmployeeAccess({ employee, sites, allSites, onClose }) {
+  const { user } = useAuth();
+  const canGrantFuture = user?.is_superuser === true;
+  const [future, setFuture] = useState(false);
+  const [assigning, setAssigning] = useState(false);
   const [roles, setRoles] = useState([]); // همه‌ی نقش‌های تعریف‌شده
   const [employeeRoles, setEmployeeRoles] = useState([]); // انتصاب‌های نقش این پرسنل (هر ردیف: role_id + site_id)
   const [allDepartments, setAllDepartments] = useState([]);
@@ -78,15 +83,22 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
     return found ? roleDisplayName(found.name) : id;
   };
 
-  // اختصاص نقش انتخاب‌شده برای همه‌ی سایت‌های انتخابی؛ سایت‌هایی که از قبل این نقش را داشتند شمرده و گزارش می‌شوند
+  // اختصاص نقش انتخاب‌شده برای سایت‌های انتخابی؛ سایت‌هایی که از قبل این نقش را داشتند شمرده و گزارش می‌شوند
   async function handleAssignRole() {
+    if (assigning || !roleToAssign || (future ? !canGrantFuture : !sitesForRole.length)) return;
+    setAssigning(true);
     setError("");
     setSuccess("");
     try {
-      const created = await assignRoleToEmployee(employee.id, roleToAssign, sitesForRole);
+      const created = await assignRoleToEmployee(employee.id, roleToAssign, future ? [] : sitesForRole, future);
       setEmployeeRoles(await fetchEmployeeRoles(employee.id));
       setRoleToAssign("");
       setSitesForRole([]);
+      setFuture(false);
+      if (future) {
+        setSuccess(created.length ? "نقش به همهٔ سایت‌های فعلی و آینده اختصاص یافت." : "این نقش از قبل سراسری بود.");
+        return;
+      }
       const skipped = sitesForRole.length - created.length;
       setSuccess(
         skipped > 0
@@ -95,6 +107,8 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
       );
     } catch (err) {
       setError(err.response?.data?.detail || "انتصاب نقش با خطا مواجه شد.");
+    } finally {
+      setAssigning(false);
     }
   }
 
@@ -136,7 +150,7 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
       <DialogContent sx={{ display: tab === 0 ? "flex" : "none", flexDirection: "column", gap: 2, pt: 1 }}>
         {load === "failed" ? <Alert severity="error" action={<Button onClick={() => setRetry(n => n + 1)}>تلاش دوباره</Button>}>
           دریافت دسترسی‌های پرسنل ناموفق بود.</Alert> : load === "loading" ? <CircularProgress size={24} /> : <>
-        {/* نقش‌های سازمانی فعلی؛ انتصاب بدون site_id به‌صورت «سراسری — قدیمی» نمایش داده می‌شود */}
+        {/* نقش‌های سازمانی فعلی؛ انتصاب بدون site_id به‌صورت «همهٔ سایت‌های فعلی و آینده» نمایش داده می‌شود */}
         <Stack spacing={1}>
           <Typography variant="subtitle2" fontWeight={700}>
             نقش سازمانی
@@ -156,7 +170,7 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
             >
               <Chip
                 size="small"
-                label={`${roleLabel(ur.role_id)}${ur.site_id ? ` — ${siteLabel(ur.site_id)}` : " (سراسری — قدیمی)"}`}
+                label={`${roleLabel(ur.role_id)}${ur.site_id ? ` — ${siteLabel(ur.site_id)}` : " (همهٔ سایت‌های فعلی و آینده)"}`}
               />
               <Button size="small" color="error" onClick={() => handleRemoveRole(ur.id)}>
                 <DeleteOutlineIcon fontSize="small" />
@@ -170,8 +184,10 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
           select
           size="small"
           label="اختصاص نقش جدید"
+          disabled={assigning}
           value={roleToAssign}
           onChange={(e) => {
+            setFuture(false);
             setRoleToAssign(e.target.value);
             setSitesForRole([]);
           }}
@@ -183,18 +199,26 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
           ))}
         </TextField>
 
-        {/* انتخاب چندگانه‌ی سایت‌ها برای نقش انتخاب‌شده (برای همه‌ی نقش‌ها اجباری است)؛
-            هر سایت یک ردیف انتصاب جدا در Backend می‌سازد ولی همه در یک اقدام ثبت می‌شوند. */}
-        {roleToAssign && (
+        {roleToAssign && canGrantFuture && (
+          <FormControlLabel
+            label="همهٔ سایت‌های فعلی و آینده"
+            control={<Checkbox checked={future} disabled={assigning} onChange={e => {
+              setFuture(e.target.checked);
+              setSitesForRole([]);
+            }} />}
+          />
+        )}
+        {roleToAssign && !future && (
           <TextField
             select
             size="small"
             label="این نقش برای کدام سایت‌هاست؟"
+            disabled={assigning}
             value={sitesForRole}
             onChange={(e) => {
               const { value } = e.target;
               const next = typeof value === "string" ? value.split(",") : value;
-              // گزینه‌ی «همه‌ی سایت‌ها»: اگر همه انتخاب‌اند همه برداشته می‌شوند، وگرنه همه انتخاب می‌شوند
+              // گزینه‌ی «همهٔ سایت‌های فعلی»: اگر همه انتخاب‌اند همه برداشته می‌شوند، وگرنه همه انتخاب می‌شوند
               if (next.includes(ALL_SITES)) {
                 const allSelected = sites.every((s) => sitesForRole.includes(s.id));
                 setSitesForRole(allSelected ? [] : sites.map((s) => s.id));
@@ -203,19 +227,19 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
               setSitesForRole(next);
             }}
             required
-            helperText="برای دسترسی در همه‌جا «همه‌ی سایت‌ها» را بزنید؛ سایت‌هایی که بعداً ساخته شوند خودکار اضافه نمی‌شوند."
+            helperText="این انتخاب فقط برای سایت‌های مشخص‌شده است. سایت‌های جدید خودکار اضافه نمی‌شوند."
             SelectProps={{
               multiple: true,
               renderValue: (selected) =>
                 sites.length > 1 && sites.every((s) => selected.includes(s.id))
-                  ? "همه‌ی سایت‌ها"
+                  ? "همهٔ سایت‌های فعلی"
                   : selected.map((id) => siteLabel(id)).join("، "),
             }}
           >
-            {/* انتخاب/برداشتن یک‌جای همه‌ی سایت‌ها */}
+            {/* انتخاب/برداشتن یک‌جای همهٔ سایت‌های فعلی */}
             <MenuItem value={ALL_SITES}>
               <Checkbox size="small" checked={sites.length > 0 && sites.every((s) => sitesForRole.includes(s.id))} />
-              <b>همه‌ی سایت‌ها</b>
+              <b>همهٔ سایت‌های فعلی</b>
             </MenuItem>
             {sites.map((s) => (
               <MenuItem key={s.id} value={s.id}>
@@ -232,7 +256,7 @@ function EmployeeAccess({ employee, sites, allSites, onClose }) {
         <Button
           variant="outlined"
           size="small"
-          disabled={!roleToAssign || sitesForRole.length === 0}
+          disabled={assigning || !roleToAssign || (future ? !canGrantFuture : sitesForRole.length === 0)}
           onClick={handleAssignRole}
         >
           اختصاص این نقش

@@ -3,7 +3,7 @@ Schemaهای Pydantic برای مدیریت کاربران، نقش‌ها و ا
 """
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class RoleOut(BaseModel):
@@ -61,7 +61,14 @@ class AssignRoleIn(BaseModel):
     role_id: int
     # یک انتصاب می‌تواند چند سایت را پوشش دهد؛ برای هر سایت یک ردیف جدا در user_roles ساخته می‌شود
     # (Unique Constraint روی user_id+role_id+site_id)
-    site_ids: list[int] = Field(min_length=1)
+    site_ids: list[int]
+    include_future_sites: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if bool(self.site_ids) == self.include_future_sites:
+            raise ValueError("یا سایت‌های فعلی را مشخص کنید یا همهٔ سایت‌های فعلی و آینده را انتخاب کنید")
+        return self
 
 
 class BulkAssignRoleIn(BaseModel):
@@ -126,7 +133,14 @@ class AccessOverviewEntry(BaseModel):
 class DirectPermissionGrantIn(BaseModel):
     """یک مجوز مستقیم در بدنه‌ی PUT /employees/{id}/permissions: site_ids=None یعنی همه‌ی سایت‌ها."""
     permission_id: int
-    site_ids: list[int] | None = None
+    site_ids: list[int] | None = Field(min_length=1)
+    include_future_sites: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.include_future_sites and self.site_ids is not None:
+            raise ValueError("برای اعطای سراسری، فهرست سایت‌های جداگانه ارسال نکنید")
+        return self
 
 
 class DirectPermissionsIn(BaseModel):

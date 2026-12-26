@@ -756,6 +756,8 @@ async def assign_role_to_employee(
     if employee is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="پرسنل یافت نشد")
 
+    if payload.include_future_sites and not current_user.is_superuser:
+        raise HTTPException(403, "فقط مدیر ارشد می‌تواند به سایت‌های آینده دسترسی بدهد")
     service = UserManagementService(db)
     # ایزوله‌سازی چندسایتی: require_permission فقط بررسی می‌کند کاربر «جایی» این مجوز را دارد؛
     # اینجا بررسی می‌شود که سایت همین پرسنل هم جزو سایت‌های تحت مجوز users.manage کاربر باشد.
@@ -783,11 +785,13 @@ async def assign_role_to_employee(
 
     # اگر این پرسنل هنوز حساب کاربری نداشته باشد، همین‌جا ساخته می‌شود
     # (دقیقاً همان User که بعداً با ورود کد پرسنلی/کد ملی خودش هم استفاده خواهد شد)
-    user = await UserRepository(db).get_or_create_employee_user(employee)
+    user = await UserRepository(db).get_or_create_employee_user(employee, commit=False)
     if user.id == current_user.id and not current_user.is_superuser:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="نمی‌توانید به حساب خودتان نقش اختصاص دهید")
     try:
-        return await service.assign_role(user.id, payload)
+        return await service.assign_role(user.id, payload, caller=current_user)
+    except RolePrivilegeError as e:
+        raise HTTPException(403, str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

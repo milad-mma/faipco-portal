@@ -89,10 +89,11 @@ export async function fetchEmployeeRoles(employeeId) {
 }
 
 // POST /employees/{id}/roles؛ انتصاب یک نقش در سایت‌های داده‌شده؛ خروجی: انتصاب‌های تازه ساخته‌شده
-export async function assignRoleToEmployee(employeeId, roleId, siteIds) {
+export async function assignRoleToEmployee(employeeId, roleId, siteIds, includeFuture = false) {
   const { data } = await apiClient.post(`/employees/${employeeId}/roles`, {
     role_id: roleId,
     site_ids: siteIds,
+    include_future_sites: includeFuture,
   });
   return data; // فهرست انتصاب‌های واقعاً تازه‌ساخته‌شده (سایت‌هایی که از قبل داشت، نادیده گرفته می‌شوند)
 }

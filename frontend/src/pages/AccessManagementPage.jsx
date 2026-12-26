@@ -263,7 +263,7 @@ export default function AccessManagementPage() {
                                 roleDisplayName(r.role_name) +
                                 (r.site_name
                                   ? ` — ${r.site_name}`
-                                  : " (سراسری)")
+                                  : " (همهٔ سایت‌های فعلی و آینده)")
                               }
                             />
                           ))}
@@ -295,7 +295,7 @@ export default function AccessManagementPage() {
                                   p.code +
                                   (p.site_name
                                     ? ` — ${p.site_name}`
-                                    : " (همه‌ی سایت‌ها)")
+                                    : " (همهٔ سایت‌های فعلی و آینده)")
                                 }
                               />
                             </Tooltip>

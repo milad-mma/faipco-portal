@@ -161,6 +161,8 @@ async def assign_role(
     دسترسی: users.manage؛ غیر superuser فقط برای کاربران و سایت‌های تحت اختیار خود.
     خطاها: 404 (کاربر یافت نشد)، 403 (خارج از سایت‌های مجاز، انتصاب به خود، یا نقشی با مجوز فراتر از فراخوان)، 400 (داده‌ی نامعتبر).
     """
+    if payload.include_future_sites and not current_user.is_superuser:
+        raise HTTPException(403, "فقط مدیر ارشد می‌تواند به سایت‌های آینده دسترسی بدهد")
     service = UserManagementService(db)
     # محدودیت چندسایتی (مشابه /employees/{id}/roles): کاربر هدف و سایت‌های درخواستی باید در اختیار فراخواننده باشند
     if not current_user.is_superuser:
@@ -193,7 +195,9 @@ async def assign_role(
                 )
 
     try:
-        return await service.assign_role(user_id, payload)
+        return await service.assign_role(user_id, payload, caller=current_user)
+    except RolePrivilegeError as e:
+        raise HTTPException(403, str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

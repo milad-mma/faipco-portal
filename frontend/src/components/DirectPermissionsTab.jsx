@@ -1,17 +1,5 @@
-/**
- * تب «مجوزهای مستقیم» دیالوگ دسترسی پرسنل (Migration 106؛ docs/rbac.md).
- *
- * جدول ماتریسی: هر مجوز یک ردیف، هر سایت یک ستون چک‌باکس (+ ستون «همه‌ی سایت‌ها» برای مدیر نامحدود). حالت درختی حفظ
- * شده: مجوزها با پیشوند کد گروه‌بندی می‌شوند و ردیف گروه (باز/بسته) برای هر ستون یک چک‌باکس «همه‌ی مجوزهای گروه» دارد.
- * - تیک «همه‌ی سایت‌ها» = مجوز برای همه‌ی سایت‌ها و سایت‌های آینده (همه‌ی ستون‌ها تیک می‌خورند)؛ برداشتن یک سایت از آن،
- *   مجوز را به بقیه‌ی سایت‌ها محدود می‌کند؛ برداشتن «همه» کل مجوز را برمی‌دارد.
- * - مجوزی که از نقش می‌رسد در همان خانه خاکستری (تیک‌خورده و غیرفعال) با توضیح «از نقش …» نشان داده می‌شود.
- * - فیلتر «فقط مجوزهای مستقیم» و جست‌وجو. تغییرات تا زدن «ذخیره» فقط در صفحه‌اند (PUT یک‌جا: مجموعه‌ی کامل).
- *
- * مدیر سایتی (users.manage فقط برای بعضی سایت‌ها): فقط ستون سایت‌های خودش؛ ستون «همه» ندارد؛ ردیف‌های خارج از اختیارش
- * (سایت دیگر یا سراسری از superuser) فقط نمایش داده می‌شوند و سرور دست‌نخورده نگهشان می‌دارد.
- * ورودی: employee، sites (سایت‌های در اختیار بیننده)، allSites. خروجی: Box محتوای تب.
- */
+/** مجوز مستقیم، انتخاب سایت‌های فعلی و اعطای صریح سراسری توسط مدیر ارشد. */
+import { useAuth } from "../context/AuthContext";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   Alert,
@@ -42,18 +30,21 @@ import {
 import { fetchPermissions } from "../api/users";
 import { roleDisplayName } from "../utils/roleLabels";
 
-const ALL = "all"; // کلید ستون «همه‌ی سایت‌ها»
+const ALL = "future";
+const CURRENT = "current";
 
 // آیا مجوز مستقیم (null = همه، آرایه = سایت‌ها، undefined = ندارد) شامل این ستون است؟
-function covers(grant, column) {
+function covers(grant, column, siteIds) {
   if (grant === undefined) return false;
   if (column === ALL) return grant === null;
+  if (column === CURRENT) return siteIds.length > 0 && (grant === null || siteIds.every(id => grant.includes(id)));
   return grant === null || grant.includes(column);
 }
 
 // وضعیت جدید یک مجوز بعد از تیک/برداشتن یک ستون. siteIds = همه‌ی سایت‌های ستون‌دار (برای شکستن «همه»)
 function applyColumn(grant, column, on, siteIds) {
-  if (column === ALL) return on ? null : undefined;
+  if (column === ALL) return on ? null : (siteIds.length ? [...siteIds] : undefined);
+  if (column === CURRENT) return grant === null ? null : (on ? [...siteIds] : undefined);
   if (on) {
     if (grant === null) return null;
     const list = [...(grant || [])];
@@ -66,6 +57,8 @@ function applyColumn(grant, column, on, siteIds) {
 }
 
 export default function DirectPermissionsTab({ employee, sites, allSites }) {
+  const { user } = useAuth();
+  const canGrantFuture = user?.is_superuser === true;
   const [permissions, setPermissions] = useState(null); // همه‌ی مجوزهای سیستم
   const [inherited, setInherited] = useState([]); // از نقش‌ها: {code, role_name, site_id}
   const [allowedSiteIds, setAllowedSiteIds] = useState(null); // سایت‌های users.manage بیننده؛ null = نامحدود
@@ -144,8 +137,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
   const unrestricted = allowedSiteIds === null;
   // ردیفی که بیننده اجازه‌ی تغییرش را ندارد (سراسری یا سایت خارج از اختیار): فقط نمایش
   const isLocked = (scope) =>
-    !unrestricted &&
-    (scope === null || scope.some((id) => !allowedSiteIds.includes(id)));
+    scope === null ? !canGrantFuture : scope.some(id => !siteIds.includes(id));
 
   const dirty = useMemo(
     () =>
@@ -155,16 +147,19 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
   const siteName = (id) =>
     (allSites || sites).find((s) => s.id === id)?.name || "—";
 
-  const siteIds = sites.map((s) => s.id);
-  const columns = [...(unrestricted ? [ALL] : []), ...siteIds];
+  const siteIds = sites.map(s => s.id).filter(id => unrestricted || allowedSiteIds.includes(id));
+  const columns = [...(siteIds.length > 1 ? [CURRENT] : []), ...(canGrantFuture ? [ALL] : []), ...siteIds];
 
   // خانه‌ی (مجوز، ستون) قابل تغییر است؟ ردیف قفل (خارج از اختیار بیننده) نه
-  const editable = (p) => !(p.id in grants) || !isLocked(grants[p.id]);
+  const editable = (p, column) => (column !== ALL || canGrantFuture)
+    && !(column === CURRENT && grants[p.id] === null)
+    && (!(p.id in grants) || !isLocked(grants[p.id]));
 
   function toggleCell(p, column) {
+    if (!editable(p, column)) return;
     setGrants((prev) => {
       const next = { ...prev };
-      const value = applyColumn(prev[p.id], column, !covers(prev[p.id], column), siteIds);
+      const value = applyColumn(prev[p.id], column, !covers(prev[p.id], column, siteIds), siteIds);
       if (value === undefined) delete next[p.id];
       else next[p.id] = value;
       return next;
@@ -174,8 +169,8 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
   // تیک ستون در ردیف گروه: همه‌ی مجوزهای قابل‌تغییر گروه برای این ستون روشن/خاموش
   function toggleGroupColumn(items, column) {
     setGrants((prev) => {
-      const targets = items.filter((p) => !(p.id in prev) || !isLocked(prev[p.id]));
-      const allOn = targets.length > 0 && targets.every((p) => covers(prev[p.id], column));
+      const targets = items.filter(p => editable(p, column));
+      const allOn = targets.length > 0 && targets.every((p) => covers(prev[p.id], column, siteIds));
       const next = { ...prev };
       for (const p of targets) {
         const value = applyColumn(prev[p.id], column, !allOn, siteIds);
@@ -202,6 +197,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
       const payload = Object.entries(grants).map(([id, siteIds]) => ({
         permission_id: Number(id),
         site_ids: siteIds,
+        ...(siteIds === null && canGrantFuture ? { include_future_sites: true } : {}),
       }));
       const result = await replaceEmployeePermissions(employee.id, payload, revision);
       if (result?.employee_id !== employee.id || !result.revision || !Array.isArray(result.direct)) throw Error();
@@ -235,7 +231,8 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
   }
 
   const directCount = Object.keys(grants).length;
-  const columnLabel = (column) => (column === ALL ? "همه‌ی سایت‌ها" : siteName(column));
+  const columnLabel = column => column === ALL ? "همهٔ سایت‌های فعلی و آینده"
+    : column === CURRENT ? "همهٔ سایت‌های فعلی" : siteName(column);
   const stickyCell = {
     position: "sticky",
     right: 0,
@@ -248,9 +245,11 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
   return (
     <Stack spacing={1.5}>
       <Alert severity="info" sx={{ py: 0.5 }}>
-        مجوز مستقیم یک استثنا کنار نقش‌هاست و فقط «اضافه» می‌کند. هر ستون یک سایت است؛ تیک «همه‌ی سایت‌ها» شامل
-        سایت‌های آینده هم می‌شود. خانه‌های خاکستری از نقش می‌رسند و از این‌جا برداشته نمی‌شوند. تیک ردیف گروه همه‌ی
-        مجوزهای آن گروه را برای همان ستون می‌دهد یا برمی‌دارد.
+        انتخاب همهٔ سایت‌های فعلی فقط شامل سایت‌های قابل انتخاب امروز است.
+        {canGrantFuture
+          ? " برای دسترسی خودکار به سایت‌های جدید، ستون «همهٔ سایت‌های فعلی و آینده» را تیک بزنید. با برداشتن آن، دسترسی به سایت‌های فعلی باقی می‌ماند."
+          : " فقط مدیر ارشد می‌تواند دسترسی به سایت‌های آینده بدهد."}
+        خانه‌های خاکستری مربوط به نقش از اینجا قابل تغییر نیستند.
       </Alert>
       <Stack
         direction="row"
@@ -322,7 +321,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
               {grouped.map(([group, items]) => {
                 const isExpanded = expanded[group] !== false;
                 const selectedCount = items.filter((p) => p.id in grants).length;
-                const targets = items.filter(editable);
+
                 return (
                   <Fragment key={group}>
                     {/* ردیف گروه (درخت): باز/بسته + تیک «همه‌ی مجوزهای گروه» برای هر ستون */}
@@ -350,7 +349,8 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
                         </Stack>
                       </TableCell>
                       {columns.map((column) => {
-                        const on = targets.filter((p) => covers(grants[p.id], column)).length;
+                        const targets = items.filter(p => editable(p, column));
+                        const on = targets.filter((p) => covers(grants[p.id], column, siteIds)).length;
                         return (
                           <TableCell key={column} align="center" sx={{ py: 0 }}>
                             <Tooltip
@@ -390,12 +390,12 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
                               )}
                               {locked && (
                                 <Typography variant="caption" color="warning.main" display="block">
-                                  توسط مدیر ارشد یا برای سایت دیگری داده شده — از این‌جا قابل تغییر نیست
+                                  {grant === null ? "همهٔ سایت‌های فعلی و آینده — فقط خواندنی" : "شامل سایت خارج از اختیار شما — فقط خواندنی"}
                                 </Typography>
                               )}
                             </TableCell>
                             {columns.map((column) => {
-                              const direct = covers(grant, column);
+                              const direct = covers(grant, column, siteIds);
                               const roles = direct ? [] : rolesFor(p.code, column);
                               if (roles.length > 0) {
                                 return (
@@ -420,7 +420,7 @@ export default function DirectPermissionsTab({ employee, sites, allSites }) {
                                   <Checkbox
                                     size="small"
                                     checked={direct}
-                                    disabled={saving || locked}
+                                    disabled={saving || !editable(p, column)}
                                     onChange={() => toggleCell(p, column)}
                                     inputProps={{ "aria-label": `${p.code} — ${columnLabel(column)}` }}
                                   />

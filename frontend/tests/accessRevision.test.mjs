@@ -12,7 +12,7 @@ const sites = [{id:1,name:"A"},{id:2,name:"B"}];
 const base = {fetchPermissions:async()=>catalog, fetchRoles:async()=>roles, fetchSites:async()=>sites};
 
 // Same isolated handler approach as backupQueue.test, with effect cleanup on scope changes.
-function mount(file, api) {
+function mount(file, api, isSuperuser=false) {
   const src = readFileSync(new URL("../src/"+file+".jsx", import.meta.url), "utf8");
   const {code} = transformSync(src,{loader:"jsx",format:"cjs",jsx:"automatic"});
   const hooks = [], module = {};
@@ -32,12 +32,13 @@ function mount(file, api) {
       });
     }
   };
-  const imports = {react,"react/jsx-runtime":jsx,"@mui/material":new Proxy({}, {get:(_,key)=>key}),
-    "../context/AuthContext":{useAuth:()=>({refetchUser:async()=>{}})}};
+  const imports = {"../utils/roleLabels":{roleDisplayName:String},react,"react/jsx-runtime":jsx,"@mui/material":new Proxy({}, {get:(_,key)=>key}),
+    "../context/AuthContext":{useAuth:()=>({user:{is_superuser:isSuperuser},refetchUser:async()=>{}})}};
   new Function("module","require",code)(module,k=>imports[k] ?? (k.startsWith("../api/") ? {...base,...api} : k));
   return (props={})=>{
     i=0; scheduled=[];
-    const tree=module.exports.default(props);
+    const element=module.exports.default(props);
+    const tree=file==="components/AssignAccessDialog" ? element.type(element.props) : element;
     scheduled.forEach(f=>f());
     const nodes=[];
     function visit(node) {
@@ -150,3 +151,63 @@ test("failed permission catalog and 409 each prevent an unreviewed role write",a
   await save().onClick();
   assert.equal(writes,1);
 });
+
+for (const admin of [false,true]) {
+  test("I10 role scope with superuser="+admin, async()=>{
+    const calls=[];
+    const render=mount("components/AssignAccessDialog",{
+      fetchEmployeeRoles:async()=>[], fetchDepartments:async()=>[],fetchSupervisedDepartments:async()=>[],
+      assignRoleToEmployee:async(...args)=>{calls.push(args);return [{}];}
+    },admin);
+    const view=()=>render({employee:{id:5,site_id:1},sites,allSites:sites});
+    view(); await settle();
+    const choose=()=>view()("TextField")[0].onChange({target:{value:1}});
+    const submit=()=>view()("Button",p=>p.children==="اختصاص این نقش")[0].onClick();
+    const option=()=>view()("FormControlLabel",p=>p.label==="همهٔ سایت‌های فعلی و آینده")[0];
+    choose();
+    assert.equal(Boolean(option()),admin);
+    view()("TextField")[1].onChange({target:{value:["__all__"]}});
+    await submit();
+    assert.deepEqual(calls[0],[5,1,[1,2],false]);
+    if(admin){
+      choose();
+      option().control.props.onChange({target:{checked:true}});
+      await submit();
+      assert.deepEqual(calls[1],[5,1,[],true]);
+      choose();
+      assert.equal(option().control.props.checked,false);
+    }
+  });
+
+  test("I10 direct scope with all current sites, previous global and superuser="+admin,async()=>{
+    const calls=[];
+    const render=mount("components/DirectPermissionsTab",{
+      fetchEmployeePermissions:async()=>({employee_id:5,employee_site_id:1,revision:"r",
+        direct:[{permission_id:2,site_ids:null}],inherited:[],allowed_site_ids:null}),
+      replaceEmployeePermissions:async(id,grants)=>{
+        calls.push(grants);
+        return {employee_id:id,revision:"s",direct:grants,inherited:[],allowed_site_ids:null};
+      }
+    },admin);
+    const view=()=>render({employee:{id:5,site_id:1},sites,allSites:sites});
+    view(); await settle();
+    const box=label=>view()("Checkbox",p=>p.inputProps?.["aria-label"]===label)[0];
+    const save=()=>view()("Button",p=>p.children==="ذخیره‌ی مجوزهای مستقیم")[0].onClick();
+    const future=()=>box("a.read — همهٔ سایت‌های فعلی و آینده");
+    assert.equal(Boolean(future()),admin);
+    assert.equal(box("b.write — A").disabled,!admin);
+    box("a.read — همهٔ سایت‌های فعلی").onChange();
+    if(admin) assert.equal(future().checked,false);
+    await save();
+    assert.deepEqual(calls[0][0],{permission_id:1,site_ids:[1,2]});
+    assert.equal(calls[0][1].site_ids,null);
+    if(admin) {
+      future().onChange();
+      await save();
+      assert.deepEqual(calls[1][0],{permission_id:1,site_ids:null,include_future_sites:true});
+      future().onChange();
+      await save();
+      assert.deepEqual(calls[2][0],{permission_id:1,site_ids:[1,2]});
+    }
+  });
+}
