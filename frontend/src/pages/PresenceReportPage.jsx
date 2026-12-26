@@ -161,7 +161,7 @@ export default function PresenceReportPage() {
       {kind === "gps" && <Alert severity="info" sx={{ mb: 2 }}>
         {shiftDate
           ? `شیفت‌هایی که در تاریخ ${shiftDate.replace(/\d/g, d => "۰۱۲۳۴۵۶۷۸۹"[d])} شروع شده‌اند نمایش داده می‌شوند.`
-          : "شیفت‌هایی که هنوز تمام نشده‌اند نمایش داده می‌شوند. برای دیدن شیفت‌های قبلی، تاریخ شروع شیفت را انتخاب کنید."}
+          : "شیفت‌های جاری و افراد آنلاین در اضافه‌کاری نمایش داده می‌شوند. برای دیدن شیفت‌های قبلی، تاریخ شروع شیفت را انتخاب کنید."}
         {" "}مدت اتصال نشان می‌دهد گوشی در زمان حضور ثبت‌شدهٔ فرد چه مدت به اینترنت وصل بوده است.
       </Alert>}
       {/* جدول جلسات حضور (یا حالت بارگذاری/خالی) و صفحه‌بندی */}
@@ -311,7 +311,7 @@ function WorkTable({ rows, liveOnly }) {
       const current = row.intervals[0];
       const clock = now + row.clockOffset;
       const age = Math.max(0, clock - Date.parse(current.end));
-      const ended = current.ended || clock >= Date.parse(current.shift_end);
+      const ended = current.ended || clock >= Date.parse(current.presence_until ?? current.shift_end);
       const live = !ended && row.is_online_now && age < 45000;
       if (liveOnly && !live) return null;
       const extra = live ? Math.floor(age / 1000) : 0;

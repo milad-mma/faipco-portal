@@ -597,6 +597,7 @@ async def work_connection_report(
     shift_date: date | None = None, only_online: bool = False,
     db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user),
 ):
+    from sqlalchemy import tuple_
     from app.services.work_connection import TZ
     access = await get_sites_with_permission(db, current_user, CLOCK_PERMISSION)
     if access is not None and not access:
@@ -604,11 +605,20 @@ async def work_connection_report(
     now = datetime.now(timezone.utc)
     today = now.astimezone(TZ).date()
     p = PresenceSession
+    recent = now - timedelta(seconds=45)
+    until = func.coalesce(p.work_presence_until, p.work_shift_end)
+    fresh = (p.last_seen_at > recent) & (p.last_seen_at <= now) & (until > now)
     filters = [p.kind == "work_net", p.duration_seconds > 0]
     if shift_date:
         filters.append(p.work_shift_day == shift_date)
     else:
-        filters.extend([p.work_shift_day.in_([today, today - timedelta(days=1)]), p.work_shift_end > now])
+        # Select the entire shift, including earlier disconnected segments.
+        days = p.work_shift_day.in_([today, today - timedelta(days=1)])
+        overtime = select(p.employee_id, p.work_shift_day).where(
+            p.kind == "work_net", days, p.duration_seconds > 0, fresh
+        ).correlate(None)
+        filters.extend([days, (p.work_shift_end > now) |
+                        tuple_(p.employee_id, p.work_shift_day).in_(overtime)])
     if access is not None:
         filters.append(Employee.site_id.in_(access))
     if site_id is not None:
@@ -617,10 +627,8 @@ async def work_connection_report(
         filters.append(Employee.id == employee_id)
     last = func.max(p.disconnected_at)
     duration = func.sum(p.duration_seconds)
-    recent = now - timedelta(seconds=45)
-    confirmed = func.max(case(((p.last_seen_at.is_not(None)) & (p.work_shift_end > now),
-                               p.disconnected_at), else_=None))
-    online = case(((confirmed == last) & (last >= recent), 1), else_=0)
+    confirmed = func.max(case((fresh, p.disconnected_at), else_=None))
+    online = case((confirmed == last, 1), else_=0)
     stmt = (select(Employee.id, Employee.first_name, Employee.last_name, Employee.personnel_code,
                    duration.label("seconds"), online.label("live"))
             .join(p, p.employee_id == Employee.id).where(*filters)
@@ -635,9 +643,10 @@ async def work_connection_report(
         detail = (select(p).join(Employee, Employee.id == p.employee_id)
                   .where(*filters, p.employee_id.in_(grouped.keys())).order_by(p.connected_at.desc()))
         for session in await db.scalars(detail):
+            deadline = (session.work_presence_until or session.work_shift_end).replace(tzinfo=timezone.utc)
             grouped[session.employee_id].append(dict(
                 start=session.connected_at, end=session.disconnected_at, seconds=session.duration_seconds,
-                ended=session.last_seen_at is None or session.work_shift_end.replace(tzinfo=timezone.utc) <= now,
+                ended=session.last_seen_at is None or deadline <= now, presence_until=deadline,
                 shift_end=session.work_shift_end))
     items = []
     for r in rows:

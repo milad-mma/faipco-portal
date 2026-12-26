@@ -57,3 +57,4 @@ class PresenceSession(Base):
     is_within_geofence: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     work_shift_day: Mapped[date | None] = mapped_column(Date)
     work_shift_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    work_presence_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

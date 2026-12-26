@@ -254,7 +254,7 @@ async def sync_work_windows(device: MobileDevice = Depends(current_device), db: 
     enabled = await _work_enabled(db, device)
     now = datetime.now(timezone.utc)
     allowed = await work_connection.authorized_windows(db, device.employee_id, now) if enabled else []
-    if allowed and not any(b == now for _, b, _, _ in allowed):
+    if allowed and not work_connection.has_open_window(allowed, now):
         await work_connection.store(db, device.employee_id, [], allowed, now)
     return {"enabled": enabled, "server_ms": int(datetime.now(timezone.utc).timestamp()*1000),
             "windows": [[int(a.timestamp()*1000), int(b.timestamp()*1000)] for a,b,_,_ in allowed]}
