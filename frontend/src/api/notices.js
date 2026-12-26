@@ -49,23 +49,23 @@ export async function unarchiveNotice(noticeId) {
 }
 
 // GET /notices/sent-by-me؛ خروجی: اطلاعیه‌های ارسالی کاربر جاری (صفحه‌بندی‌شده)
-export async function fetchSentByMe(page = 1, pageSize = 10) {
-  const { data } = await apiClient.get("/notices/sent-by-me", { params: { page, page_size: pageSize } });
+export async function fetchSentByMe(page = 1, pageSize = 10, signal) {
+  const { data } = await apiClient.get("/notices/sent-by-me", { signal, params: { page, page_size: pageSize } });
   return data; // { items, total, unread_total }
 }
 
 // GET /notices/admin-report (اختیاری به تفکیک سایت)؛ خروجی: گزارش همه‌ی اطلاعیه‌ها برای مدیر
-export async function fetchAdminReport(page = 1, pageSize = 10, siteId = null) {
+export async function fetchAdminReport(page = 1, pageSize = 10, siteId = null, signal) {
   const { data } = await apiClient.get("/notices/admin-report", {
-    params: { page, page_size: pageSize, site_id: siteId ?? undefined },
+    signal, params: { page, page_size: pageSize, site_id: siteId ?? undefined },
   });
   return data; // { items, total, unread_total }
 }
 
 // GET /notices/site-report؛ خروجی: گزارش اطلاعیه‌های سایت‌های تحت مدیریت کاربر
-export async function fetchSiteReport(page = 1, pageSize = 10, siteId = null) {
+export async function fetchSiteReport(page = 1, pageSize = 10, siteId = null, signal) {
   const { data } = await apiClient.get("/notices/site-report", {
-    params: { page, page_size: pageSize, site_id: siteId ?? undefined },
+    signal, params: { page, page_size: pageSize, site_id: siteId ?? undefined },
   });
   return data; // { items, total, unread_total }
 }
@@ -77,21 +77,21 @@ export async function fetchNoticeStatsSummary() {
 }
 
 // GET /notices/{id}/readers؛ خروجی: فهرست مخاطبان و وضعیت خواندن اطلاعیه
-export async function fetchNoticeReaders(noticeId, unread = false) {
-  const { data } = await apiClient.get(`/notices/${noticeId}/readers`, { params: { unread } });
+export async function fetchNoticeReaders(noticeId, unread = false, signal) {
+  const { data } = await apiClient.get(`/notices/${noticeId}/readers`, { signal, params: { unread } });
   return data;
 }
 
 // POST /notices/{id}/resend-push؛ ارسال دوباره‌ی اعلان Push به مخاطبان؛ خروجی: تعداد ارسال‌شده
-export async function resendNoticePush(noticeId) {
+export async function resendNoticePush(noticeId, siteId = null) {
   // Timeout شصت ثانیه‌ای (بیشتر از پیش‌فرض ۲۰ ثانیه) چون ارسال به چند صد مخاطب ممکن است طول بکشد
-  const { data } = await apiClient.post(`/notices/${noticeId}/resend-push`, null, { timeout: 60_000 });
+  const { data } = await apiClient.post(`/notices/${noticeId}/resend-push`, null, { params: { site_id: siteId ?? undefined }, timeout: 60_000 });
   return data; // { sent_count }
 }
 
 // DELETE /notices/{id}؛ حذف اطلاعیه
-export async function deleteNotice(noticeId) {
-  await apiClient.delete(`/notices/${noticeId}`);
+export async function deleteNotice(noticeId, siteId = null) {
+  await apiClient.delete(`/notices/${noticeId}`, { params: { site_id: siteId ?? undefined } });
 }
 
 // POST /notices/payroll (multipart)؛ ایجاد اطلاعیه‌ی فیش حقوقی با فایل PDF تجمیعی؛ خروجی: اطلاعیه‌ی ساخته‌شده

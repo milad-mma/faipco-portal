@@ -3,7 +3,7 @@
  * Admin (is_superuser) گزارش همه اطلاعیه‌های سیستم را می‌بیند و site_manager
  * گزارش اطلاعیه‌های رسیده به سایت(های) تحت مدیریتش را؛ با فیلتر سایت.
  */
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Box, Card, Stack, Typography } from "@mui/material";
 import { fetchAdminReport, fetchSiteReport } from "../api/notices";
 import NoticeReportTable from "../components/NoticeReportTable";
@@ -19,6 +19,11 @@ export default function NoticeReportsPage() {
   // اطلاعیه‌هایی که به سایت(های) تحت مدیریتش رسیده — از هر فرستنده‌ای، نه
   // فقط اطلاعیه‌های خودش (که آن یکی در تب «ارسالی» داخل صفحه اطلاعیه‌ها است).
   const isFullAdminReport = Boolean(user?.is_superuser);
+
+  const fetchPage = useCallback((page, size, signal) => {
+    const fetchReport = isFullAdminReport ? fetchAdminReport : fetchSiteReport;
+    return fetchReport(page, size, siteId, signal);
+  }, [isFullAdminReport, siteId]);
 
   return (
     <Box>
@@ -39,9 +44,8 @@ export default function NoticeReportsPage() {
       {/* جدول صفحه‌بندی‌شده گزارش؛ با تغییر سایت (reloadKey) دوباره بارگذاری می‌شود */}
       <Card variant="outlined" sx={{ borderRadius: 3, p: 1 }}>
         <NoticeReportTable
-          fetchPage={(page, pageSize) =>
-            isFullAdminReport ? fetchAdminReport(page, pageSize, siteId) : fetchSiteReport(page, pageSize, siteId)
-          }
+          fetchPage={fetchPage}
+          siteId={siteId}
           showSender
           allowDelete
           reloadKey={siteId}

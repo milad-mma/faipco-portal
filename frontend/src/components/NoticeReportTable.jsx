@@ -2,8 +2,10 @@
  * جدول گزارش اطلاعیه‌های ارسالی با صفحه‌بندی سمت سرور؛ در موبایل به‌صورت کارت‌های بازشونده نمایش داده می‌شود.
  * شامل کامپوننت داخلی SentNoticeCard (کارت موبایل) و کامپوننت اصلی NoticeReportTable.
  */
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
+  Alert,
+  LinearProgress,
   Box,
   Button,
   Card,
@@ -33,6 +35,9 @@ import ArticleOutlinedIcon from "@mui/icons-material/ArticleOutlined";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { monoFontSx } from "../theme";
+import NoteDialog from "./NoteDialog";
+import { useAuth, useReadScope } from "../context/AuthContext";
+import { cacheGeneration } from "../api/swrCache";
 import { deleteNotice } from "../api/notices";
 import NoticeReadersDialog from "./NoticeReadersDialog";
 import NoticeAttachments from "./NoticeAttachments";
@@ -202,6 +207,7 @@ function SentNoticeCard({
                     <IconButton
                       size="small"
                       color="error"
+                      aria-label={`حذف اطلاعیه «${n.title}»`}
                       disabled={isDeleting}
                       onClick={() => onDelete(n)}
                     >
@@ -220,78 +226,98 @@ function SentNoticeCard({
 
 /**
  * جدول گزارش اطلاعیه‌ها؛ هم برای «ارسالی من» و هم برای «گزارش کامل ادمین» استفاده می‌شود.
- * ورودی: fetchPage(page, pageSize) که Promise با {items, total} برای همان صفحه برمی‌گرداند (صفحه‌بندی سمت سرور)،
+ * ورودی: fetchPage(page, pageSize, signal) که Promise با {items, total} برای همان صفحه برمی‌گرداند (صفحه‌بندی سمت سرور)،
  * showSender (نمایش ستون فرستنده)، allowDelete (امکان حذف) و reloadKey (تغییرش = بارگذاری مجدد و بازگشت به صفحه‌ی اول).
  * حذف همیشه Soft-Delete است: اطلاعیه از پنل مخاطبان کنار می‌رود ولی ردیفش در گزارش با برچسب «حذف شده» می‌ماند.
  * Backend حذف را برای فرستنده‌ی اطلاعیه یا ادمین مجاز می‌کند.
  */
-export default function NoticeReportTable({
-  fetchPage,
-  showSender = false,
-  allowDelete = false,
-  reloadKey,
-}) {
+// Reset page and dialogs in the same commit as the filter change.
+export default function NoticeReportTable(props) {
+  const scope = useReadScope();
+  const { user } = useAuth();
+  if (!user) return null;
+  const key = JSON.stringify([scope, user.id, user.is_superuser, props.siteId, props.reloadKey]);
+  return <ReportScope key={key} {...props} scope={scope} viewer={user} />;
+}
+
+function ReportScope(props) {
+  const [page, setPage] = useState(0);
+  return <ReportPage key={page} {...props} page={page} setPage={setPage} />;
+}
+
+function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId = null,
+  scope, viewer, page, setPage }) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm")); // زیر breakpoint sm نمای کارتی به‌جای جدول
 
-  const [items, setItems] = useState([]);
-  const [total, setTotal] = useState(0); // تعداد کل اطلاعیه‌ها برای صفحه‌بندی
-  const [page, setPage] = useState(0); // ایندکس صفحه از صفر (سرور از ۱ می‌شمارد)
-  const [isLoading, setIsLoading] = useState(true);
-
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const active = useRef(null);
+  const deleting = useRef(false);
+  const [candidate, setCandidate] = useState(null);
   const [readerList, setReaderList] = useState(null); // اطلاعیه‌ای که دیالوگ خوانندگانش باز است
   const [bodyNotice, setBodyNotice] = useState(null); // اطلاعیه‌ای که دیالوگ متن کاملش باز است
   const [targetsNotice, setTargetsNotice] = useState(null); // اطلاعیه‌ای که دیالوگ فهرست کامل مقصدهایش باز است
   const [deletingId, setDeletingId] = useState(null); // شناسه‌ی اطلاعیه‌ی در حال حذف (برای غیرفعال کردن دکمه)
 
-  // یک صفحه از سرور می‌خواند (ایندکس صفر‌پایه به شماره‌ی ۱‌پایه تبدیل می‌شود) و items/total را به‌روز می‌کند
-  function loadPage(pageIndex) {
-    setIsLoading(true);
-    return fetchPage(pageIndex + 1, ROWS_PER_PAGE)
-      .then(({ items: pageItems, total: pageTotal }) => {
-        setItems(pageItems);
-        setTotal(pageTotal);
-      })
-      .finally(() => setIsLoading(false));
-  }
-
-  // با تغییر صفحه یا reloadKey، داده دوباره بارگذاری می‌شود
-  useEffect(() => {
-    loadPage(page);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, reloadKey]);
-
-  useEffect(() => {
-    // با تغییر فیلتر بیرونی (مثلاً انتخاب سایت) به صفحه‌ی اول برمی‌گردد تا روی صفحه‌ی بدون داده نماند
-    setPage(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reloadKey]);
-
-  // پس از تأیید، اطلاعیه را حذف (Soft-Delete) و صفحه را به‌روز می‌کند
-  async function handleDelete(notice) {
-    if (
-      !window.confirm(
-        `اطلاعیه «${notice.title}» حذف شود؟ اطلاعیه از پنل همهٔ دریافت‌کنندگان حذف می‌شود و پیوست‌های آن برای همیشه از سرور پاک می‌شوند. آمار بازدید باقی می‌ماند.`,
-      )
-    ) {
-      return;
-    }
-    setDeletingId(notice.id);
-    try {
-      await deleteNotice(notice.id);
-      // اگر آخرین ردیف صفحه حذف شد و صفحه‌ی اول نیست، یک صفحه به عقب می‌رود؛
-      // وگرنه همین صفحه دوباره از سرور خوانده می‌شود.
-      if (items.length === 1 && page > 0) {
-        setPage((p) => p - 1);
-      } else {
-        await loadPage(page);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.current = signal;
+    setResult(null);
+    // Defer one microtask so a StrictMode cleanup can cancel before dispatch.
+    (async () => {
+      await Promise.resolve();
+      if (signal.aborted || scope !== cacheGeneration()) return;
+      try {
+        const data = await fetchPage(page + 1, ROWS_PER_PAGE, signal);
+        if (!Array.isArray(data?.items) || !Number.isInteger(data.total) || data.total < 0)
+          throw new Error("Invalid report");
+        if (!signal.aborted && scope === cacheGeneration()) setResult(data);
+      } catch {
+        if (!signal.aborted && scope === cacheGeneration()) setResult({ failed: true });
       }
-    } catch (err) {
-      alert(err.response?.data?.detail || "حذف اطلاعیه با خطا مواجه شد");
+    })();
+    return () => controller.abort();
+  }, [fetchPage, page, attempt, scope]);
+
+  if (!result) return <LinearProgress aria-label="در حال دریافت گزارش اطلاعیه‌ها" />;
+  if (result.failed) return (
+    <Alert severity="error" action={<Button color="inherit" onClick={() => setAttempt(n => n + 1)}>تلاش دوباره</Button>}>
+      دریافت گزارش اطلاعیه‌ها ناموفق بود.
+    </Alert>
+  );
+  const { items, total } = result;
+  const canManage = n => !n.is_deleted && (viewer.is_superuser || viewer.id === n.sender_id);
+  const valid = n => active.current && !active.current.aborted && scope === cacheGeneration()
+    && items.includes(n) && canManage(n);
+  const selected = items.find(n => n.id === readerList?.id);
+
+  async function confirmDelete() {
+    if (deleting.current || !allowDelete || !candidate || !valid(candidate)) return;
+    deleting.current = true;
+    setDeletingId(candidate.id);
+    try {
+      await deleteNotice(candidate.id, siteId);
+      if (!valid(candidate)) return;
+      setCandidate(null);
+      // Soft-deleted rows stay in this report, on the same page.
+      setAttempt(n => n + 1);
     } finally {
-      setDeletingId(null);
+      deleting.current = false;
+      if (valid(candidate)) setDeletingId(null);
     }
   }
+
+  const dialogs = <>
+    {candidate && <NoteDialog open hideNote title="حذف اطلاعیه" confirmLabel="حذف اطلاعیه"
+      warning={`اطلاعیه «${candidate.title}» از پنل همهٔ دریافت‌کنندگان در تمام سایت‌ها حذف می‌شود. پیوست‌ها برای همیشه پاک می‌شوند و آمار بازدید باقی می‌ماند. ادامه می‌دهید؟`}
+      onClose={() => setCandidate(null)} onConfirm={confirmDelete} />}
+    {selected && <NoticeReadersDialog key={selected.id + ":" + Boolean(readerList.unread)}
+      noticeId={selected.id} unread={Boolean(readerList.unread)} siteId={siteId}
+      canResend={canManage(selected)} isCurrent={() => valid(selected)}
+      onClose={() => setReaderList(null)} />}
+  </>;
 
   // Chipهای مقصد یک اطلاعیه را می‌سازد (مشترک بین جدول دسکتاپ و کارت موبایل)؛
   // اگر تعداد از INLINE_TARGET_LIMIT بیشتر باشد، بقیه در Chip «و N مورد دیگر» خلاصه می‌شوند.
@@ -328,7 +354,7 @@ export default function NoticeReportTable({
     );
   }
 
-  if (!isLoading && items.length === 0) {
+  if (items.length === 0) {
     return (
       <Typography
         variant="body2"
@@ -350,9 +376,9 @@ export default function NoticeReportTable({
               key={n.id}
               notice={n}
               showSender={showSender}
-              allowDelete={allowDelete}
+              allowDelete={allowDelete && canManage(n)}
               onShowReaders={setReaderList}
-              onDelete={handleDelete}
+              onDelete={setCandidate}
               isDeleting={deletingId === n.id}
               renderTargets={renderTargets}
             />
@@ -373,11 +399,7 @@ export default function NoticeReportTable({
           }
         />
 
-        <NoticeReadersDialog
-          key={readerList ? readerList.id + ":" + Boolean(readerList.unread) : "closed"}
-          noticeId={readerList?.id} unread={Boolean(readerList?.unread)}
-          onClose={() => setReaderList(null)}
-        />
+        {dialogs}
 
         {/* دیالوگ فهرست کامل مقصدهای یک اطلاعیه (قابل‌اسکرول) */}
         <Dialog
@@ -513,14 +535,15 @@ export default function NoticeReportTable({
                 </TableCell>
                 {allowDelete && (
                   <TableCell align="center">
-                    {!n.is_deleted && (
+                    {canManage(n) && (
                       <Tooltip title="حذف اطلاعیه">
                         <span>
                           <IconButton
                             size="small"
                             color="error"
+                            aria-label={`حذف اطلاعیه «${n.title}»`}
                             disabled={deletingId === n.id}
-                            onClick={() => handleDelete(n)}
+                            onClick={() => setCandidate(n)}
                           >
                             <DeleteOutlineIcon fontSize="small" />
                           </IconButton>
@@ -549,11 +572,7 @@ export default function NoticeReportTable({
         }
       />
 
-      <NoticeReadersDialog
-        key={readerList ? readerList.id + ":" + Boolean(readerList.unread) : "closed"}
-          noticeId={readerList?.id} unread={Boolean(readerList?.unread)}
-        onClose={() => setReaderList(null)}
-      />
+      {dialogs}
 
       {/* دیالوگ نمایش متن کامل اطلاعیه */}
       <Dialog

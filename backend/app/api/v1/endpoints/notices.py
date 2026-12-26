@@ -464,6 +464,7 @@ async def resend_notice_push(
     notice_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    site_id: int | None = None,
 ):
     """
     ارسال دوباره Push (بدون تغییر خودِ اطلاعیه) فقط برای مخاطبانی که هنوز آن را باز نکرده‌اند.
@@ -472,7 +473,7 @@ async def resend_notice_push(
     """
     await _enforce_message_rate_limit(db, current_user.id)
     try:
-        sent_count = await NoticeService(db).resend_push(notice_id, current_user)
+        sent_count = await NoticeService(db).resend_push(notice_id, current_user, report_site_id=site_id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except NoticePermissionError as e:
@@ -486,6 +487,7 @@ async def delete_notice(
     notice_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    site_id: int | None = None,
 ):
     """
     حذف اطلاعیه (Soft-Delete): فقط فرستنده خودش یا Admin. بلافاصله از پنل همه
@@ -494,7 +496,7 @@ async def delete_notice(
     خطا: 404 اگر اطلاعیه یافت نشود، 403 اگر کاربر فرستنده یا Admin نباشد.
     """
     try:
-        await NoticeService(db).delete_notice(notice_id, current_user)
+        await NoticeService(db).delete_notice(notice_id, current_user, report_site_id=site_id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except NoticePermissionError as e:

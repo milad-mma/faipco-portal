@@ -686,7 +686,23 @@ class NoticeService:
 
     # ---------- حذف اطلاعیه ----------
 
-    async def delete_notice(self, notice_id: int, current_user: User) -> Notice:
+    async def _check_report_site(self, notice_id: int, user: User, site_id: int | None) -> None:
+        # Optional context from the filtered report. This never grants authority
+        # and never changes the recipient set of a delete or resend.
+        if site_id is None:
+            return
+        from app.models.site import Site
+        if not user.is_superuser:
+            allowed = await get_sites_with_permission(self.db, user, "notices.site_report")
+            if allowed is not None and site_id not in allowed:
+                raise NoticePermissionError("اجازه مشاهده گزارش این سایت را ندارید")
+        reach = await self._notice_ids_reaching_sites([site_id])
+        matches = select(Site.id).where(Site.id == site_id, reach.where(
+            NoticeTarget.notice_id == notice_id).exists())
+        if await self.db.scalar(matches) is None:
+            raise NoticePermissionError("اطلاعیه در گزارش این سایت نیست. گزارش را دوباره دریافت کنید.")
+
+    async def delete_notice(self, notice_id: int, current_user: User, *, report_site_id: int | None = None) -> Notice:
         """
         حذف Soft-Delete اطلاعیه و برگرداندن آن: فقط خودِ فرستنده یا superuser اجازه دارد. رکورد فیزیکی
         پاک نمی‌شود (تا آمار بازدید و گزارش دست‌نخورده بماند) — فقط is_deleted
@@ -699,6 +715,7 @@ class NoticeService:
             raise ValueError("اطلاعیه یافت نشد")
         if notice.sender_id != current_user.id and not current_user.is_superuser:
             raise NoticePermissionError("شما اجازه حذف این اطلاعیه را ندارید")
+        await self._check_report_site(notice_id, current_user, report_site_id)
         if notice.is_deleted:
             return notice  # از قبل حذف شده — اجرای دوباره بی‌اثر است
         notice.is_deleted = True
@@ -1248,34 +1265,17 @@ class NoticeService:
         if not site_ids:
             return None
 
-        # واحدها و پرسنلِ داخل این سایت‌ها (برای تطبیق Target های department/employee)
-        dept_result = await self.db.execute(select(Department.id).where(Department.site_id.in_(site_ids)))
-        department_ids = [row[0] for row in dept_result.all()]
-
-        emp_result = await self.db.execute(select(Employee.id).where(Employee.site_id.in_(site_ids)))
-        employee_ids = [row[0] for row in emp_result.all()]
-
-        # شرط‌های تطبیق Target: همه، خود سایت، واحدهای سایت، پرسنل سایت
-        target_conditions = [NoticeTarget.target_type == NoticeTargetType.all]
-        target_conditions.append(
-            and_(NoticeTarget.target_type == NoticeTargetType.site, NoticeTarget.target_id.in_(site_ids))
-        )
-        if department_ids:
-            target_conditions.append(
-                and_(
-                    NoticeTarget.target_type == NoticeTargetType.department,
-                    NoticeTarget.target_id.in_(department_ids),
-                )
-            )
-        if employee_ids:
-            target_conditions.append(
-                and_(
-                    NoticeTarget.target_type == NoticeTargetType.employee,
-                    NoticeTarget.target_id.in_(employee_ids),
-                )
-            )
-
-        return select(NoticeTarget.notice_id).where(or_(*target_conditions))
+        # Keep membership in SQL. Avoid materializing every employee and department
+        # in Python and sending their IDs back for both count and page queries.
+        return select(NoticeTarget.notice_id).where(or_(
+            NoticeTarget.target_type == NoticeTargetType.all,
+            and_(NoticeTarget.target_type == NoticeTargetType.site,
+                 NoticeTarget.target_id.in_(site_ids)),
+            and_(NoticeTarget.target_type == NoticeTargetType.department,
+                 NoticeTarget.target_id.in_(select(Department.id).where(Department.site_id.in_(site_ids)))),
+            and_(NoticeTarget.target_type == NoticeTargetType.employee,
+                 NoticeTarget.target_id.in_(select(Employee.id).where(Employee.site_id.in_(site_ids)))),
+        ))
 
     async def _build_detailed_notices_page(self, base_stmt, limit: int, offset: int) -> tuple[list[NoticeDetailOut], int]:
         """بخش مشترک get_detailed_notices و get_detailed_notices_for_sites —
@@ -1290,7 +1290,7 @@ class NoticeService:
         # اطلاعیه‌های صفحه جاری با Target ها
         stmt = (
             base_stmt.options(selectinload(Notice.targets))
-            .order_by(Notice.created_at.desc())
+            .order_by(Notice.created_at.desc(), Notice.id.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -1404,7 +1404,7 @@ class NoticeService:
         rows = await self.db.execute(query)
         return [NoticeReaderOut(**row) for row in rows.mappings()]
 
-    async def resend_push(self, notice_id: int, current_user: User) -> int:
+    async def resend_push(self, notice_id: int, current_user: User, *, report_site_id: int | None = None) -> int:
         """
         ارسال دوباره Push — فقط خودِ Push (نه خودِ اطلاعیه، که هیچ تغییری
         نمی‌کند)، و فقط به کسانی که هنوز این اطلاعیه را باز نکرده‌اند (نه
@@ -1425,6 +1425,7 @@ class NoticeService:
             raise ValueError("اطلاعیه یافت نشد")
         if notice.sender_id != current_user.id and not current_user.is_superuser:
             raise NoticePermissionError("شما اجازه ارسال مجدد اعلان این اطلاعیه را ندارید")
+        await self._check_report_site(notice_id, current_user, report_site_id)
         if notice.is_deleted:
             raise NoticePermissionError("این اطلاعیه حذف شده — امکان ارسال مجدد اعلان نیست")
 

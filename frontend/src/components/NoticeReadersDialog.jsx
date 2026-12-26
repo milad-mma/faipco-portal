@@ -21,6 +21,7 @@ import {
 } from "@mui/material";
 import NotificationsActiveOutlinedIcon from "@mui/icons-material/NotificationsActiveOutlined";
 import { fetchNoticeReaders, resendNoticePush } from "../api/notices";
+import NoteDialog from "./NoteDialog";
 import Status from "./NotificationStatus";
 import { apiClient } from "../api/client";
 import { monoFontSx } from "../theme";
@@ -70,7 +71,7 @@ function RecipientReport({ noticeId, person, onClose }) {
   useEffect(() => {
     const controller = new AbortController();
     apiClient.get(`/notices/${noticeId}/recipients/${person.user_id}/deliveries`, { signal: controller.signal })
-      .then(({ data }) => setRows(data))
+      .then(({ data }) => { if (!controller.signal.aborted) setRows(data); })
       .catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   }, [noticeId, person.user_id]);
@@ -109,7 +110,9 @@ function RecipientReport({ noticeId, person, onClose }) {
  * ورودی: noticeId (شناسه‌ی اطلاعیه؛ مقدار خالی = دیالوگ بسته) و onClose.
  * دکمه‌ی «ارسال مجدد اعلان» هم دارد که Push را فقط برای کسانی که هنوز نخوانده‌اند دوباره می‌فرستد.
  */
-export default function NoticeReadersDialog({ noticeId, unread, onClose }) {
+export default function NoticeReadersDialog({ noticeId, unread, onClose, siteId, canResend, isCurrent }) {
+  const [retry, setRetry] = useState(0);
+  const [confirming, setConfirming] = useState(false);
   const [readers, setReaders] = useState(null);
   const [person, setPerson] = useState(null);
   const [isResending, setIsResending] = useState(false);  // در حال ارسال مجدد اعلان
@@ -119,30 +122,27 @@ export default function NoticeReadersDialog({ noticeId, unread, onClose }) {
   // با باز شدن دیالوگ برای یک اطلاعیه، وضعیت قبلی پاک و فهرست خوانندگان دریافت می‌شود
   useEffect(() => {
     if (noticeId) {
-      let active = true;
+      const controller = new AbortController();
       setReaders(null);
       setResendResult(null);
       setLoadError("");
       // خطای سرور (مثلاً 403 برای کاربر بدون مجوز مشاهده) در loadError ذخیره می‌شود تا با
       // «هنوز کسی نخوانده» اشتباه گرفته نشود.
-      fetchNoticeReaders(noticeId, unread)
-        .then(data => { if (active) setReaders(data); })
-        .catch((err) => active && setLoadError(err.response?.data?.detail || "دریافت اطلاعات با خطا مواجه شد."));
-      return () => { active = false; };
+      fetchNoticeReaders(noticeId, unread, controller.signal)
+        .then(data => { if (!controller.signal.aborted) setReaders(data); })
+        .catch((err) => !controller.signal.aborted && setLoadError(err.response?.data?.detail || "دریافت اطلاعات با خطا مواجه شد."));
+      return () => controller.abort();
     }
-  }, [noticeId, unread]);
+  }, [noticeId, unread, retry]);
 
   // پس از تأیید کاربر، اعلان را برای خوانندگان‌نشده دوباره می‌فرستد و نتیجه را نمایش می‌دهد
   async function handleResendClick() {
-    const confirmed = window.confirm(
-      "این اعلان فقط برای کسانی که هنوز این اطلاعیه را نخوانده‌اند دوباره ارسال می‌شود — کسانی که قبلاً دیده‌اند، اعلان جدیدی دریافت نمی‌کنند. ادامه می‌دهید؟"
-    );
-    if (!confirmed) return;
-
+    if (!isCurrent() || !canResend || !readers || loadError || isResending) return;
+    setConfirming(false);
     setResendResult(null);
     setIsResending(true);
     try {
-      const { sent_count } = await resendNoticePush(noticeId);
+      const { sent_count } = await resendNoticePush(noticeId, siteId);
       setResendResult({
         success: true,
         message:
@@ -163,7 +163,7 @@ export default function NoticeReadersDialog({ noticeId, unread, onClose }) {
       <DialogContent>
         {/* محتوا: خطا، پیام خالی بودن، یا جدول خوانندگان */}
         {loadError ? (
-          <Alert severity="error">{loadError}</Alert>
+          <Alert severity="error" action={<Button color="inherit" onClick={() => setRetry(n => n + 1)}>تلاش دوباره</Button>}>{loadError}</Alert>
         ) : !readers ? <LinearProgress /> : readers.length === 0 ? (
           <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
             {unread ? "هیچ مخاطب ندیده‌ای در این فهرست نیست." : "هنوز کسی این اطلاعیه را باز نکرده است."}
@@ -199,16 +199,19 @@ export default function NoticeReadersDialog({ noticeId, unread, onClose }) {
           <Alert severity={resendResult.success ? "success" : "error"}>{resendResult.message}</Alert>
         )}
         <Stack direction="row" spacing={1}>
-          <Button
+          {canResend && <Button
             startIcon={<NotificationsActiveOutlinedIcon />}
-            onClick={handleResendClick}
-            disabled={isResending}
+            onClick={() => setConfirming(true)}
+            disabled={isResending || !readers || Boolean(loadError)}
           >
             {isResending ? "در حال ارسال..." : "ارسال مجدد اعلان"}
-          </Button>
+          </Button>}
           <Button onClick={onClose}>بستن</Button>
         </Stack>
       </DialogActions>
+      {confirming && <NoteDialog open hideNote title="ارسال مجدد اعلان" confirmLabel="ارسال مجدد"
+        warning="این اعلان برای همهٔ مخاطبانی که هنوز اطلاعیه را باز نکرده‌اند، در تمام سایت‌ها دوباره ارسال می‌شود. ادامه می‌دهید؟"
+        onClose={() => setConfirming(false)} onConfirm={handleResendClick} />}
       {person && <RecipientReport noticeId={noticeId} person={person} onClose={() => setPerson(null)} />}
     </Dialog>
   );
