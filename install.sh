@@ -10,12 +10,9 @@
 #
 # This script auto-detects whether it's a FRESH install or an UPDATE of an
 # existing installation (by checking if backend/.env already exists at the
-# install path). In UPDATE mode: the existing .env (secrets, DB password,
-# VAPID keys, etc.) and the database are NEVER touched or wiped — only the
-# source code is refreshed, dependencies reinstalled, new migrations applied
-# additively (alembic upgrade head), the frontend rebuilt, and services
-# restarted. This is safe to run every time you push to GitHub and want to
-# deploy the latest version to your server.
+# install path). The updater preserves connection secrets but updates deployment
+# metadata, dependencies, services and schema. Verify a matching database/storage
+# backup before updating. There is no automatic database downgrade.
 #
 # Optional arguments:
 #   --domain example.com          Public portal domain
@@ -48,6 +45,7 @@
 # ============================================================
 set -euo pipefail
 # FAIPCO_TARGET_CONTEXT_V1
+# FAIPCO_PREBUILD_V1
 INSTALL_ARGS=("$@")
 
 # ---------- Defaults ----------
@@ -73,6 +71,10 @@ BACKEND_PORT=8000
 LOG_FILE="/var/log/faipco-install.log"
 IS_UPDATE="false"
 FRONTEND_STAGED_DIST=""
+BUILD_SOURCE=""
+STAGED_BUILD=""
+PREVIOUS_HEAD=""
+DEPLOY_PHASE=selection
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; CYAN='\033[0;36m'; NC='\033[0m'
 log()   { echo -e "${GREEN}[FAIPCO]${NC} $1"; }
@@ -179,8 +181,14 @@ setup_logging() {
 
 # If any command fails, report exactly which line — instead of failing silently
 on_error() {
-  local exit_code=$?
-  local line_no=$1
+  local exit_code=$1 line_no=$2
+  trap - EXIT
+  set +e
+  printf '[FAIPCO-DEPLOY] failed_phase=%s head=%s target=%s\n' "$DEPLOY_PHASE" \
+    "$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null || echo unknown)" "${TARGET_SHA:-unknown}"
+  if [[ -n "$BUILD_SOURCE" && "$BUILD_SOURCE" == "$INSTALL_DIR/frontend/releases/.source."* ]]; then
+    rm -rf -- "$BUILD_SOURCE"
+  fi
   err "Install failed at line ${line_no} (exit code: ${exit_code})."
   err "For full details: cat ${LOG_FILE}"
   # Never leave an uncommitted staging build mistaken for a live release.
@@ -189,11 +197,12 @@ on_error() {
   fi
   # مستقیم در لاگ (نه از طریق tee): وقتی از پنل (systemd-run) اجرا می‌شود، با تمام شدن اسکریپت systemd فرآیند tee را
   # هم می‌بندد و ممکن است آخرین خطوط هرگز در لاگ نوشته نشوند؛ پنل با همین پیام شکست را تشخیص می‌دهد
-  printf '\n[FAIPCO-RESULT] Install failed at line %s (exit code: %s).\n' "$line_no" "$exit_code" >> "$LOG_FILE" 2>/dev/null || true
+  printf '\n[FAIPCO-RESULT] Install failed at line %s (exit code: %s). phase=%s\n' "$line_no" "$exit_code" "$DEPLOY_PHASE" >> "$LOG_FILE" 2>/dev/null || true
   sleep 1
   exit "$exit_code"
 }
-trap 'on_error $LINENO' ERR
+# Installed inside main after acquiring the lock. EXIT also covers set -e
+# failures inside functions and sourced target installers.
 
 ensure_swap() {
   # روی سرورهای کم‌حافظه (مثلاً ۱ گیگابایت RAM)، نصب وابستگی‌ها (npm install،
@@ -374,7 +383,7 @@ fetch_source() {
     git -C "$INSTALL_DIR" remote add origin "$REPO_URL"
   fi
   checkout_channel_target
-  log "Source code ready at: ${INSTALL_DIR} ($(git -C "$INSTALL_DIR" describe --tags --always 2>/dev/null))"
+  log "Working tree at: ${INSTALL_DIR} ($(git -C "$INSTALL_DIR" describe --tags --always 2>/dev/null))"
 }
 
 resolve_update_channel() {
@@ -420,7 +429,15 @@ checkout_channel_target() {
   fi
   prepare_target_installer
   log "Deploying approved ${UPDATE_CHANNEL}: ${TARGET_REF} (${TARGET_SHA})"
-  git -C "$INSTALL_DIR" checkout --detach --force "$TARGET_SHA"
+  log "previous_head=${head:-empty} installer_object=$(git -C "$INSTALL_DIR" rev-parse "$TARGET_SHA:install.sh")"
+  if [[ "$DEFER_CHECKOUT" == true && -n "$head" && -s "$INSTALL_DIR/backend/.env" ]] &&
+     grep -q '^VAPID_PUBLIC_KEY=' "$INSTALL_DIR/backend/.env"; then
+    PREVIOUS_HEAD="$head"
+    log "Keeping existing checkout through the isolated build"
+  else
+    DEPLOY_PHASE=checkout
+    git -C "$INSTALL_DIR" checkout --detach --force "$TARGET_SHA"
+  fi
 
 }
 
@@ -451,17 +468,13 @@ generate_env() {
 
   if [[ -f "$INSTALL_DIR/backend/.env" ]]; then
     log "Existing .env found — keeping current settings (secrets, DB password, VAPID keys unchanged)."
-    # نسخه برنامه استثناست: این یکی هر بار (حتی روی نصب موجود) باید
-    # به‌روزرسانی شود، چون کل هدفش نشان‌دادن آخرین Deploy واقعی است.
-    local env_file="$INSTALL_DIR/backend/.env"
-    # Repair the known joined MCP flag before replacing deployment metadata.
-    sed -E -i 's/^(MCP_VERSION_ENABLED=(true|false))APP_VERSION=[^[:space:]]+$/\1/I; /^APP_VERSION=/d' "$env_file"
-    if [[ -s "$env_file" && -n "$(tail -c 1 "$env_file")" ]]; then
-      printf '\n' >> "$env_file"
+    PENDING_APP_VERSION="$app_version"
+    # Repair legacy concatenation before config validation reads this file.
+    sed -E -i 's/^(MCP_VERSION_ENABLED=(true|false))APP_VERSION=[^[:space:]]+$/\1/I; /^UPDATE_BRANCH=/d' "$INSTALL_DIR/backend/.env"
+    if [[ -s "$INSTALL_DIR/backend/.env" && -n "$(tail -c 1 "$INSTALL_DIR/backend/.env")" ]]; then
+      printf '\n' >> "$INSTALL_DIR/backend/.env"
     fi
-    printf 'APP_VERSION=%s\n' "$app_version" >> "$INSTALL_DIR/backend/.env"
-    sed -i '/^APP_COMMIT=/d; /^UPDATE_BRANCH=/d' "$INSTALL_DIR/backend/.env"
-    printf 'APP_COMMIT=%s\nUPDATE_BRANCH=%s\n' "$TARGET_SHA" "$REPO_BRANCH" >> "$INSTALL_DIR/backend/.env"
+    printf 'UPDATE_BRANCH=%s\n' "$REPO_BRANCH" >> "$INSTALL_DIR/backend/.env"
     # کانال آپدیت هم چسبنده است — مقدار مؤثر همین اجرا ذخیره می‌شود تا
     # آپدیت‌های بعدی از پنل همان را ادامه دهند.
     if grep -q "^UPDATE_CHANNEL=" "$INSTALL_DIR/backend/.env"; then
@@ -551,6 +564,22 @@ EOF
   log ".env file created"
 }
 
+commit_release_metadata() {
+  [[ "$IS_UPDATE" == true ]] || return 0
+  # Replace both fields in a single rename on the same filesystem.
+  local env_file="$INSTALL_DIR/backend/.env" tmp
+  tmp="$(mktemp "$INSTALL_DIR/backend/.env.release.XXXXXXXX")"
+  if ! (
+    sed -E '/^APP_VERSION=/d; /^APP_COMMIT=/d' "$env_file" > "$tmp" &&
+    printf '\nAPP_VERSION=%s\nAPP_COMMIT=%s\n' "$PENDING_APP_VERSION" "$TARGET_SHA" >> "$tmp" &&
+    chown --reference="$env_file" "$tmp" && chmod --reference="$env_file" "$tmp" &&
+    mv -fT "$tmp" "$env_file"
+  ); then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
 preflight_checks() {
   # Stage-0 safety net for restructuring work: verifies that the set of API
   # routes matches the committed snapshot BEFORE touching the running service.
@@ -565,17 +594,30 @@ preflight_checks() {
 }
 
 run_migrations() {
-  log "Running Alembic migrations (additive — never drops existing data)..."
+  log "Checking schema and applying migrations..."
   cd "$INSTALL_DIR/backend"
   # shellcheck disable=SC1091
   source .venv/bin/activate
+  python ../scripts/verify_release.py before
+  DEPLOY_PHASE=migration
   alembic upgrade head
+  python ../scripts/verify_release.py after
+  python ../scripts/verify_release.py apk || warn "APK evidence unavailable; verify the Android release separately."
   deactivate
 }
 
 build_frontend() {
   log "Installing frontend dependencies..."
-  cd "$INSTALL_DIR/frontend"
+  DEPLOY_PHASE=frontend_build
+  mkdir -p "$INSTALL_DIR/frontend/releases"
+  local source="$INSTALL_DIR"
+  if [[ -n "$PREVIOUS_HEAD" ]]; then
+    BUILD_SOURCE="$(mktemp -d "$INSTALL_DIR/frontend/releases/.source.XXXXXXXX")"
+    git -C "$INSTALL_DIR" archive "$TARGET_SHA" frontend scripts/activate_frontend_release.py |
+      tar -x -C "$BUILD_SOURCE"
+    source="$BUILD_SOURCE"
+  fi
+  cd "$source/frontend"
   cat > .env <<EOF
 VITE_API_BASE_URL=/api/v1
 VITE_VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
@@ -585,7 +627,6 @@ EOF
   # A partial npm/Vite build must NEVER overwrite Nginx's live dist/.
   # Build to a private staging directory; activation is performed only after
   # migrations, services, Nginx and security configuration all succeed.
-  mkdir -p "$INSTALL_DIR/frontend/releases"
   FRONTEND_STAGED_DIST="$(mktemp -d "$INSTALL_DIR/frontend/releases/.staging.XXXXXXXX")"
   log "Building frontend to staging (live app stays untouched)..."
   if ! npm run build -- --outDir "$FRONTEND_STAGED_DIST"; then
@@ -594,8 +635,45 @@ EOF
     err "Frontend staging build failed; previous release is still live."
     return 1
   fi
+  STAGED_BUILD="$(cd "$source/scripts" && python3 -c 'from pathlib import Path; import sys
+from activate_frontend_release import validate
+print(validate(Path(sys.argv[1])))' "$FRONTEND_STAGED_DIST")"
+  log "validated_build=$STAGED_BUILD"
+  cd "$INSTALL_DIR"
+  if [[ -n "$BUILD_SOURCE" ]]; then
+    rm -rf -- "$BUILD_SOURCE"
+    BUILD_SOURCE=""
+  fi
   # Do NOT switch here: keep the current site intact through the remaining steps.
   chown -R www-data:www-data "$FRONTEND_STAGED_DIST" 2>/dev/null || true
+}
+
+verify_checkout() {
+  local head
+  head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD)"
+  log "checkout_head=$head"
+  [[ "$head" == "$TARGET_SHA" ]] || { err "Unexpected checkout"; return 1; }
+}
+
+verify_active_release() {
+  verify_checkout
+  curl -fsS --noproxy '*' --max-time 8 "http://127.0.0.1:${BACKEND_PORT}/api/v1/system/version" |
+    python3 -c 'import json,sys
+d=json.load(sys.stdin)
+if d.get("running_commit") != sys.argv[1] or d.get("commit") != sys.argv[1]:
+    sys.exit("Active deployment differs from target")
+print("[FAIPCO-DEPLOY] running_commit=" + sys.argv[1] + " active_commit=" + sys.argv[1])' "$TARGET_SHA"
+  local url=http://127.0.0.1/version.json
+  local options=()
+  if [[ "$DIRECT_SSL" == true ]]; then
+    url="https://$DOMAIN/version.json"
+    options=(--resolve "$DOMAIN:443:127.0.0.1")
+  fi
+  curl -fsS --noproxy '*' --max-time 8 "${options[@]}" "$url" |
+    python3 -c 'import json,sys
+if json.load(sys.stdin).get("build") != sys.argv[1]:
+    sys.exit("Nginx build differs from validated frontend")
+print("[FAIPCO-DEPLOY] served_build=" + sys.argv[1])' "$STAGED_BUILD"
 }
 
 publish_frontend_release() {
@@ -623,6 +701,7 @@ publish_frontend_release() {
     { err "Running backend commit does not match approved target"; return 1; }
   python3 -c 'import json,sys; json.dump(dict(version=sys.argv[1],commit=sys.argv[2]),sys.stdout)'     "$(sed -n 's/^APP_VERSION=//p' "$INSTALL_DIR/backend/.env")" "$TARGET_SHA" > "$FRONTEND_STAGED_DIST/deployment.json"
   chmod 644 "$FRONTEND_STAGED_DIST/deployment.json"
+  verify_checkout
   log "Validating frontend and activating complete release..."
   "$INSTALL_DIR/backend/.venv/bin/python" \
     "$INSTALL_DIR/scripts/activate_frontend_release.py" "$INSTALL_DIR" "$FRONTEND_STAGED_DIST"
@@ -640,6 +719,8 @@ asyncio.run(sync_index_html_branding())
 PYPOST
   ) || warn "Could not reapply live branding / Android assetlinks after release"
 
+  DEPLOY_PHASE=verification
+  verify_active_release
   # PostgreSQL NOTIFY broadcasts between all uvicorn workers, including 2+
   # processes. On reconnect, a client can also read the published version.
   (cd "$INSTALL_DIR" && "$INSTALL_DIR/backend/.venv/bin/python" \
@@ -1203,6 +1284,9 @@ prepare_target_installer() {
     warn "Legacy release: using bootstrap installer"
     return 0
   fi
+  if grep -Fxq '# FAIPCO_PREBUILD_V1' <<<"$script"; then
+    DEFER_CHECKOUT=true
+  fi
   exec 8<<<"$script"
   TARGET_PREPARED=true
 }
@@ -1211,10 +1295,10 @@ handoff_installer() {
   [[ "$TARGET_PREPARED" == true ]] || return 0
   log "Starting installer from approved commit $TARGET_SHA"
   exec /bin/bash -c '
-    declare -ar FAIPCO_TARGET_CONTEXT=("$1" "$2" "$3" "$4")
-    shift 4
+    declare -ar FAIPCO_TARGET_CONTEXT=("$1" "$2" "$3" "$4" "$5")
+    shift 5
     source /dev/fd/8
-  ' "$INSTALL_DIR/install.sh" "$INSTALL_DIR" "$UPDATE_CHANNEL" "$TARGET_REF" "$TARGET_SHA" "${INSTALL_ARGS[@]}"
+  ' "$INSTALL_DIR/install.sh" "$INSTALL_DIR" "$UPDATE_CHANNEL" "$TARGET_REF" "$TARGET_SHA" "$PREVIOUS_HEAD" "${INSTALL_ARGS[@]}"
 }
 
 main() {
@@ -1232,6 +1316,17 @@ main() {
     fi
     setup_logging
     log "Starting FAIPCO Portal installer... (full log saved to ${LOG_FILE})"
+  fi
+
+  set -E
+  trap 'FAILED_LINE=$LINENO' ERR
+  trap 'rc=$?; if (( rc != 0 )); then on_error "$rc" "${FAILED_LINE:-$LINENO}"; fi' EXIT
+  if [[ ! -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
+    if [[ -f "${BASH_SOURCE[0]:-}" ]]; then
+      log "bootstrap_sha256=$(sha256sum "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+    else
+      log "bootstrap_sha256=unavailable-stream"
+    fi
   fi
 
   if [[ -z "$PIN_CHANNEL" && -d .git && -f backend/app/main.py && "$INSTALL_DIR" == "/var/www/html" ]]; then
@@ -1255,14 +1350,15 @@ main() {
     exec 8<&-
     TARGET_REF="${FAIPCO_TARGET_CONTEXT[2]}"
     TARGET_SHA="${FAIPCO_TARGET_CONTEXT[3]}"
+    PREVIOUS_HEAD="${FAIPCO_TARGET_CONTEXT[4]:-}"
     [[ "$INSTALL_DIR" == "${FAIPCO_TARGET_CONTEXT[0]}" &&
        "$UPDATE_CHANNEL" == "${FAIPCO_TARGET_CONTEXT[1]}" &&
        "$TARGET_SHA" =~ ^[0-9a-f]{40}$ &&
-       "$(git -C "$INSTALL_DIR" rev-parse HEAD)" == "$TARGET_SHA" &&
+       "$(git -C "$INSTALL_DIR" rev-parse HEAD)" == "${PREVIOUS_HEAD:-$TARGET_SHA}" &&
        ( -z "$PIN_SHA" || ( "$PIN_SHA" == "$TARGET_SHA" && "$PIN_REF" == "$TARGET_REF" && -s "$INSTALL_DIR/backend/.env" ) ) ]] ||
       { err "Installer handoff target changed"; return 1; }
   else
-    local selected TARGET_PREPARED=false
+    local selected TARGET_PREPARED=false DEFER_CHECKOUT=false
     selected="$(resolve_target "$UPDATE_CHANNEL" "$REPO_URL" "$REPO_BRANCH" "$PIN_REF")" || { err "Unable to verify published target"; return 1; }
     read -r TARGET_REF TARGET_SHA <<<"$selected"
     if [[ -n "$PIN_SHA" ]]; then
@@ -1280,19 +1376,52 @@ main() {
     handoff_installer
   fi
 
+  log "target_sha=$TARGET_SHA installer_object=$(git -C "$INSTALL_DIR" rev-parse "$TARGET_SHA:install.sh") installer_sha256=$(git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:install.sh" | sha256sum | cut -d' ' -f1)"
+  if [[ -f "$INSTALL_DIR/frontend/dist/version.json" ]]; then
+    python3 - "$INSTALL_DIR/frontend/dist" <<'PYACTIVE' || warn "Previous frontend metadata unavailable"
+import json, re, sys
+from pathlib import Path
+dist = Path(sys.argv[1])
+for filename, key in [("version.json", "build"), ("deployment.json", "commit")]:
+    try:
+        value = json.loads((dist / filename).read_text())[key]
+        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", value):
+            value = "unknown"
+    except (OSError, ValueError, TypeError, KeyError):
+        value = "unknown"
+    print(f"[FAIPCO-DEPLOY] previous_{key}={value}")
+PYACTIVE
+  fi
+  DEPLOY_PHASE=prerequisites
   stage "Step 1 - Installing prerequisites"
   ensure_swap
   install_prerequisites
   if [[ "$DIRECT_SSL" == true ]]; then prepare_direct_ssl; fi
-  setup_office_automation_files
   install_nodejs
-  install_postgresql
 
+  # On a normal upgrade use the existing public key. Older bootstrap scripts
+  # already switched HEAD, but still must not migrate before npm succeeds.
+  if [[ -f "$INSTALL_DIR/backend/.env" ]] && grep -q '^VAPID_PUBLIC_KEY=' "$INSTALL_DIR/backend/.env"; then
+    VAPID_PUBLIC_KEY="$(grep '^VAPID_PUBLIC_KEY=' "$INSTALL_DIR/backend/.env" | cut -d= -f2-)"
+    local build_key="$VAPID_PUBLIC_KEY"
+    stage "Step 2 - Building and validating frontend"
+    build_frontend
+  fi
+  DEPLOY_PHASE=checkout
+  if [[ -n "$PREVIOUS_HEAD" ]]; then
+    [[ -n "$STAGED_BUILD" && "$(git -C "$INSTALL_DIR" rev-parse HEAD)" == "$PREVIOUS_HEAD" ]] ||
+      { err "Checkout changed or build missing"; return 1; }
+    git -C "$INSTALL_DIR" checkout --detach --force "$TARGET_SHA"
+  fi
+  verify_checkout
+  DEPLOY_PHASE=backend_setup
+  setup_office_automation_files
+  install_postgresql
 
   if [[ -f "$INSTALL_DIR/backend/.env" ]]; then
     IS_UPDATE="true"
     log "Existing installation detected at ${INSTALL_DIR} — running in UPDATE mode."
-    log "Your .env, database, and current settings will NOT be touched."
+    log "Existing secrets are preserved. Deployment metadata and schema may change."
   fi
 
   stage "Step 3 - Setting up backend"
@@ -1306,11 +1435,20 @@ main() {
   stage "Step 5 - Pre-flight checks"
   preflight_checks
 
-  stage "Step 5b - Database migrations"
+  if [[ -z "$STAGED_BUILD" ]]; then
+    stage "Step 5b - Building and validating frontend"
+    build_frontend
+  elif [[ "$build_key" != "$VAPID_PUBLIC_KEY" ]]; then
+    err "Public push key changed during build"
+    return 1
+  fi
+  verify_checkout
+  DEPLOY_PHASE=schema_check
+  stage "Step 6 - Database migrations"
   run_migrations
-
-  stage "Step 6 - Building frontend"
-  build_frontend
+  DEPLOY_PHASE=metadata
+  commit_release_metadata
+  DEPLOY_PHASE=services
 
   stage "Step 7 - Configuring services"
   configure_systemd
@@ -1321,11 +1459,8 @@ main() {
   configure_firewall
 
   # Commit + notify only after ALL installer stages have succeeded.
+  DEPLOY_PHASE=activation
   publish_frontend_release
-
-  curl -fsS --max-time 8 "http://127.0.0.1:${BACKEND_PORT}/api/v1/system/version" |
-    python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(d.get("running_commit") != sys.argv[1] or d.get("commit") != sys.argv[1])' "$TARGET_SHA" ||
-    { err "Active deployment does not match approved commit"; return 1; }
 
   print_summary
   # پیام نهایی مستقیم در لاگ (نه از طریق tee) تا پنل آپدیت حتماً پایان موفق را ببیند؛ و یک ثانیه فرصت به tee برای نوشتن

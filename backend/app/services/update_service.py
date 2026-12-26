@@ -175,7 +175,7 @@ def schedule_update(confirm_phrase: str, target_ref: str, target_commit: str, si
     # get_update_status() ممکن است پیام موفقیت یک اجرای قبلی را با همین
     # اجرا اشتباه بگیرد.
     current_size = _UPDATE_LOG_PATH.stat().st_size if _UPDATE_LOG_PATH.exists() else 0
-    _UPDATE_OFFSET_MARKER.write_text(str(current_size), encoding="utf-8")
+
 
     # همان الگوی schedule_restore (backup_service.py): اجرای install.sh در یک
     # Unit مستقل systemd به‌عنوان root، تا با Restart سرویس faipco-backend کشته نشود.
@@ -201,6 +201,8 @@ def schedule_update(confirm_phrase: str, target_ref: str, target_commit: str, si
             "راه‌اندازی فرآیند آپدیت در پس‌زمینه ناموفق بود (چیزی هنوز تغییر نکرده): "
             f"{result.stderr.decode(errors='ignore')[:500]}"
         )
+
+    _UPDATE_OFFSET_MARKER.write_text(str(current_size), encoding="utf-8")
 
 
 _CHECK_LOG_PATH = Path("/var/log/faipco-check.log")  # خروجی check.sh --log
@@ -288,12 +290,13 @@ def get_update_status() -> dict:
     # فقط بخشی از لاگ که بعد از شروع آپدیت فعلی نوشته شده خوانده می‌شود
     try:
         offset = int(_UPDATE_OFFSET_MARKER.read_text(encoding="utf-8").strip())
-    except ValueError:
-        offset = 0
-
-    with open(_UPDATE_LOG_PATH, "rb") as f:
-        f.seek(offset)
-        log_content = f.read().decode("utf-8", errors="ignore")
+        if not 0 <= offset <= _UPDATE_LOG_PATH.stat().st_size:
+            raise ValueError("Invalid installer log boundary")
+        with open(_UPDATE_LOG_PATH, "rb") as f:
+            f.seek(offset)
+            log_content = f.read().decode("utf-8", errors="ignore")
+    except (OSError, ValueError):
+        return dict(log="", is_running=False, is_finished=False, is_failed=False, is_unknown=True)
 
     # آیا Unit موقت faipco-update هنوز در حال اجراست
     is_unit_active = False
@@ -309,21 +312,23 @@ def get_update_status() -> dict:
     except Exception:
         pass
 
-    # پیام‌های پایانی install.sh برای موفقیت/شکست
-    is_finished = "updated successfully" in log_content or "installed successfully" in log_content
-    is_failed = "Install failed at line" in log_content
-
-    # فرآیند آپدیت تمام شده (Unit دیگر فعال نیست) ولی پیام نهایی در لاگ نیست: install.sh قدیمی که خروجی‌اش از tee
-    # می‌گذشت و systemd با پایان اسکریپت tee را پیش از نوشتن آخرین خطوط می‌بست. پاسخ دادن همین سرویس یعنی بالا آمده؛
-    # نتیجه «نامشخص» گزارش می‌شود تا پنل بی‌پایان روی «در حال آپدیت» نماند
-    is_unknown = (
-        bool(log_content) and not is_finished and not is_failed and unit_state in ("inactive", "failed", "unknown")
-    )
-
+    # Only the installer writes a terminal marker. A package log or the
+    # decorative summary can contain the same words before the last check.
+    terminal = [line for line in log_content.splitlines() if line.startswith("[FAIPCO-RESULT] ")]
+    failure = next((line for line in reversed(terminal)
+                    if line.startswith("[FAIPCO-RESULT] Install failed at line ")), "")
+    phase = re.search(r" phase=([a-z_]+)$", failure)
+    is_failed = bool(failure) or unit_state == "failed"
+    is_finished = not is_failed and not is_unit_active and len(terminal) == 1 and terminal[0] in {
+        "[FAIPCO-RESULT] FAIPCO Portal updated successfully",
+        "[FAIPCO-RESULT] FAIPCO Portal installed successfully",
+    }
+    is_unknown = not is_finished and not is_failed and unit_state in ("inactive", "unknown")
     return {
         "log": log_content,
-        "is_running": is_unit_active or (bool(log_content) and not is_finished and not is_failed and not is_unknown),
+        "is_running": not (is_finished or is_failed or is_unknown),
         "is_finished": is_finished,
         "is_failed": is_failed,
         "is_unknown": is_unknown,
+        "failed_phase": phase.group(1) if phase else None,
     }

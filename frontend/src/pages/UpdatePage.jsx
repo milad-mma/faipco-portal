@@ -115,7 +115,17 @@ function UpdateAdminPage() {
         return;
       }
       if (status.is_failed) {
-        setUpdateResult({ success: false, message: "آپدیت با خطا مواجه شد — جزئیات کامل در لاگ زیر است." });
+        const stage = {
+          selection: "انتخاب نسخه", prerequisites: "آماده‌سازی پیش‌نیازها",
+          frontend_build: "ساخت و بررسی رابط کاربری", checkout: "تطبیق سورس",
+          backend_setup: "آماده‌سازی بک‌اند", schema_check: "بررسی نسخه دیتابیس",
+          migration: "ارتقای دیتابیس", metadata: "ثبت نسخه", services: "راه‌اندازی سرویس‌ها",
+          activation: "فعال‌سازی رابط کاربری", verification: "تطبیق نسخه فعال",
+        }[status.failed_phase];
+        const detail = status.failed_phase === "frontend_build"
+          ? "ارتقای دیتابیس در این اجرا شروع نشد و رابط جدید منتشر نشد."
+          : "بازگشت کامل تأیید نشده است. قبل از اقدام مجدد، نسخه سورس، دیتابیس، سرویس و رابط فعال را در لاگ بررسی کنید.";
+        setUpdateResult({ success: false, message: `آپدیت${stage ? " در مرحله «" + stage + "»" : ""} متوقف شد. ${detail}` });
         setIsUpdating(false);
         return;
       }
@@ -123,10 +133,10 @@ function UpdateAdminPage() {
         // فرآیند تمام شده و سرویس جواب می‌دهد، ولی پیام نهایی در لاگ ثبت نشده (نسخه‌ی قدیمی install.sh)
         setUpdateResult({
           success: false,
-          message: "فرآیند آپدیت تمام شد و سرویس بالا است، ولی پیام نهایی در لاگ ثبت نشد. صفحه بازخوانی می‌شود؛ نسخه را بررسی کنید.",
+          message: "نتیجهٔ آپدیت قابل تأیید نیست. پیش از اجرای دوباره، لاگ نصب و نسخه‌های فعال را بررسی کنید.",
         });
         setIsUpdating(false);
-        setTimeout(() => window.location.reload(), 4000);
+
         return;
       }
       setTimeout(() => pollUpdateStatus(attemptsLeft - 1), POLL_INTERVAL_MS);
