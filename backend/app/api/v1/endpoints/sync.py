@@ -99,6 +99,7 @@ async def _status_summary_for_sites(db: AsyncSession, site_ids: set[int]) -> dic
         "total_sites": len(active_site_ids),
         "success_today": sum(1 for s in latest_status_by_site.values() if s == SyncRunStatus.success),
         "failed_today": sum(1 for s in latest_status_by_site.values() if s == SyncRunStatus.failed),
+        "partial_today": sum(s == SyncRunStatus.partial for s in latest_status_by_site.values()),
         "not_run_today": len(active_site_ids) - len(latest_status_by_site),
     }
 

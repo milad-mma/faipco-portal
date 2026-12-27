@@ -157,8 +157,10 @@ async def _run_sync_for_all_active_sites() -> None:
             for site in sites:
                 async with AsyncSessionLocal() as db:
                     try:
-                        await SyncService(db).run_sync(site.id)
-                        logger.info("Sync خودکار موفق برای Site '%s'", site.code)
+                        run = await SyncService(db).run_sync(site.id)
+                        report = logger.info if run.status.value == "success" else logger.warning
+                        report("Auto sync site=%s status=%s inserted=%s updated=%s deactivated=%s",
+                               site.code, run.status.value, run.inserted_count, run.updated_count, run.deactivated_count)
                     except Exception:  # noqa: BLE001 - خطای هر Site نباید بقیه را متوقف کند
                         logger.exception("خطا در Sync خودکار برای Site '%s'", site.code)
 

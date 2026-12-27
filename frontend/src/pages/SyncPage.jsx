@@ -46,6 +46,7 @@ export default function SyncPage() {
   const [selectedSiteId, setSelectedSiteId] = useState("");
   const [logs, setLogs] = useState([]);
   const [testResult, setTestResult] = useState(null);  // نتیجه‌ی تست اتصال { success, message }
+  const [runResult, setRunResult] = useState(null);
   const [isRunning, setIsRunning] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
 
@@ -78,6 +79,7 @@ export default function SyncPage() {
     // با تغییر سایت انتخاب‌شده: پاک‌کردن نتیجه‌ی تست، بارگذاری لاگ‌ها و وضعیت اتصال سایت
     if (!selectedSiteId) return;
     setTestResult(null);
+    setRunResult(null);
     loadLogs();
     fetchSiteConnection(selectedSiteId)
       .then(setConnectionStatus)
@@ -118,9 +120,21 @@ export default function SyncPage() {
   // Sync دستی سایت انتخاب‌شده را اجرا و سپس لاگ‌ها را بازخوانی می‌کند
   async function handleRunSync() {
     setIsRunning(true);
+    setRunResult(null);
     try {
-      await runSiteSync(selectedSiteId);
+      const result = await runSiteSync(selectedSiteId);
+      const failed = result.status === "failed";
+      const partial = result.status === "partial";
+      const summary = failed ? "همگام‌سازی ناموفق بود." : partial ? "همگام‌سازی ناقص بود." : "همگام‌سازی انجام شد.";
+      const detail = result.error_message || result.warning_message || "";
+      setRunResult({
+        severity: failed ? "error" : partial || detail ? "warning" : "success",
+        text: [summary, canViewSync ? detail : ""].filter(Boolean).join(" "),
+      });
       loadLogs();
+    } catch (error) {
+      const detail = error.response?.data?.detail;
+      setRunResult({ severity: "error", text: typeof detail === "string" ? detail : "نتیجهٔ اجرا دریافت نشد. تاریخچه را بررسی کنید." });
     } finally {
       setIsRunning(false);
     }
@@ -255,6 +269,7 @@ export default function SyncPage() {
           <TextField
             select
             label="انتخاب سایت"
+            disabled={isRunning}
             value={selectedSiteId}
             onChange={(e) => setSelectedSiteId(e.target.value)}
             sx={{ minWidth: 240 }}
@@ -289,6 +304,9 @@ export default function SyncPage() {
           )}
         </Stack>
 
+        {runResult && (
+          <Alert severity={runResult.severity} sx={{ mt: 2 }}>{runResult.text}</Alert>
+        )}
         {testResult && (
           <Alert severity={testResult.success ? "success" : "error"} sx={{ mt: 2 }}>
             {testResult.success ? "اتصال با موفقیت برقرار شد." : testResult.message}
@@ -379,14 +397,14 @@ export default function SyncPage() {
                   <TableCell sx={monoFontSx}>{log.skipped_inactive_count ?? 0}</TableCell>
                   <TableCell sx={monoFontSx}>{log.transferred_count ?? 0}</TableCell>
                   <TableCell sx={monoFontSx}>{log.skipped_unassigned_count ?? 0}</TableCell>
-                  {/* خطا (قرمز) یا هشدار واحدهای بی‌سایت (نارنجی)؛ متن کامل در tooltip مرورگر */}
+                  {/* متن هشدار روی نمایشگر لمسی هم قابل خواندن است. */}
                   <TableCell sx={{ maxWidth: 280 }}>
                     {log.error_message ? (
-                      <Typography variant="caption" color="error.main" noWrap title={log.error_message} component="div">
+                      <Typography variant="caption" color="error.main" sx={{ overflowWrap: "anywhere" }} component="div">
                         {log.error_message}
                       </Typography>
                     ) : log.warning_message ? (
-                      <Typography variant="caption" color="warning.main" noWrap title={log.warning_message} component="div">
+                      <Typography variant="caption" color="warning.main" sx={{ overflowWrap: "anywhere" }} component="div">
                         {log.warning_message}
                       </Typography>
                     ) : (

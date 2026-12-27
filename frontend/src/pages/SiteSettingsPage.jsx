@@ -1394,7 +1394,7 @@ function SettingsForm({ siteId, scope }) {
                   is_active_column: e.target.value,
                 })
               }
-              helperText="اگر منبع ستونی مثل IsActive یا IsCut دارد که با ۰/۱ نشان می‌دهد"
+              helperText="برای تشخیص ترک کار، ستون معتبر مانند IsActive یا IsCut را انتخاب کنید. بدون این ستون وضعیت پرسنل موجود حفظ می‌شود."
               disabled={isSaving}
             />
             <FormControlLabel
@@ -1449,8 +1449,8 @@ function SettingsForm({ siteId, scope }) {
             </Stack>
             <Typography variant="caption" color="text.secondary">
               اگر هر دو پر باشند، فقط پرسنلی که مقدار این ستون برابر کد شعبه این
-              سایت است همگام‌سازی می‌شوند؛ پرسنل شعبه‌های دیگر که قبلاً در این
-              سایت بودند در همگام‌سازی بعدی غیرفعال می‌شوند.
+              سایت است همگام‌سازی می‌شوند. هر دو فیلد را با هم پر یا خالی کنید.
+              نبود فرد در خروجی شعبه باعث غیرفعال شدن او نمی‌شود.
             </Typography>
 
             <Divider sx={{ my: 1 }} />

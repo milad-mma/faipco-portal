@@ -11,8 +11,7 @@
    پیدا/ساخت خودکار واحد سازمانی متناظر بر اساس کد بخش (Sec_No)
 5. Insert رکوردهای جدید / Update رکوردهای موجود (بر اساس personnel_code در همان Site)
    و در صورت نگاشت، همگام‌سازی تصویر بندانگشتی پرسنل
-6. غیرفعال‌کردن (نه حذف فیزیکی) پرسنلی که دیگر در منبع دیده نشدند، یا طبق
-   ستون is_active_column (در صورت تعریف) در منبع غیرفعال اعلام شده‌اند
+6. تغییر وضعیت فقط بر اساس مقدار صریح معتبر منبع؛ نبود ردیف نشانهٔ ترک کار نیست.
 7. ثبت نتیجه در SyncLog و به‌روزرسانی last_sync_* در SiteConnection
 
 چند سایت با یک دیتابیس منبع مشترک (فیلتر واحد ریشه):
@@ -30,7 +29,7 @@
 from datetime import datetime, timezone
 import logging
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
@@ -49,6 +48,8 @@ logger = logging.getLogger("faipco.sync")
 MAX_AUTO_CANCEL_DEACTIVATIONS = 20
 
 # مقادیری که در ستون is_active منبع به معنای «غیرفعال» تلقی می‌شوند
+_STATUS_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_TRUE_ACTIVE_VALUES = {"1", "true", "yes", "y", "active", "t", "فعال"}
 _FALSY_ACTIVE_VALUES = {"0", "false", "no", "n", "inactive", "f", "غیرفعال"}
 
 
@@ -76,21 +77,31 @@ class SyncService:
         یک اجرای کامل Sync پرسنل سایت را انجام می‌دهد و رکورد SyncLog آن را برمی‌گرداند.
         هر خطای حین اجرا در SyncLog و SiteConnection ثبت می‌شود (نه پرتاب)؛ نبود اتصال/Mapping پیش از شروع SyncError می‌دهد.
         """
-        conn = await self._get_site_connection(site_id)
-        mapping = await self._get_mapping(site_id)
-        adapter = self._build_adapter(conn)
+        started = datetime.now(timezone.utc)
+        conn = await self._get_site_connection(site_id, for_sync=True)
+        mapping = await self._get_mapping(site_id, for_sync=True)
+        # One transaction lock per source, including sites sharing a transfer tree.
+        if self.db.get_bind().dialect.name == "postgresql":
+            source = f"{conn.db_type.value}:{conn.host.strip().lower()}:{conn.port}:{conn.database_name.strip().lower()}"
+            locked = await self.db.scalar(
+                text("SELECT pg_try_advisory_xact_lock(164016, hashtext(:source))"), {"source": source}
+            )
+            if not locked:
+                await self.db.rollback()
+                raise SyncError("همگام‌سازی دیگری برای همین منبع در حال اجراست. کمی بعد دوباره تلاش کنید.")
 
-        log = SyncLog(
-            site_id=site_id, started_at=datetime.now(timezone.utc), status=SyncRunStatus.running
-        )
-        self.db.add(log)
-        await self.db.flush()  # برای گرفتن log.id پیش از شروع
-
+        log = SyncLog(site_id=site_id, started_at=started)
         try:
+            adapter = self._build_adapter(conn)
             # خواندن ردیف‌های خام پرسنل (ستون‌های تکراری حذف می‌شوند) و فیلتر شعبه
             columns = self._mapping_columns(mapping)
             raw_rows = await adapter.fetch_rows(mapping.table_name, list(dict.fromkeys(columns.values())))
+            if not raw_rows:
+                raise SyncError("منبع پرسنل خالی است. اتصال و جدول منبع را بررسی کنید.")
             raw_rows = self._filter_branch(mapping, raw_rows)
+            if not raw_rows:
+                raise SyncError("هیچ ردیفی با فیلتر شعبه مطابقت ندارد. ستون و کد شعبه را بررسی کنید.")
+            self._validate_rows(columns, raw_rows)
             # جدول‌های Lookup واحد و سمت (در صورت تعریف)
             department_lookup = await self._load_lookup_table(
                 adapter,
@@ -113,7 +124,7 @@ class SyncService:
             )
 
             # فیلتر واحد ریشه (فقط اگر ریشه تعریف شده باشد)
-            protected_codes: set[str] = set()  # کدهایی که در منبع هستند ولی مال این سایت نیستند
+            other_codes: set[str] = set()
             sibling_site_ids: set[int] = set()
             warning: str | None = None
             skipped_unassigned = 0
@@ -123,22 +134,30 @@ class SyncService:
                 raw_rows, owned_elsewhere, unassigned_codes, skipped_unassigned, warning = self._split_rows_by_org(
                     site_id, columns, raw_rows, assignment, department_lookup
                 )
-                protected_codes, pending = await self._protected_codes(site_id, owned_elsewhere)
-                if pending:
-                    note = f"{pending} نفر هنوز در این سایت‌اند ولی واحدشان متعلق به سایت دیگری است و منتظر Sync آن سایت برای انتقال‌اند."
-                    warning = f"{warning} | {note}" if warning else note
-                # پرسنلی که قبلاً (مثلاً پیش از تعیین/تغییر ریشه) وارد این سایت شده‌اند ولی واحدشان دیگر زیر هیچ ریشه‌ای نیست
-                # غیرفعال می‌شوند؛ مگر تعدادشان مشکوک زیاد باشد (احتمال تنظیم اشتباه ریشه) که فقط هشدار داده می‌شود.
-                stale_unassigned, keep_unassigned = await self._unassigned_guard(site_id, unassigned_codes)
-                if keep_unassigned:
-                    protected_codes |= unassigned_codes
-                    note = (
-                        f"{stale_unassigned} نفر از پرسنل فعال این سایت زیر هیچ ریشه‌ای نیستند؛ چون بیش از نیمی از پرسنل سایت‌اند "
-                        "غیرفعال نشدند. ریشه‌های سایت را بررسی کنید."
-                    )
-                    warning = f"{warning} | {note}" if warning else note
+                other_codes = set(owned_elsewhere) | unassigned_codes
+            if not raw_rows:
+                raise SyncError("بعد از فیلتر واحدهای سازمانی ردیفی برای سایت نماند. ریشه‌ها را بررسی کنید.")
 
-            inserted, updated, skipped_inactive, seen_codes, transferred = await self._upsert_employees(
+            if "is_active_raw" in columns:
+                for row in raw_rows:
+                    self._coerce_is_active(row[columns["is_active_raw"]])
+            active = set((await self.db.execute(select(Employee.personnel_code).where(
+                Employee.site_id == site_id, Employee.is_active.is_(True),
+                Employee.is_manually_created.is_(False),
+            ))).scalars())
+            own = {str(row[columns["personnel_code"]]).strip() for row in raw_rows}
+            if active and active.isdisjoint(own | other_codes):
+                raise SyncError("هیچ کدام از پرسنل فعال سایت در منبع پیدا نشدند. جدول، کد پرسنلی و شعبه را بررسی کنید.")
+            missing = active - own - other_codes
+            outside = active & other_codes
+            notes = []
+            if missing:
+                notes.append(f"{len(missing)} نفر از پرسنل فعال در خروجی شعبه پیدا نشدند. وضعیت آن‌ها حفظ شد. منبع و فیلتر شعبه را بررسی کنید.")
+            if outside:
+                notes.append(f"{len(outside)} نفر از پرسنل فعال خارج از محدودهٔ واحدهای این سایت‌اند. وضعیت آن‌ها حفظ شد. انتقال و ریشه‌ها را بررسی کنید.")
+            if warning:
+                notes.append(warning)
+            inserted, updated, skipped_inactive, deactivated_ids, transferred = await self._upsert_employees(
                 site_id,
                 columns,
                 raw_rows,
@@ -149,51 +168,72 @@ class SyncService:
                 education_lookup=education_lookup,
             )
 
+            photo_failed = False
             # همگام‌سازی عکس‌ها جدا از بقیه؛ خطای آن فقط لاگ می‌شود
             try:
-                await self._sync_employee_photos(site_id, adapter, mapping)
-            except Exception as photo_error:  # noqa: BLE001 - عکس پرسنل نباید کل Sync را ناموفق کند
-                logger.warning(
-                    "همگام‌سازی عکس پرسنل سایت %s ناموفق بود (بقیه Sync ادامه یافت): %s",
-                    site_id,
-                    photo_error,
-                )
-
-            deactivated = await self._deactivate_missing(site_id, seen_codes | protected_codes)
+                async with self.db.begin_nested():
+                    await self._sync_employee_photos(site_id, adapter, mapping)
+            except Exception:
+                logger.warning("Photo sync failed site=%s", site_id, exc_info=True)
+                photo_failed = True
+                notes.append("همگام‌سازی عکس‌ها کامل نشد.")
 
             # واحدهایی که در درخت منبع دیگر مال این سایت نیستند (و پرسنل فعالی در این سایت ندارند) حذف می‌شوند
-            if org_scope is not None:
+            if org_scope is not None and not (missing or outside):
                 removed_units = await self._remove_foreign_departments(site_id, org_scope[0])
                 if removed_units:
                     note = f"{len(removed_units)} واحد که دیگر زیر ریشه‌های این سایت نیست حذف شد: " + "، ".join(removed_units[:20])
-                    warning = f"{warning} | {note}" if warning else note
+                    notes.append(note)
 
-            # ثبت نتیجه موفق
-            log.status = SyncRunStatus.success
+            partial = bool(missing or outside or photo_failed)
+            log.status = SyncRunStatus.partial if partial else SyncRunStatus.success
             log.inserted_count = inserted
             log.updated_count = updated
-            log.deactivated_count = deactivated
+            log.deactivated_count = len(deactivated_ids)
             log.skipped_inactive_count = skipped_inactive
             log.skipped_unassigned_count = skipped_unassigned
             log.transferred_count = transferred
-            log.warning_message = warning
-
-            conn.last_sync_status = SyncStatus.success
+            log.warning_message = " ".join(notes) or None
+            conn.last_sync_status = SyncStatus.partial if partial else SyncStatus.success
             conn.last_sync_error = None
-
-        except Exception as e:  # noqa: BLE001 - هر خطایی باید در لاگ ثبت و به Admin نمایش داده شود
-            log.status = SyncRunStatus.failed
-            log.error_message = str(e)
-            conn.last_sync_status = SyncStatus.failed
-            conn.last_sync_error = str(e)
-
-        finally:
-            # زمان پایان و commit در هر حالت (موفق یا ناموفق)
-            log.finished_at = datetime.now(timezone.utc)
-            conn.last_sync_at = datetime.now(timezone.utc)
+            log.finished_at = conn.last_sync_at = datetime.now(timezone.utc)
+            self.db.add(log)
             await self.db.commit()
+        except Exception as exc:
+            # Never commit pending employee/account/session changes with the error log.
+            await self.db.rollback()
+            if isinstance(exc, SyncError):
+                reason = str(exc)
+            else:
+                logger.exception("Employee sync failed site=%s", site_id)
+                reason = "همگام‌سازی کامل نشد. اتصال، نگاشت و گزارش خطای سرور را بررسی کنید."
+            finished = datetime.now(timezone.utc)
+            log = SyncLog(site_id=site_id, started_at=started, finished_at=finished,
+                          status=SyncRunStatus.failed, error_message=reason)
+            self.db.add(log)
+            await self.db.execute(update(SiteConnection).where(
+                SiteConnection.site_id == site_id,
+                (SiteConnection.last_sync_at.is_(None)) | (SiteConnection.last_sync_at <= started),
+            ).values(last_sync_at=finished, last_sync_status=SyncStatus.failed, last_sync_error=reason))
+            await self.db.commit()
+            return log
 
+        # KaraWeb has its own transaction. Never start reassignment for a rolled-back departure.
+        if deactivated_ids:
+            await self._reassign_leave_approvers(deactivated_ids)
         return log
+
+    @staticmethod
+    def _validate_rows(columns: dict[str, str], rows: list[dict]) -> None:
+        seen = set()
+        for row in rows:
+            if not all(name in row for name in columns.values()):
+                raise SyncError("ستون‌های دریافتی با نگاشت پرسنل تطابق ندارند.")
+            raw = row[columns["personnel_code"]]
+            code = str(raw).strip() if raw is not None else ""
+            if not code or code in seen:
+                raise SyncError("کد پرسنلی خالی یا تکراری در خروجی شعبه وجود دارد.")
+            seen.add(code)
 
     async def preview_org_scope(self, site_id: int, mapping: EmployeeMapping) -> dict:
         """
@@ -230,11 +270,17 @@ class SyncService:
         # شمارش پرسنل فعال منبع در هر واحد (با فیلتر شعبه و ستون وضعیت، مثل Sync)
         columns = self._mapping_columns(mapping)
         rows = await adapter.fetch_rows(mapping.table_name, list(dict.fromkeys(columns.values())))
-        rows = self._filter_branch(mapping, rows)
+        try:
+            rows = self._filter_branch(mapping, rows)
+        except SyncError as exc:
+            return {**empty, "error": str(exc)}
         active_by_unit: dict[str, int] = {}
         for row in rows:
             if "is_active_raw" in columns:
-                active = self._coerce_is_active(row.get(columns["is_active_raw"]))
+                try:
+                    active = self._coerce_is_active(row.get(columns["is_active_raw"]))
+                except SyncError as exc:
+                    return {**empty, "error": str(exc)}
                 if mapping.is_active_inverted:
                     active = not active
                 if not active:
@@ -315,10 +361,11 @@ class SyncService:
             "total_sites": len(site_ids),
             "success_today": success_today,
             "failed_today": failed_today,
+            "partial_today": sum(s == SyncRunStatus.partial for s in latest_status_by_site.values()),
             "not_run_today": not_run_today,
         }
 
-    async def _get_site_connection(self, site_id: int) -> SiteConnection:
+    async def _get_site_connection(self, site_id: int, *, for_sync: bool = False) -> SiteConnection:
         """
         اتصال دیتابیس این Site را برمی‌گرداند — صرف‌نظر از این‌که Sync خودکار
         برایش روشن است یا خاموش (SiteConnection.is_active). آن فیلد فقط تعیین
@@ -326,15 +373,21 @@ class SyncService:
         اجرای دستی (از پنل Admin) و تست اتصال همیشه باید کار کنند تا وقتی Sync
         خودکار خاموش است هم بشود در صورت نیاز به‌صورت دستی همگام‌سازی کرد.
         """
-        result = await self.db.execute(select(SiteConnection).where(SiteConnection.site_id == site_id))
+        query = select(SiteConnection).where(SiteConnection.site_id == site_id)
+        if for_sync:
+            query = query.with_for_update(read=True).execution_options(populate_existing=True)
+        result = await self.db.execute(query)
         conn = result.scalar_one_or_none()
         if conn is None:  # بدون اتصال تعریف‌شده: SyncError
             raise SyncError("اتصال دیتابیس برای این Site تعریف نشده است")
         return conn
 
-    async def _get_mapping(self, site_id: int) -> EmployeeMapping:
+    async def _get_mapping(self, site_id: int, *, for_sync: bool = False) -> EmployeeMapping:
         """نگاشت پرسنل سایت را برمی‌گرداند؛ اگر تعریف نشده باشد SyncError."""
-        result = await self.db.execute(select(EmployeeMapping).where(EmployeeMapping.site_id == site_id))
+        query = select(EmployeeMapping).where(EmployeeMapping.site_id == site_id)
+        if for_sync:
+            query = query.with_for_update(read=True).execution_options(populate_existing=True)
+        result = await self.db.execute(query)
         mapping = result.scalar_one_or_none()
         if mapping is None:
             raise SyncError("Mapping ستون‌های پرسنلی برای این Site تعریف نشده است")
@@ -392,12 +445,13 @@ class SyncService:
     def _filter_branch(mapping: EmployeeMapping, rows: list[dict]) -> list[dict]:
         """
         اگر ستون و مقدار شعبه (مثل Employee.BranchCode) برای این سایت تنظیم شده باشد،
-        فقط ردیف‌های همان شعبه را نگه می‌دارد؛ پرسنل موجودِ شعبه‌های دیگر در این اجرا
-        «در منبع دیده نمی‌شوند» و غیرفعال می‌شوند. بدون تنظیم شعبه، همه ردیف‌ها برمی‌گردند.
+        فقط ردیف‌های همان شعبه را نگه می‌دارد. غیبت در خروجی وضعیت را تغییر نمی‌دهد.
         """
         column = (mapping.branch_code_column or "").strip()
         value = (mapping.branch_code_value or "").strip()
-        if not column or not value:
+        if bool(column) != bool(value):
+            raise SyncError("ستون و مقدار شعبه باید با هم تنظیم شوند.")
+        if not column:
             return rows
         return [row for row in rows if row.get(column) is not None and str(row.get(column)).strip() == value]
 
@@ -477,25 +531,6 @@ class SyncService:
             raise SyncError(str(e)) from e
         return assignment, set(roots_by_site) - {site_id}
 
-    async def _unassigned_guard(self, site_id: int, unassigned_codes: set[str]) -> tuple[int, bool]:
-        """
-        پرسنل فعال (غیردستی) این سایت را که واحدشان در منبع زیر هیچ ریشه‌ای نیست می‌شمارد.
-        خروجی: (تعداد، آیا باید محافظت شوند). محافظت فقط وقتی است که تعداد مشکوک زیاد باشد
-        (بیش از ۵ نفر و بیش از نیمی از پرسنل فعال سایت) تا ریشه‌ی اشتباه، سایت را خالی نکند.
-        """
-        if not unassigned_codes:
-            return 0, False
-        result = await self.db.execute(
-            select(Employee.personnel_code).where(
-                Employee.site_id == site_id,
-                Employee.is_active.is_(True),
-                Employee.is_manually_created.is_(False),
-            )
-        )
-        active_codes = [code for (code,) in result.all()]
-        stale = sum(1 for code in active_codes if code in unassigned_codes)
-        return stale, stale > 5 and stale * 2 > len(active_codes)
-
     async def _remove_foreign_departments(self, site_id: int, assignment: dict[str, int | None]) -> list[str]:
         """
         واحدهای این سایت را که کدشان در درخت منبع هست ولی به سایت دیگری می‌رسد یا زیر هیچ ریشه‌ای نیست حذف می‌کند
@@ -534,39 +569,6 @@ class SyncService:
             await self.db.flush()
             logger.info("سایت %s: %s واحد خارج از ریشه‌ها حذف شد", site_id, len(removed))
         return removed
-
-    async def _protected_codes(self, site_id: int, owned_elsewhere: dict[str, int]) -> tuple[set[str], int]:
-        """
-        کدهای پرسنلی‌ای را که رکوردشان در این سایت نباید غیرفعال شود مشخص می‌کند:
-        متعلق به سایت دیگر فقط تا وقتی آن سایت هنوز رکوردی برایشان ندارد (منتظر انتقال)؛
-        اگر آن سایت رکورد دارد، نسخه‌ی این سایت تکراری است و غیرفعال می‌شود.
-        (بی‌سایت‌ها جدا در _unassigned_guard بررسی می‌شوند.)
-        خروجی: (مجموعه کدهای محافظت‌شده، تعداد رکوردهای این سایت که منتظر انتقال‌اند).
-        """
-        protected: set[str] = set()
-        if not owned_elsewhere:
-            return protected, 0
-        # کدهایی که سایت مالکشان هنوز رکوردی ندارد
-        result = await self.db.execute(
-            select(Employee.personnel_code, Employee.site_id).where(
-                Employee.personnel_code.in_(owned_elsewhere.keys()),
-                Employee.site_id.in_(set(owned_elsewhere.values())),
-            )
-        )
-        present = {(code, sid) for code, sid in result.all()}
-        waiting = {code for code, owner in owned_elsewhere.items() if (code, owner) not in present}
-        protected |= waiting
-        if not waiting:
-            return protected, 0
-        # چند نفر از این منتظران هنوز رکورد فعال در همین سایت دارند (برای هشدار)
-        here = await self.db.execute(
-            select(Employee.personnel_code).where(
-                Employee.site_id == site_id,
-                Employee.personnel_code.in_(waiting),
-                Employee.is_active.is_(True),
-            )
-        )
-        return protected, len(here.all())
 
     @staticmethod
     def _split_rows_by_org(
@@ -666,14 +668,13 @@ class SyncService:
 
     @staticmethod
     def _coerce_is_active(raw_value) -> bool:
-        """مقدار خام ستون is_active منبع را به True/False تبدیل می‌کند (NULL = فعال؛ رشته‌های _FALSY_ACTIVE_VALUES = غیرفعال)."""
-        if raw_value is None:
+        """Reject unknown flags before inversion, especially NULL in IsCut."""
+        value = str(raw_value).strip().lower().translate(_STATUS_DIGITS)
+        if raw_value == 1 or value in _TRUE_ACTIVE_VALUES:
             return True
-        if isinstance(raw_value, bool):
-            return raw_value
-        if isinstance(raw_value, (int, float)):
-            return bool(raw_value)
-        return str(raw_value).strip().lower() not in _FALSY_ACTIVE_VALUES
+        if raw_value == 0 or value in _FALSY_ACTIVE_VALUES:
+            return False
+        raise SyncError("مقدار وضعیت فعال یا ترک کار خالی یا نامعتبر است. نگاشت ستون وضعیت را بررسی کنید.")
 
     @staticmethod
     def _normalize_jalali_date(raw_value) -> str | None:
@@ -787,17 +788,16 @@ class SyncService:
         is_active_inverted: bool = False,
         transfer_from_site_ids: set[int] | None = None,
         education_lookup: dict[str, str] | None = None,
-    ) -> tuple[int, int, int, set[str], int]:
+    ) -> tuple[int, int, int, list[int], int]:
         """
         ردیف‌های خام منبع را به رکوردهای Employee این سایت تبدیل و Insert/Update می‌کند.
         transfer_from_site_ids: سایت‌های هم‌منبعی که اگر پرسنلِ این سایت هنوز آنجا رکورد دارد، همان رکورد منتقل شود.
-        خروجی: (تعداد درج، تعداد به‌روزرسانی، تعداد ردشده به‌خاطر غیرفعال بودن، مجموعه کدهای پرسنلی دیده‌شده، تعداد انتقال).
+        خروجی: (تعداد درج، تعداد به‌روزرسانی، تعداد ردشده به‌خاطر غیرفعال بودن، شناسه‌های غیرفعال‌شده، تعداد انتقال).
         """
         inserted = 0
         updated = 0
         skipped_inactive = 0
         transferred = 0
-        seen_codes: set[str] = set()
         deactivated_employee_ids: list[int] = []  # پرسنلی که در این اجرا از فعال به غیرفعال رفتند
         reactivated_employee_ids: list[int] = []  # پرسنلی که در این اجرا از غیرفعال به فعال برگشتند
         now = datetime.now(timezone.utc)
@@ -840,7 +840,6 @@ class SyncService:
             personnel_code = str(raw_code).strip() if raw_code is not None else ""
             if not personnel_code:
                 continue  # ردیف بدون کد پرسنلی معتبر نادیده گرفته می‌شود
-            seen_codes.add(personnel_code)
 
             first_name = str(row.get(columns["first_name"]) or "").strip()
             last_name = str(row.get(columns["last_name"]) or "").strip()
@@ -925,6 +924,9 @@ class SyncService:
                 existing_by_code[personnel_code] = existing
                 transferred += 1
 
+            if existing is not None and "is_active_raw" not in columns:
+                is_active = existing.is_active
+
             if existing is None and not is_active:
                 # پرسنل جدیدی که در منبع غیرفعال/کات است اصلاً Import نمی‌شود. پرسنل موجودی که
                 # کات شده رکورد و سوابقش حفظ می‌شود و فقط is_active=False می‌گیرد (شاخه Update پایین).
@@ -1005,7 +1007,7 @@ class SyncService:
         await self._deactivate_linked_users(deactivated_employee_ids, now)
         await self._reactivate_linked_users(reactivated_employee_ids)
         await self._insurance_on_status_change(deactivated_employee_ids, reactivated_employee_ids)
-        return inserted, updated, skipped_inactive, seen_codes, transferred
+        return inserted, updated, skipped_inactive, deactivated_employee_ids, transferred
 
     async def _insurance_on_status_change(self, deactivated_ids: list[int], reactivated_ids: list[int]) -> None:
         """
@@ -1015,7 +1017,6 @@ class SyncService:
         """
         if deactivated_ids:
             await self._reassign_loan_approvers(deactivated_ids)
-            await self._reassign_leave_approvers(deactivated_ids)
         if not deactivated_ids and not reactivated_ids:
             return
         from app.services.insurance_service import InsuranceService
@@ -1038,7 +1039,9 @@ class SyncService:
         from app.services.leave_request_service import LeaveRequestService
 
         try:
-            moved = await LeaveRequestService(self.db).on_employees_left(deactivated_ids)
+            async with AsyncSession(bind=self.db.bind, expire_on_commit=False) as followup:
+                async with followup.begin():
+                    moved = await LeaveRequestService(followup).on_employees_left(deactivated_ids)
             if moved:
                 logger.info("%s درخواست مرخصی/ماموریت از تأییدکننده‌ی ترک‌کار منتقل شد", moved)
         except Exception:  # انتقال تأییدکننده نباید Sync پرسنل را ناموفق کند
@@ -1214,29 +1217,3 @@ class SyncService:
         await self.db.flush()
         logger.info("Photo sync site %s: %s photo updates, %s repaired in place, %s skipped",
                     site_id, updated, repaired, failed)
-
-    async def _deactivate_missing(self, site_id: int, seen_codes: set[str]) -> int:
-        """
-        پرسنل فعال این سایت که در این اجرا در منبع دیده نشدند (seen_codes) را غیرفعال می‌کند (بدون حذف).
-        پرسنل افزوده‌شده دستی (is_manually_created) مستثنا هستند، چون هرگز در منبع وجود ندارند.
-        خروجی: تعداد پرسنل غیرفعال‌شده.
-        """
-        result = await self.db.execute(
-            select(Employee).where(
-                Employee.site_id == site_id,
-                Employee.is_active.is_(True),
-                Employee.is_manually_created.is_(False),
-            )
-        )
-        count = 0
-        deactivated_employee_ids: list[int] = []
-        for emp in result.scalars().all():
-            if emp.personnel_code not in seen_codes:
-                emp.is_active = False
-                deactivated_employee_ids.append(emp.id)
-                count += 1
-        await self.db.flush()
-        # حساب کاربری پرسنل حذف‌شده از منبع هم غیرفعال می‌شود (نشست‌های باز باطل)
-        await self._deactivate_linked_users(deactivated_employee_ids, datetime.now(timezone.utc))
-        await self._insurance_on_status_change(deactivated_employee_ids, [])
-        return count

@@ -55,4 +55,5 @@ class SyncStatusSummaryOut(BaseModel):
     total_sites: int
     success_today: int
     failed_today: int
+    partial_today: int = 0
     not_run_today: int
