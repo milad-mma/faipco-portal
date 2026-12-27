@@ -2,7 +2,7 @@
 Endpointهای احراز هویت (Authentication).
 - login: فرم ورود یکپارچه برای کاربران مدیریت و پرسنل؛ refresh: تمدید توکن.
 - me / me/password / me/contact-info: اطلاعات، رمز عبور و اطلاعات تماس کاربر جاری.
-- me/password/otp-options، me/password/otp، me/mobile/otp: کد تأیید یک‌بارمصرف برای تغییر رمز و موبایل.
+- me/password/otp-options، me/password/otp، me/mobile/otp، me/email/otp: کد تأیید یک‌بارمصرف برای تغییر رمز و موبایل و ایمیل.
 - forgot-password / verify-reset-code / reset-password: جریان بازنشانی رمز عبور با ایمیل یا پیامک.
 """
 from pydantic import BaseModel, Field
@@ -22,6 +22,7 @@ from app.models.user import User
 from app.schemas.auth import (
     ChangePasswordRequest,
     ContactInfoUpdateRequest,
+    EmailOtpRequest,
     ForgotPasswordRequest,
     LoginRequest,
     MobileOtpRequest,
@@ -334,7 +335,7 @@ async def send_mobile_otp(
             detail="این حساب به هیچ پرسنلی متصل نیست، پس موبایل قابل‌ذخیره نیست",
         )
     try:
-        new_mobile = normalize_mobile(payload.mobile)
+        new_mobile = normalize_mobile(normalize_search_text(payload.mobile))
     except ContactInfoUpdateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     if new_mobile == (await otp_service.user_mobile(db, current_user) or ""):
@@ -452,35 +453,74 @@ async def revoke_other_sessions(
     await db.commit()
 
 
+async def _email_sms_target(db, employee, user, email):
+    if not employee or not employee.mobile:
+        raise HTTPException(400, "برای تأیید ایمیل ابتدا یک شمارهٔ موبایل ثبت کنید.")
+    if (employee.email or user.email or "").strip().casefold() == email.casefold():
+        raise HTTPException(400, "این ایمیل قبلاً ثبت شده است.")
+    try:
+        mobile = normalize_mobile(normalize_search_text(employee.mobile))
+    except ContactInfoUpdateError:
+        raise HTTPException(400, "شمارهٔ ثبت‌شده معتبر نیست. ابتدا شمارهٔ موبایل را اصلاح کنید.")
+    if not await otp_service.sms_available(db):
+        raise HTTPException(400, "سرویس پیامک فعال نیست. ثبت ایمیل به تأیید پیامکی نیاز دارد.")
+    return mobile
+
+
+@router.post("/me/email/otp")
+async def send_email_change_sms(
+    payload: EmailOtpRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Confirm this email change by SMS. Never take the SMS destination from the client."""
+    employee = await db.get(Employee, current_user.employee_id) if current_user.employee_id else None
+    target = await _email_sms_target(db, employee, current_user, payload.email)
+    try:
+        ttl = await otp_service.request_code(
+            db, current_user, purpose=otp_service.PURPOSE_EMAIL, channel="sms",
+            destination=target, email=payload.email,
+        )
+    except otp_service.OtpError as err:
+        raise _otp_http_error(err)
+    return {"masked_contact": otp_service.mask_mobile(target), "expires_in_seconds": ttl,
+            "resend_cooldown_seconds": otp_service.RESEND_COOLDOWN_SECONDS}
+
+
 @router.put("/me/contact-info")
 async def update_my_contact_info_endpoint(
     payload: ContactInfoUpdateRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    ایمیل/موبایل کاربر جاری را به‌روزرسانی می‌کند؛ اگر ستون متناظر در نگاشت ستون‌های سایت پرسنل
-    تنظیم شده باشد، در دیتابیس اصلی سایت هم نوشته می‌شود (write-back)، وگرنه فقط در دیتابیس پرتال.
-    دسترسی: هر کاربر واردشده. تغییر ایمیل تأیید نمی‌خواهد. اگر موبایل واقعاً تغییر کند، mobile_otp_code (کد
-    پیامک‌شده به شماره‌ی جدید با POST /auth/me/mobile/otp) لازم است؛ فقط وقتی سرویس پیامک خاموش است، رمز فعلی
-    (برای پرسنل بدون رمز اختصاصی: کد ملی) جای آن را می‌گیرد.
-    خطا: 400 برای مقدار نامعتبر، خطای ذخیره یا کد/رمز نادرست.
-    """
-    # موبایل فعلی ذخیره‌شده (همان منبع /auth/me: Employee)
-    stored_mobile = None
+    """Save only the confirmed field, including when a legacy form submits both."""
+    employee = None
     if current_user.employee_id is not None:
-        employee = await db.get(Employee, current_user.employee_id)
-        if employee is not None:
-            stored_mobile = employee.mobile
-
+        employee = await db.get(Employee, current_user.employee_id, with_for_update=True, populate_existing=True)
+    stored = (employee.mobile if employee else None) or ""
+    previous_email = (employee.email if employee else None) or current_user.email or ""
+    email = payload.email if payload.email and payload.email.casefold() != previous_email.strip().casefold() else None
     try:
-        new_mobile = normalize_mobile(payload.mobile)
+        new_mobile = normalize_mobile(normalize_search_text(payload.mobile)) if payload.mobile is not None else None
     except ContactInfoUpdateError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    mobile_changed = new_mobile != (stored_mobile or "")
+        raise HTTPException(status_code=400, detail=str(e))
+    if new_mobile == "".join(c for c in normalize_search_text(stored) if c.isdigit()):
+        new_mobile = None
+    if email and new_mobile:
+        raise HTTPException(400, "شماره موبایل و ایمیل را جداگانه تغییر دهید.")
+    if not email and not new_mobile:
+        raise HTTPException(400, "تغییری برای ذخیره وجود ندارد.")
 
-    if mobile_changed:
-        # 400 (نه 401) تا interceptor فرانت آن را «توکن منقضی» تلقی و رفرش/خروج نکند
+    if email:
+        target = await _email_sms_target(db, employee, current_user, email)
+        try:
+            await otp_service.verify_and_consume(
+                db, current_user, purpose=otp_service.PURPOSE_EMAIL,
+                code=payload.email_otp_code, destination=target, email=email,
+            )
+        except otp_service.OtpError as err:
+            raise _otp_http_error(err)
+    elif new_mobile:
         if await otp_service.sms_available(db):
             # کد پیامک‌شده به همان شماره‌ی جدید (ثابت می‌کند شماره در دست کاربر است)
             try:
@@ -503,7 +543,7 @@ async def update_my_contact_info_endpoint(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     try:
-        result = await update_my_contact_info(db, current_user, email=payload.email, mobile=payload.mobile)
+        result = await update_my_contact_info(db, current_user, email=email, mobile=new_mobile)
     except ContactInfoUpdateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return result

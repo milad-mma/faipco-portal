@@ -1,7 +1,8 @@
 """
 سرویس کد تأیید یک‌بارمصرف (OTP) برای عملیات حساس داخل پروفایل کاربر واردشده (جدول verification_codes، Migration 112).
 
-دو کاربرد:
+سه کاربرد:
+- افزودن یا تغییر ایمیل با کد پیامکی به موبایل فعلی، وابسته به همان آدرس جدید.
 - تغییر رمز عبور (purpose="password"): کد ۶ رقمی به موبایل (پیامک) یا ایمیل خود کاربر فرستاده می‌شود و
   جای «رمز عبور فعلی» را می‌گیرد. اگر کاربر هیچ کانال قابل‌استفاده‌ای نداشته باشد (موبایل/ایمیل ثبت نشده یا
   سرویس پیامک/ایمیل در پنل خاموش باشد)، همان روش قبلی (رمز فعلی) استفاده می‌شود.
@@ -42,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 PURPOSE_PASSWORD = "password"
 PURPOSE_MOBILE = "mobile"
+PURPOSE_EMAIL = "email"
 CODE_TTL_SECONDS = 5 * 60  # عمر کد
 RESEND_COOLDOWN_SECONDS = 60  # فاصله‌ی مجاز بین دو ارسال
 MAX_ATTEMPTS = 5  # حداکثر کد اشتباه برای یک کد
@@ -70,6 +72,14 @@ class OtpOptions:
 def _hash(code: str) -> str:
     """هش SHA-256 کد (hex)."""
     return hashlib.sha256(code.encode()).hexdigest()
+
+
+def _bound_hash(code: str, purpose: str, email: str | None) -> str:
+    if purpose != PURPOSE_EMAIL:
+        return _hash(code)
+    if not email:
+        raise OtpError("ایمیل جدید را وارد کنید.")
+    return _hash(f"contact-email:{email}\0{code}")
 
 
 def normalize_code(raw: str | None) -> str:
@@ -149,7 +159,8 @@ async def _lock_profile_code(db: AsyncSession, user_id: int, purpose: str) -> No
 
 
 async def request_code(
-    db: AsyncSession, user: User, *, purpose: str, channel: str, destination: str
+    db: AsyncSession, user: User, *, purpose: str, channel: str, destination: str,
+    email: str | None = None,
 ) -> int:
     """
     کد تازه می‌سازد، کدهای قبلی همین هدف را باطل و کد را به destination می‌فرستد.
@@ -187,7 +198,7 @@ async def request_code(
         purpose=purpose,
         channel=channel,
         destination=destination,
-        code_hash=_hash(code),
+        code_hash=_bound_hash(code, purpose, email),
         created_at=now,
         expires_at=now + timedelta(seconds=CODE_TTL_SECONDS),
         attempts=0,
@@ -213,7 +224,8 @@ async def request_code(
 
 
 async def verify_and_consume(
-    db: AsyncSession, user: User, *, purpose: str, code: str | None, destination: str | None = None
+    db: AsyncSession, user: User, *, purpose: str, code: str | None, destination: str | None = None,
+    email: str | None = None,
 ) -> None:
     """
     آخرین کد معتبر این هدف را با code مقایسه می‌کند؛ اگر destination داده شود، کد باید برای همان مقصد ارسال شده باشد.
@@ -241,9 +253,11 @@ async def verify_and_consume(
     ).scalar_one_or_none()
     if row is None:
         raise OtpError("کد تأیید منقضی شده یا ارسال نشده است؛ دوباره «ارسال کد» را بزنید.")
+    if purpose == PURPOSE_EMAIL and (not destination or row.destination != destination or row.channel != "sms"):
+        raise OtpError("شمارهٔ حساب تغییر کرده است. کد تازه دریافت کنید.")
     if destination is not None and row.destination != destination:
         raise OtpError("کد تأیید برای این شماره ارسال نشده است؛ برای شماره‌ی جدید دوباره «ارسال کد» را بزنید.")
-    if not hmac.compare_digest(row.code_hash, _hash(code)):
+    if not hmac.compare_digest(row.code_hash, _bound_hash(code, purpose, email)):
         row.attempts += 1
         if row.attempts >= MAX_ATTEMPTS:
             row.used_at = now  # باطل

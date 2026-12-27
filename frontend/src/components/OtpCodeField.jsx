@@ -18,6 +18,8 @@ export default function OtpCodeField({
   sendDisabled = false,
   sendLabel = "ارسال کد",
   resetKey,
+  initialDelivery,
+  onSendingChange,
 }) {
   const [sentTo, setSentTo] = useState(""); // مقصد ماسک‌شده‌ی آخرین ارسال
   const [cooldown, setCooldown] = useState(0); // ثانیه تا امکان ارسال دوباره
@@ -26,10 +28,10 @@ export default function OtpCodeField({
 
   // با عوض شدن مقصد (شماره/کانال)، ارسال قبلی دیگر معتبر نیست
   useEffect(() => {
-    setSentTo("");
-    setCooldown(0);
+    setSentTo(initialDelivery?.masked_contact || "");
+    setCooldown(initialDelivery?.resend_cooldown_seconds || 0);
     setError("");
-  }, [resetKey]);
+  }, [resetKey, initialDelivery]);
 
   // شمارش معکوس ثانیه‌ای
   useEffect(() => {
@@ -41,6 +43,7 @@ export default function OtpCodeField({
   async function handleSend() {
     setError("");
     setSending(true);
+    onSendingChange?.(true);
     try {
       const data = await onSend();
       setSentTo(data?.masked_contact || "");
@@ -48,9 +51,10 @@ export default function OtpCodeField({
     } catch (err) {
       const retry = Number(err.response?.headers?.["retry-after"]);
       if (retry > 0) setCooldown(retry);
-      setError(err.response?.data?.detail || "ارسال کد با خطا مواجه شد.");
+      setError(typeof err.response?.data?.detail === "string" ? err.response.data.detail : "ارسال کد با خطا مواجه شد.");
     } finally {
       setSending(false);
+      onSendingChange?.(false);
     }
   }
 
@@ -64,15 +68,16 @@ export default function OtpCodeField({
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-      <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
+      <Box sx={{ display: "flex", gap: 1, flexDirection: initialDelivery ? { xs: "column", sm: "row" } : "row", alignItems: initialDelivery ? "stretch" : "flex-start" }}>
         <TextField
           label="کد تأیید"
           value={value}
           onChange={(e) => onChange(e.target.value.replace(/[^0-9۰-۹٠-٩]/g, "").slice(0, 6))}
           inputProps={{ inputMode: "numeric", dir: "ltr", style: { textAlign: "center", letterSpacing: 4 } }}
+          autoFocus={Boolean(initialDelivery)}
           autoComplete="one-time-code"
-          disabled={disabled}
-          sx={{ flex: 1 }}
+          disabled={disabled || sending}
+          sx={{ flex: initialDelivery ? { xs: "auto", sm: 1 } : 1, minWidth: 0 }}
         />
         <Button
           variant="outlined"

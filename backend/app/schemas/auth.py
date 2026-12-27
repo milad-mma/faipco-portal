@@ -59,15 +59,15 @@ class ResetPasswordRequest(BaseModel):
     identifier: str | None = Field(default=None, max_length=255)
 
 
-class ContactInfoUpdateRequest(BaseModel):
-    """
-    بدنه‌ی PUT /auth/me/contact-info؛ موبایل اجباری است (منبع اصلی اطلاع‌رسانی/بازیابی حساب) و ایمیل اختیاری.
-    تغییر ایمیل تأیید نمی‌خواهد. تغییر موبایل: mobile_otp_code (کد پیامک‌شده به شماره‌ی جدید)؛ فقط اگر سرویس
-    پیامک خاموش باشد، به‌جای آن current_password (برای پرسنل بدون رمز اختصاصی = کد ملی) لازم است.
-    """
+class EmailOtpRequest(BaseModel):
+    email: EmailStr = Field(max_length=255)
 
-    email: EmailStr | None = None
-    mobile: str = Field(min_length=1, max_length=32)
+
+class ContactInfoUpdateRequest(BaseModel):
+    """Only one changed field per confirmation. Email uses SMS to the stored mobile."""
+    email: EmailStr | None = Field(default=None, max_length=255)
+    email_otp_code: str | None = Field(default=None, max_length=20)
+    mobile: str | None = Field(default=None, min_length=1, max_length=32)
     current_password: str | None = Field(default=None, max_length=256)
     mobile_otp_code: str | None = Field(default=None, max_length=20)
 

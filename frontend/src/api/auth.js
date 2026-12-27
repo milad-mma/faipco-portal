@@ -105,17 +105,19 @@ export async function resetPasswordRequest(
 
 // PUT /auth/me/contact-info؛ فقط فیلدهای ارسال‌شده (ایمیل/موبایل) را به‌روز می‌کند؛ خروجی: اطلاعات به‌روزشده.
 // تغییر موبایل: mobileOtpCode (کد پیامک‌شده به شماره‌ی جدید)؛ فقط اگر سرویس پیامک خاموش باشد currentPassword.
-// تغییر ایمیل تأیید نمی‌خواهد.
+// تغییر ایمیل با کد پیامکی شمارهٔ ثبت‌شده
 export async function updateMyContactInfo({
   email,
   mobile,
   currentPassword,
   mobileOtpCode,
+  emailOtpCode,
 }) {
   const payload = {};
   if (email !== undefined) payload.email = email;
   if (mobile !== undefined) payload.mobile = mobile;
   if (currentPassword) payload.current_password = currentPassword;
+  if (emailOtpCode) payload.email_otp_code = emailOtpCode;
   if (mobileOtpCode) payload.mobile_otp_code = mobileOtpCode;
   const { data } = await apiClient.put("/auth/me/contact-info", payload);
   return data;
@@ -160,5 +162,10 @@ export async function setMySessionLimit(maxSessions) {
   const { data } = await apiClient.put("/auth/me/sessions/limit", {
     max_sessions: maxSessions,
   });
+  return data;
+}
+
+export async function sendEmailChangeOtp(email) {
+  const { data } = await apiClient.post("/auth/me/email/otp", { email });
   return data;
 }
