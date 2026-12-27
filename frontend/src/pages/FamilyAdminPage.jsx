@@ -40,7 +40,7 @@ import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import BackLink from "../components/BackLink";
 import PillTabs from "../components/PillTabs";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope, useSiteChoices } from "../components/SiteFilterSelect";
 import { useAuth } from "../context/AuthContext";
 import {
   approveFamilyProfile,
@@ -366,7 +366,9 @@ function InsuranceImportDialog({ open, onClose, onDone }) {
       setError("");
     }
   }, [open]);
+  const choices = useSiteChoices("family.manage", open);
   async function submit() {
+    if (!choices.accepts(siteId)) return;
     setBusy(true);
     setError("");
     try {
@@ -407,6 +409,7 @@ function InsuranceImportDialog({ open, onClose, onDone }) {
             </MenuItem>
           </TextField>
           <SiteFilterSelect
+            choices={choices}
             value={siteId}
             permission="family.manage"
             onChange={setSiteId}
@@ -451,7 +454,7 @@ function InsuranceImportDialog({ open, onClose, onDone }) {
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>بستن</Button>
-        <Button variant="contained" onClick={submit} disabled={busy || !file}>
+        <Button variant="contained" onClick={submit} disabled={busy || !file || !choices.accepts(siteId)}>
           ورود
         </Button>
       </DialogActions>
@@ -735,10 +738,14 @@ function DetailDialog({
 
 // ---------- تب فهرست ----------
 
-function ListTab({ canManage, formSettings }) {
+function ListTab(props) {
+  return <SiteFilterScope permission={props.canManage ? "family.manage" : "family.view"}><ListTabContent {...props} /></SiteFilterScope>;
+}
+
+function ListTabContent({ canManage, formSettings }) {
+  const [siteId, setSiteId] = useReportSite();
   const [filters, setFilters] = useState({
     search: "",
-    siteId: null,
     status: "",
     flag: "",
     asOf: "",
@@ -757,7 +764,7 @@ function ListTab({ canManage, formSettings }) {
   const asOfValid = !filters.asOf || /^\d{4}\/\d{2}\/\d{2}$/.test(filters.asOf);
   const params = {
     search: debouncedSearch || undefined,
-    site_id: filters.siteId || undefined,
+    site_id: siteId || undefined,
     status_filter: filters.status || undefined,
     flag: filters.flag || undefined,
     as_of: asOfValid && filters.asOf ? filters.asOf : undefined,
@@ -779,7 +786,7 @@ function ListTab({ canManage, formSettings }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     debouncedSearch,
-    filters.siteId,
+    siteId,
     filters.status,
     filters.flag,
     filters.asOf,
@@ -828,9 +835,9 @@ function ListTab({ canManage, formSettings }) {
           </Grid>
           <Grid item xs={12} sm={6} md={2}>
             <SiteFilterSelect
-              value={filters.siteId}
+              value={siteId}
               permission={canManage ? "family.manage" : "family.view"}
-              onChange={(v) => setFilter({ siteId: v })}
+              onChange={v => { setSiteId(v); setPage(0); }}
               size="small"
               sx={{ width: "100%" }}
             />

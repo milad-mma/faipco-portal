@@ -43,7 +43,7 @@ import BackLink from "../components/BackLink";
 import EmployeeSearchField from "../components/EmployeeSearchField";
 import JalaliDateTimePicker from "../components/JalaliDateTimePicker";
 import PillTabs from "../components/PillTabs";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope } from "../components/SiteFilterSelect";
 import LinkifiedText from "../components/LinkifiedText";
 import { useAuth } from "../context/AuthContext";
 import SearchField from "../components/SearchField";
@@ -439,10 +439,14 @@ const MEMBER_FILTERS = [
  * تب «ثبت‌نام‌ها»: نوار جستجو و فیلتر سایت، آمار (ثبت‌نام‌شده/فعال/نکرده)،
  * جدول صفحه‌بندی‌شده و دکمه‌ی خروجی Excel. کلیک روی هر سطر پنجره‌ی جزئیات را باز می‌کند.
  */
-function RegistrationsTab({ canManage, period }) {
+function RegistrationsTab(props) {
+  return <SiteFilterScope permission="insurance.view"><RegistrationsTabContent {...props} /></SiteFilterScope>;
+}
+
+function RegistrationsTabContent({ canManage, period }) {
   const { refetchUser } = useAuth();
   const [searchParams] = useSearchParams();
-  const [siteId, setSiteId] = useState(null);
+  const [siteId, setSiteId] = useReportSite();
   // فیلتر وضعیت (MEMBER_FILTERS)؛ لینک اعلان ترک کار (?filter=left) مستقیم «ترک کار — بررسی‌نشده» را باز می‌کند
   const [memberFilter, setMemberFilter] = useState(() =>
     searchParams.get("filter") === "left" ? "left_unreviewed" : "",

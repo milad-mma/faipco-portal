@@ -39,7 +39,7 @@ import {
 } from "../api/hr";
 import { fetchTodayBirthdays } from "../api/employees";
 import DefaultPersonAvatar from "../components/DefaultPersonAvatar";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useSiteChoices } from "../components/SiteFilterSelect";
 import ModuleNotificationTemplates from "../components/ModuleNotificationTemplates";
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i); // گزینه‌های ساعت ۰ تا ۲۳
@@ -106,7 +106,9 @@ export default function BirthdayMessagesPage() {
   const [exportError, setExportError] = useState("");
 
   // دانلود Excel متولدین ماه انتخابی (یا همه‌ی ماه‌ها با یک برگه برای هر ماه)
+  const choices = useSiteChoices("birthdays.messages");
   async function handleExport() {
+    if (!choices.accepts(exportSiteId)) return;
     setIsExporting(true);
     setExportError("");
     try {
@@ -319,6 +321,7 @@ export default function BirthdayMessagesPage() {
           useFlexGap
         >
           <SiteFilterSelect
+            choices={choices}
             value={exportSiteId}
             onChange={setExportSiteId}
             permission="birthdays.messages"
@@ -349,7 +352,7 @@ export default function BirthdayMessagesPage() {
               )
             }
             onClick={handleExport}
-            disabled={isExporting}
+            disabled={isExporting || !choices.accepts(exportSiteId)}
             sx={{ height: 40, whiteSpace: "nowrap" }}
           >
             دانلود Excel

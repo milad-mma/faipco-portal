@@ -1,7 +1,7 @@
 // صفحه‌ی تنظیمات یک سایت (مسیر /sites/:siteId/settings).
 // تب‌ها: اتصال دیتابیس منبع، Mapping ستون‌های پرسنل، موقعیت GPS، نگاشت تردد کاراوب و نگاشت مرخصی/ماموریت کاراوب.
 // هر تب فرم مستقل خود را با ذخیره/حذف جداگانه دارد و نام جداول/ستون‌های کاراوب از همین‌جا قابل‌تغییر است.
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Accordion,
@@ -31,7 +31,7 @@ import {
   fetchSiteAttendanceMapping,
   fetchSiteConnection,
   fetchSiteMapping,
-  fetchSites,
+  fetchSiteGps,
   updateSiteGpsLocation,
   upsertSiteAttendanceMapping,
   upsertSiteConnection,
@@ -46,6 +46,8 @@ import {
 import OrgRootFilterSection from "../components/OrgRootFilterSection";
 import SchemaDiscoveryDialog from "../components/SchemaDiscoveryDialog";
 import BackLink from "../components/BackLink";
+import { useReadScope } from "../context/AuthContext";
+import { cacheGeneration } from "../api/swrCache";
 import PillTabs from "../components/PillTabs";
 
 // انواع دیتابیس منبع قابل اتصال
@@ -380,8 +382,29 @@ function KaraSchemaAccordion({
 
 // کامپوننت صفحه‌ی تنظیمات سایت؛ siteId از URL و تب اولیه از پارامتر ?tab= خوانده می‌شود.
 // همه‌ی تنظیمات سایت را یک‌جا بارگذاری و فرم هر تب را مدیریت می‌کند.
+const sectionReads = {
+  gps: fetchSiteGps, connection: fetchSiteConnection, mapping: fetchSiteMapping,
+  "attendance-mapping": fetchSiteAttendanceMapping, "leave-mapping": fetchLeaveRequestMapping,
+};
+
+function readError(err) {
+  switch (err.response?.status) {
+    case 403: return "اجازهٔ دسترسی به این بخش از تنظیمات سایت را ندارید.";
+    case 404: return "سایت یا مسیر تنظیمات پیدا نشد. فهرست سایت‌ها را بررسی کنید.";
+    case 409: return "مدیر دیگری تنظیمات را تغییر داده یا نسخهٔ فرم معتبر نیست. با دریافت مجدد، ویرایش ذخیره‌نشدهٔ همین بخش جایگزین می‌شود.";
+    default: return err.invalidSnapshot
+      ? "نسخهٔ معتبر تنظیمات دریافت نشد. هماهنگی نسخهٔ پرتال و سرور را بررسی کنید."
+      : "دریافت اطلاعات این بخش ناموفق بود. تنظیمات ذخیره‌شده را نمی‌توان تأیید کرد.";
+  }
+}
+
 export default function SiteSettingsPage() {
   const { siteId } = useParams();
+  const scope = useReadScope();
+  return <SettingsForm key={`${scope}:${siteId}`} siteId={siteId} scope={scope} />;
+}
+
+function SettingsForm({ siteId, scope }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   // تب اولیه از پارامتر ?tab=؛ مقدار نامعتبر یا خالی = connection
@@ -443,16 +466,24 @@ export default function SiteSettingsPage() {
     );
   }
   // بارگذاری نام‌های پیش‌فرض ستون‌های تکمیلی کاراوب از سرور
+  const [defaultsError, setDefaultsError] = useState(false);
+  const [defaultsAttempt, setDefaultsAttempt] = useState(0);
   useEffect(() => {
-    fetchKaraSchemaDefaults()
-      .then(setKaraDefaults)
-      .catch(() => setKaraDefaults(null));
-  }, []);
+    let active = true;
+    setDefaultsError(false);
+    fetchKaraSchemaDefaults().then(data => {
+      if (!data?.attendance || !data?.leave) throw new Error("Missing KaraWeb defaults");
+      if (active) setKaraDefaults(data);
+    }).catch(() => { if (active) setDefaultsError(true); });
+    return () => { active = false; };
+  }, [defaultsAttempt]);
   const [hasExistingLeaveMapping, setHasExistingLeaveMapping] = useState(false);
   const [isSavingLeaveMapping, setIsSavingLeaveMapping] = useState(false);
   const [leaveMappingResult, setLeaveMappingResult] = useState(null); // { success, message } | null
   const [tab, setTab] = useState(initialTab);
-  const [isLoading, setIsLoading] = useState(true);
+  const [sections, setSections] = useState({});
+  const current = useRef({});
+  const mounted = useRef(false);
 
   const [connectionForm, setConnectionForm] = useState(EMPTY_CONNECTION);
   const [hasExistingConnection, setHasExistingConnection] = useState(false);
@@ -471,119 +502,193 @@ export default function SiteSettingsPage() {
   const [result, setResult] = useState(null); // نتیجه‌ی ذخیره/حذف تب‌های اتصال و Mapping: { success, message } | null
   const [isSaving, setIsSaving] = useState(false);
 
-  // بارگذاری هم‌زمان سایت، اتصال، Mapping پرسنل، نگاشت تردد و نگاشت مرخصی و پر کردن فرم‌ها؛
-  // هر مورد ذخیره‌نشده (خطا/۴۰۴) null در نظر گرفته می‌شود
-  useEffect(() => {
-    Promise.all([
-      fetchSites().then((sites) => sites.find((s) => String(s.id) === siteId)),
-      fetchSiteConnection(siteId).catch(() => null),
-      fetchSiteMapping(siteId).catch(() => null),
-      fetchSiteAttendanceMapping(siteId).catch(() => null),
-      fetchLeaveRequestMapping(siteId).catch(() => null),
-    ]).then(
-      ([siteData, connection, mapping, attendanceMapping, leaveMapping]) => {
-        setSite(siteData || null);
-        if (siteData) {
-          setGpsForm({
-            gps_latitude: siteData.gps_latitude ?? "",
-            gps_longitude: siteData.gps_longitude ?? "",
-            gps_radius_meters: siteData.gps_radius_meters ?? "",
-          });
+  // Apply a verified response only to its own form. Preserve the existing
+  // KaraWeb defaults, schema overrides and hidden fields on every read.
+  function applySnapshot(section, data) {
+    switch (section) {
+      case "gps": {
+        const siteData = data;
+        setSite(siteData);
+        setGpsForm({
+          gps_latitude: siteData.gps_latitude ?? "",
+          gps_longitude: siteData.gps_longitude ?? "",
+          gps_radius_meters: siteData.gps_radius_meters ?? "",
+        });
+        break;
+      }
+      case "connection": {
+        const connection = data;
+        if (!data) {
+          setConnectionForm(EMPTY_CONNECTION);
+          setHasExistingConnection(false);
+          break;
         }
-        if (connection) {
-          setConnectionForm({
-            db_type: connection.db_type,
-            host: connection.host,
-            port: connection.port,
-            database_name: connection.database_name,
-            username: connection.username,
-            password: "", // پسورد هرگز از سرور برنمی‌گردد؛ خالی یعنی بدون تغییر
-          });
-          setHasExistingConnection(true);
+        setConnectionForm({
+          db_type: connection.db_type,
+          host: connection.host,
+          port: connection.port,
+          database_name: connection.database_name,
+          username: connection.username,
+          password: "", // پسورد هرگز از سرور برنمی‌گردد؛ خالی یعنی بدون تغییر
+        });
+        setHasExistingConnection(true);
+        break;
+      }
+      case "mapping": {
+        const mapping = data;
+        if (!data) {
+          setMappingForm(EMPTY_MAPPING);
+          setHasExistingMapping(false);
+          break;
         }
-        if (mapping) {
-          setMappingForm({
-            table_name: mapping.table_name,
-            personnel_code_column: mapping.personnel_code_column,
-            national_code_column: mapping.national_code_column || "",
-            first_name_column: mapping.first_name_column,
-            last_name_column: mapping.last_name_column,
-            mobile_column: mapping.mobile_column || "",
-            email_column: mapping.email_column || "",
-            address_column: mapping.address_column || "",
-            birth_date_column: mapping.birth_date_column || "",
-            hire_date_column: mapping.hire_date_column || "",
-            gender_column: mapping.gender_column || "",
-            is_active_column: mapping.is_active_column || "",
-            is_active_inverted: mapping.is_active_inverted || false,
-            branch_code_column: mapping.branch_code_column || "",
-            branch_code_value: mapping.branch_code_value || "",
-            department_column: mapping.department_column || "",
-            department_lookup_table: mapping.department_lookup_table || "",
-            department_lookup_id_column:
-              mapping.department_lookup_id_column || "",
-            department_lookup_name_column:
-              mapping.department_lookup_name_column || "",
-            department_lookup_parent_column:
-              mapping.department_lookup_parent_column || "",
-            root_department_codes: mapping.root_department_codes || [],
-            position_column: mapping.position_column || "",
-            position_lookup_table: mapping.position_lookup_table || "",
-            position_lookup_id_column: mapping.position_lookup_id_column || "",
-            position_lookup_name_column:
-              mapping.position_lookup_name_column || "",
-            photo_table: mapping.photo_table || "",
-            photo_emp_no_column: mapping.photo_emp_no_column || "",
-            photo_thumbnail_column: mapping.photo_thumbnail_column || "",
-            photo_small_column: mapping.photo_small_column || "",
-            termination_date_column: mapping.termination_date_column || "",
-            termination_reason_column: mapping.termination_reason_column || "",
-            education_column: mapping.education_column || "",
-            education_lookup_table: mapping.education_lookup_table || "",
-            education_lookup_id_column:
-              mapping.education_lookup_id_column || "",
-            education_lookup_name_column:
-              mapping.education_lookup_name_column || "",
-            turnover_start_month: mapping.turnover_start_month || "",
-            history_table: mapping.history_table || "",
-            history_order_column: mapping.history_order_column || "",
-          });
-          setHasExistingMapping(true);
+        setMappingForm({
+          table_name: mapping.table_name,
+          personnel_code_column: mapping.personnel_code_column,
+          national_code_column: mapping.national_code_column || "",
+          first_name_column: mapping.first_name_column,
+          last_name_column: mapping.last_name_column,
+          mobile_column: mapping.mobile_column || "",
+          email_column: mapping.email_column || "",
+          address_column: mapping.address_column || "",
+          birth_date_column: mapping.birth_date_column || "",
+          hire_date_column: mapping.hire_date_column || "",
+          gender_column: mapping.gender_column || "",
+          is_active_column: mapping.is_active_column || "",
+          is_active_inverted: mapping.is_active_inverted || false,
+          branch_code_column: mapping.branch_code_column || "",
+          branch_code_value: mapping.branch_code_value || "",
+          department_column: mapping.department_column || "",
+          department_lookup_table: mapping.department_lookup_table || "",
+          department_lookup_id_column:
+            mapping.department_lookup_id_column || "",
+          department_lookup_name_column:
+            mapping.department_lookup_name_column || "",
+          department_lookup_parent_column:
+            mapping.department_lookup_parent_column || "",
+          root_department_codes: mapping.root_department_codes || [],
+          position_column: mapping.position_column || "",
+          position_lookup_table: mapping.position_lookup_table || "",
+          position_lookup_id_column: mapping.position_lookup_id_column || "",
+          position_lookup_name_column:
+            mapping.position_lookup_name_column || "",
+          photo_table: mapping.photo_table || "",
+          photo_emp_no_column: mapping.photo_emp_no_column || "",
+          photo_thumbnail_column: mapping.photo_thumbnail_column || "",
+          photo_small_column: mapping.photo_small_column || "",
+          termination_date_column: mapping.termination_date_column || "",
+          termination_reason_column: mapping.termination_reason_column || "",
+          education_column: mapping.education_column || "",
+          education_lookup_table: mapping.education_lookup_table || "",
+          education_lookup_id_column:
+            mapping.education_lookup_id_column || "",
+          education_lookup_name_column:
+            mapping.education_lookup_name_column || "",
+          turnover_start_month: mapping.turnover_start_month || "",
+          history_table: mapping.history_table || "",
+          history_order_column: mapping.history_order_column || "",
+        });
+        setHasExistingMapping(true);
+        break;
+      }
+      case "attendance-mapping": {
+        const attendanceMapping = data;
+        if (!data) {
+          setAttendanceMappingForm(EMPTY_ATTENDANCE_MAPPING);
+          setHasExistingAttendanceMapping(false);
+          break;
         }
-        if (attendanceMapping) {
-          setAttendanceMappingForm({
-            table_name: attendanceMapping.table_name,
-            personnel_code_column: attendanceMapping.personnel_code_column,
-            mapping_mode: attendanceMapping.mapping_mode || "single_column",
-            date_column: attendanceMapping.date_column || "",
-            time_column: attendanceMapping.time_column || "",
-            enter_date_column: attendanceMapping.enter_date_column || "",
-            enter_time_column: attendanceMapping.enter_time_column || "",
-            exit_date_column: attendanceMapping.exit_date_column || "",
-            exit_time_column: attendanceMapping.exit_time_column || "",
-            calendar_table_name: attendanceMapping.calendar_table_name || "",
-            calendar_year_column: attendanceMapping.calendar_year_column || "",
-            calendar_month_column:
-              attendanceMapping.calendar_month_column || "",
-            calendar_day_column_prefix:
-              attendanceMapping.calendar_day_column_prefix || "",
-            calendar_branch_column:
-              attendanceMapping.calendar_branch_column || "",
-            kara_schema: attendanceMapping.kara_schema || {},
-          });
-          setHasExistingAttendanceMapping(true);
+        setAttendanceMappingForm({
+          table_name: attendanceMapping.table_name,
+          personnel_code_column: attendanceMapping.personnel_code_column,
+          mapping_mode: attendanceMapping.mapping_mode || "single_column",
+          date_column: attendanceMapping.date_column || "",
+          time_column: attendanceMapping.time_column || "",
+          enter_date_column: attendanceMapping.enter_date_column || "",
+          enter_time_column: attendanceMapping.enter_time_column || "",
+          exit_date_column: attendanceMapping.exit_date_column || "",
+          exit_time_column: attendanceMapping.exit_time_column || "",
+          calendar_table_name: attendanceMapping.calendar_table_name || "",
+          calendar_year_column: attendanceMapping.calendar_year_column || "",
+          calendar_month_column:
+            attendanceMapping.calendar_month_column || "",
+          calendar_day_column_prefix:
+            attendanceMapping.calendar_day_column_prefix || "",
+          calendar_branch_column:
+            attendanceMapping.calendar_branch_column || "",
+          kara_schema: attendanceMapping.kara_schema || {},
+        });
+        setHasExistingAttendanceMapping(true);
+        break;
+      }
+      case "leave-mapping": {
+        const leaveMapping = data;
+        if (!data) {
+          setLeaveMappingForm(EMPTY_LEAVE_MAPPING);
+          setHasExistingLeaveMapping(false);
+          break;
         }
-        if (leaveMapping) {
-          setLeaveMappingForm({ ...EMPTY_LEAVE_MAPPING, ...leaveMapping });
-          setHasExistingLeaveMapping(true);
-        }
-        setIsLoading(false);
-      },
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [siteId]);
+        setLeaveMappingForm({ ...EMPTY_LEAVE_MAPPING, ...leaveMapping });
+        setHasExistingLeaveMapping(true);
+        break;
+      }
+    }
+  }
 
-  // تغییر تب: پیام‌ها را پاک و تب جدید را در پارامتر ?tab= آدرس ثبت می‌کند
+  function publish(section, state) {
+    current.current[section] = state;
+    setSections(prev => ({ ...prev, [section]: state }));
+  }
+
+  const live = () => mounted.current && cacheGeneration() === scope;
+  async function load(section) {
+    if (!live()) return;
+    current.current[section]?.controller?.abort();
+    const controller = new AbortController();
+    const pending = { controller };
+    publish(section, pending);
+    const valid = () => live() && current.current[section] === pending;
+    try {
+      const { data, revision } = await sectionReads[section](siteId, { signal: controller.signal });
+      if (!valid()) return;
+      applySnapshot(section, data);
+      publish(section, { revision });
+    } catch (err) {
+      if (valid()) publish(section, { error: readError(err) });
+    }
+  }
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    for (const section of Object.keys(sectionReads)) void load(section);
+    return () => {
+      mounted.current = false;
+      for (const state of Object.values(current.current)) state.controller?.abort();
+    };
+    // A changed site or login mounts a new keyed form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function save(section, action, payload) {
+    const state = current.current[section];
+    if (!live() || tab !== section || !state?.revision || state !== sections[section] || state.busy)
+      throw new Error("Stale settings form");
+    state.busy = true;
+    try {
+      const args = payload === undefined ? [] : [payload];
+      const { data, revision } = await action(siteId, ...args, { revision: state.revision });
+      if (!live() || state !== current.current[section]) throw new Error("Stale settings response");
+      applySnapshot(section, data);
+      publish(section, { revision });
+      return data;
+    } catch (err) {
+      if (live() && (err.invalidSnapshot || [403, 404, 409].includes(err.response?.status)))
+        publish(section, { error: readError(err) });
+      throw err;
+    } finally {
+      state.busy = false;
+    }
+  }
+
   function handleTabChange(_, value) {
     setTab(value);
     setResult(null);
@@ -597,7 +702,7 @@ export default function SiteSettingsPage() {
     setResult(null);
     setIsSaving(true);
     try {
-      await upsertSiteConnection(siteId, connectionForm);
+      await save("connection", upsertSiteConnection, connectionForm);
       setHasExistingConnection(true);
       setResult({ success: true, message: "اطلاعات اتصال دیتابیس ذخیره شد." });
     } catch (err) {
@@ -615,7 +720,7 @@ export default function SiteSettingsPage() {
     if (!window.confirm("اتصال دیتابیس این سایت حذف شود؟")) return;
     setIsSaving(true);
     try {
-      await deleteSiteConnection(siteId);
+      await save("connection", deleteSiteConnection);
       setConnectionForm(EMPTY_CONNECTION);
       setHasExistingConnection(false);
       setResult({ success: true, message: "اتصال دیتابیس حذف شد." });
@@ -635,7 +740,7 @@ export default function SiteSettingsPage() {
     setResult(null);
     setIsSaving(true);
     try {
-      await upsertSiteMapping(siteId, mappingForm);
+      await save("mapping", upsertSiteMapping, mappingForm);
       setHasExistingMapping(true);
       setResult({ success: true, message: "Mapping ستون‌ها ذخیره شد." });
     } catch (err) {
@@ -660,7 +765,7 @@ export default function SiteSettingsPage() {
     if (!window.confirm("Mapping ستون‌های این سایت حذف شود؟")) return;
     setIsSaving(true);
     try {
-      await deleteSiteMapping(siteId);
+      await save("mapping", deleteSiteMapping);
       setMappingForm(EMPTY_MAPPING);
       setHasExistingMapping(false);
       setResult({ success: true, message: "Mapping ستون‌ها حذف شد." });
@@ -724,15 +829,10 @@ export default function SiteSettingsPage() {
         });
         return;
       }
-      const updated = await updateSiteGpsLocation(siteId, {
+      await save("gps", updateSiteGpsLocation, {
         gps_latitude: hasAll ? Number(gpsForm.gps_latitude) : null,
         gps_longitude: hasAll ? Number(gpsForm.gps_longitude) : null,
         gps_radius_meters: hasAll ? Number(gpsForm.gps_radius_meters) : null,
-      });
-      setGpsForm({
-        gps_latitude: updated.gps_latitude ?? "",
-        gps_longitude: updated.gps_longitude ?? "",
-        gps_radius_meters: updated.gps_radius_meters ?? "",
       });
       setGpsResult({
         success: true,
@@ -755,7 +855,7 @@ export default function SiteSettingsPage() {
     setAttendanceMappingResult(null);
     setIsSavingAttendanceMapping(true);
     try {
-      await upsertSiteAttendanceMapping(siteId, attendanceMappingForm);
+      await save("attendance-mapping", upsertSiteAttendanceMapping, attendanceMappingForm);
       setHasExistingAttendanceMapping(true);
       setAttendanceMappingResult({
         success: true,
@@ -777,8 +877,7 @@ export default function SiteSettingsPage() {
     setLeaveMappingResult(null);
     setIsSavingLeaveMapping(true);
     try {
-      const saved = await saveLeaveRequestMapping(siteId, leaveMappingForm);
-      if (saved) setLeaveMappingForm({ ...EMPTY_LEAVE_MAPPING, ...saved });
+      await save("leave-mapping", saveLeaveRequestMapping, leaveMappingForm);
       setHasExistingLeaveMapping(true);
       setLeaveMappingResult({
         success: true,
@@ -806,7 +905,7 @@ export default function SiteSettingsPage() {
       return;
     setIsSavingLeaveMapping(true);
     try {
-      await deleteLeaveRequestMapping(siteId);
+      await save("leave-mapping", deleteLeaveRequestMapping);
       setLeaveMappingForm(EMPTY_LEAVE_MAPPING);
       setHasExistingLeaveMapping(false);
       setLeaveMappingResult({
@@ -831,6 +930,11 @@ export default function SiteSettingsPage() {
    * position_lookup، photo، calendar)، نام جدول و پیشنهادها. فقط فرم پر می‌شود و ذخیره با دکمه‌ی «ذخیره» است.
    */
   function handleApplySuggestion(mappingType, tableName, suggestions) {
+    const target = mappingType.startsWith("attendance") || mappingType === "calendar" ? "attendance-mapping" : "mapping";
+    if (!live() || !current.current[target]?.revision) {
+      setTab(target);
+      return;
+    }
     if (mappingType === "employee") {
       setMappingForm({
         ...mappingForm,
@@ -948,7 +1052,7 @@ export default function SiteSettingsPage() {
       return;
     setIsSavingAttendanceMapping(true);
     try {
-      await deleteSiteAttendanceMapping(siteId);
+      await save("attendance-mapping", deleteSiteAttendanceMapping);
       setAttendanceMappingForm(EMPTY_ATTENDANCE_MAPPING);
       setHasExistingAttendanceMapping(false);
       setAttendanceMappingResult({
@@ -966,13 +1070,17 @@ export default function SiteSettingsPage() {
     }
   }
 
-  // نشانگر بارگذاری تا رسیدن همه‌ی تنظیمات
-  if (isLoading) {
-    return (
-      <Box sx={{ display: "flex", justifyContent: "center", py: 8 }}>
-        <CircularProgress />
-      </Box>
-    );
+  const state = sections[tab];
+  const ready = Boolean(state?.revision && sections.gps?.revision);
+  const failed = sections.gps?.error ? "gps" : state?.error ? tab : null;
+  const needsDefaults = tab === "attendance-mapping" || tab === "leave-mapping";
+  const saving = isSaving || isSavingAttendanceMapping || isSavingGps || isSavingLeaveMapping;
+  function retrySection() {
+    if (failed === "gps") setGpsResult(null);
+    else if (failed === "attendance-mapping") setAttendanceMappingResult(null);
+    else if (failed === "leave-mapping") setLeaveMappingResult(null);
+    else setResult(null);
+    void load(failed);
   }
 
   return (
@@ -988,7 +1096,7 @@ export default function SiteSettingsPage() {
             در حین ذخیره، تغییر تب غیرفعال است. */}
         <PillTabs
           value={tab}
-          onChange={(k) => !isSaving && handleTabChange(null, k)}
+          onChange={(k) => !saving && handleTabChange(null, k)}
           tabs={[
             { key: "connection", label: "اتصال دیتابیس" },
             { key: "mapping", label: "Mapping ستون‌ها" },
@@ -998,8 +1106,22 @@ export default function SiteSettingsPage() {
           ]}
         />
 
+        {failed ? (
+          <Alert severity="error" action={<Button color="inherit" onClick={retrySection}>تلاش دوباره</Button>}>
+            {sections[failed].error}
+          </Alert>
+        ) : !ready ? (
+          <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
+            <CircularProgress aria-label="دریافت تنظیمات سایت" />
+          </Box>
+        ) : null}
+        {ready && needsDefaults && defaultsError && (
+          <Alert severity="warning" action={<Button color="inherit" onClick={() => setDefaultsAttempt(n => n + 1)}>تلاش دوباره</Button>}>
+            دریافت نام‌های پیش‌فرض کاراوب ناموفق بود. مقادیر فرم حفظ شده‌اند.
+          </Alert>
+        )}
         {/* تب اتصال دیتابیس منبع */}
-        {tab === "connection" && (
+        {ready && tab === "connection" && (
           <Stack spacing={2}>
             <TextField
               select
@@ -1064,6 +1186,7 @@ export default function SiteSettingsPage() {
             <TextField
               label="رمز عبور"
               type="password"
+              autoComplete="new-password"
               value={connectionForm.password}
               onChange={(e) =>
                 setConnectionForm({
@@ -1115,6 +1238,7 @@ export default function SiteSettingsPage() {
                 <Button
                   variant="outlined"
                   onClick={() => setSchemaDiscoveryOpen(true)}
+                  disabled={saving || !sections.mapping || !sections["attendance-mapping"] || Boolean(sections.mapping.controller || sections["attendance-mapping"].controller)}
                 >
                   کشف ساختار دیتابیس
                 </Button>
@@ -1124,7 +1248,7 @@ export default function SiteSettingsPage() {
         )}
 
         {/* تب Mapping ستون‌های جدول پرسنل */}
-        {tab === "mapping" && (
+        {ready && tab === "mapping" && (
           <Box
             // فیلدها دو ستونه (مثل تب «نگاشت مرخصی/ماموریت»)؛ عنوان‌ها، توضیح‌ها، آکاردئون‌ها و دکمه‌ها تمام‌عرض
             sx={{
@@ -1680,7 +1804,7 @@ export default function SiteSettingsPage() {
         )}
 
         {/* تب موقعیت GPS و شعاع مجاز سایت */}
-        {tab === "gps" && (
+        {ready && tab === "gps" && (
           <Stack spacing={2.5}>
             <Alert severity="info">
               اگر هر سه فیلد را پر و ذخیره کنید، «حضور دوره‌ای» و «ثبت ورود/خروج» فقط برای پرسنل این سایت وقتی داخل این شعاع باشند مجاز
@@ -1760,7 +1884,7 @@ export default function SiteSettingsPage() {
         )}
 
         {/* تب نگاشت جدول تردد دستگاه‌ها */}
-        {tab === "attendance-mapping" && (
+        {ready && tab === "attendance-mapping" && (
           <Box
             // فیلدها دو ستونه (مثل تب «نگاشت مرخصی/ماموریت»)؛ عنوان‌ها، توضیح‌ها، آکاردئون‌ها و دکمه‌ها تمام‌عرض
             sx={{
@@ -1786,7 +1910,7 @@ export default function SiteSettingsPage() {
                 size="small"
                 variant="outlined"
                 onClick={fillAttendanceWithKara}
-                disabled={isSavingAttendanceMapping}
+                disabled={isSavingAttendanceMapping || !karaDefaults}
               >
                 پر کردن همه فیلدهای خالی با نام‌های کاراوب
               </Button>
@@ -2052,7 +2176,7 @@ export default function SiteSettingsPage() {
 
         {/* تب نگاشت جدول درخواست‌های مرخصی/ماموریت (WF_Requests) و جداول مرجع؛
             هر بخش آرایه‌ای از [کلید فرم، برچسب] است که به TextField تبدیل می‌شود */}
-        {tab === "leave-mapping" && (
+        {ready && tab === "leave-mapping" && (
           <Stack spacing={2}>
             <Alert
               severity="info"
@@ -2082,7 +2206,7 @@ export default function SiteSettingsPage() {
                 size="small"
                 variant="outlined"
                 onClick={fillLeaveWithKara}
-                disabled={isSavingLeaveMapping}
+                disabled={isSavingLeaveMapping || !karaDefaults}
               >
                 پر کردن همه فیلدهای خالی با نام‌های کاراوب
               </Button>

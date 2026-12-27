@@ -32,7 +32,7 @@ import IranianLicensePlateInput, {
   isPlateComplete,
   PlateDisplay,
 } from "../components/IranianLicensePlateInput";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope } from "../components/SiteFilterSelect";
 import SearchField from "../components/SearchField";
 import {
   deleteVehicleAdmin,
@@ -156,13 +156,17 @@ function EditVehicleDialog({ vehicle, onClose, onSaved }) {
  * با مجوز vehicles.manage دکمه‌های ویرایش/حذف نمایش داده می‌شوند (Backend هم همین مجوز را بررسی می‌کند)؛
  * بدون آن (مثلاً نقش حراست) گزارش فقط‌خواندنی است.
  */
-export default function VehiclesReportPage() {
+export default function VehiclesReportPage(props) {
+  return <SiteFilterScope permission="vehicles.view_all"><VehiclesReportPageContent {...props} /></SiteFilterScope>;
+}
+
+function VehiclesReportPageContent() {
   const { user } = useAuth();
   const isMobile = useMediaQuery((theme) => theme.breakpoints.down("sm"));
   const [vehicles, setVehicles] = useState(null);
   const [search, setSearch] = useState(""); // متن جست‌وجو (سمت سرور، با تأخیر)
   const debouncedSearch = useDebounced(search.trim(), 300); // متن جست‌وجوی اعمال‌شده (۳۰۰ms بعد از آخرین حرف)
-  const [selectedSiteId, setSelectedSiteId] = useState(null); // null = همه‌ی سایت‌های مجاز
+  const [selectedSiteId, setSelectedSiteId] = useReportSite(); // null = همه‌ی سایت‌های مجاز
   const [sortKey, setSortKey] = useState("employee_name");
   const [sortDir, setSortDir] = useState("asc");
   const [editingVehicle, setEditingVehicle] = useState(null); // خودرویی که دیالوگ ویرایشش باز است

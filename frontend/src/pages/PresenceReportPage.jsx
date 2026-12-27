@@ -24,7 +24,7 @@ import {
 } from "@mui/material";
 import { fetchPresenceSessions, fetchWorkConnection } from "../api/attendance";
 import EmployeeSearchField from "../components/EmployeeSearchField";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope } from "../components/SiteFilterSelect";
 import { monoFontSx } from "../theme";
 import { pageTitle } from "../utils/pageTitle";
 
@@ -42,13 +42,17 @@ function formatDuration(seconds) {
 }
 
 // کامپوننت صفحه؛ فیلترها و جدول جلسات حضور را مدیریت می‌کند
-export default function PresenceReportPage() {
+export default function PresenceReportPage(props) {
+  return <SiteFilterScope permission="attendance.manage_clock_records"><PresenceReportPageContent {...props} /></SiteFilterScope>;
+}
+
+function PresenceReportPageContent() {
   const [sessions, setSessions] = useState(null); // جلسات صفحه فعلی؛ null = در حال بارگذاری
   const [refreshError, setRefreshError] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1); // شماره صفحه از ۱
   const [selectedEmployee, setSelectedEmployee] = useState(null); // گزینه‌ی {id, label} از EmployeeSearchField؛ فقط .id برای فیلتر لازم است
-  const [selectedSiteId, setSelectedSiteId] = useState(null);
+  const [selectedSiteId, setSelectedSiteId] = useReportSite();
   const [onlyOnline, setOnlyOnline] = useState(false);
   const [kind, setKind] = useState("app"); // "app" = آنلاین در پرتال، "gps" = آنلاین در محیط کار
 

@@ -14,7 +14,7 @@ const data = (id, sender_id=1) => ({total:31, items:[{id, title:"N"+id, sender_i
 
 // Run the actual table's keyed scope and page with isolated hook slots.
 // Test transports deliberately ignore abort to exercise the late-result guard.
-function mount({mobile=false, remove=async()=>{}}={}) {
+function mount({mobile=false, showSender=false, remove=async()=>{}}={}) {
   let index, effects, scopeKey, pageKey;
   const slots = [];
   const hooks = {
@@ -45,7 +45,7 @@ function mount({mobile=false, remove=async()=>{}}={}) {
   return (siteId,fetchPage)=>{
     index=0;
     effects=[];
-    const outer=mod.exports.default({siteId,fetchPage,reloadKey:siteId,allowDelete:true});
+    const outer=mod.exports.default({siteId,fetchPage,reloadKey:siteId,allowDelete:true,showSender});
     if (scopeKey!==outer.key) {reset(0);scopeKey=outer.key;}
     const inner=outer.type(outer.props);
     if(pageKey!==inner.key) {reset(index);pageKey=inner.key;}
@@ -79,7 +79,7 @@ test("change site from page 3: one fetch on page 1, no late success or old contr
   await tick();
   finish(data(33)); await tick();
   const current=render(2,second);
-  assert.equal(current("TableCell",p=>p.children?.[0]==="N22").length,1);
+  assert.equal(current("Typography",p=>p.children==="N22").length,1);
   assert.equal(current("TablePagination")[0].page,0);
   assert.deepEqual(calls.map(x=>x.slice(0,2)),[[1,1],[1,3],[2,1]]);
 });
@@ -150,4 +150,32 @@ test("report reads forward abort signal, filtered actions carry the selected sit
   await api.deleteNotice(9,3);
   await api.resendNoticePush(9,3);
   assert.deepEqual(calls.slice(4).map(c=>c.at(-1).params.site_id),[3,3]);
+});
+
+test("desktop has stable columns, a full title tooltip and access to every target",async()=>{
+  const render=mount({showSender:true});
+  const short=async()=>data(1);
+  const title="اطلاعیه بلند ".repeat(18);
+  const targets=Array.from({length:12},(_,i)=>({label:"سایت "+i}));
+  const long=async()=>({total:1,items:[{...data(2).items[0],title,targets,sender_name:"فرستنده ".repeat(15)}]});
+  render(1,short);await tick();
+  const widths=view=>view("col").map(c=>c.style?.width);
+  const first=widths(render(1,short));
+  assert.equal(first.length,11);
+  render(2,long);await tick();
+  const view=render(2,long);
+  assert.equal(view("Table")[0].sx.tableLayout,"fixed");
+  assert.deepEqual(widths(view),first);
+  assert.equal(view("Tooltip",p=>p.title===title)[0].children.props.noWrap,true);
+  view("Chip",p=>p["aria-label"]==="نمایش همهٔ مقصدها")[0].onClick();
+  assert.ok(render(2,long)("Chip",p=>p.label==="سایت 11").length);
+});
+
+test("mobile retains cards without desktop column constraints",async()=>{
+  const render=mount({mobile:true,showSender:true});
+  const read=async()=>data(1);
+  render(1,read);await tick();
+  const view=render(1,read);
+  assert.equal(view("SentNoticeCard").length,1);
+  assert.equal(view("colgroup").length,0);
 });

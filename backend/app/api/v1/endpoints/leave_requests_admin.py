@@ -12,11 +12,12 @@ import asyncio
 import logging
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.site_settings_revision import check_revision, snapshot
 from app.core.deps import get_current_user
 from app.core.text_normalize import normalize_search_text
 from app.core.site_access import get_sites_with_permission, get_sites_with_permission_prefix
@@ -78,12 +79,13 @@ async def _require_settings(db: AsyncSession, user: User, site_id: int | None) -
 @router.get("/sites/{site_id}/mapping", response_model=LeaveRequestMappingOut | None)
 async def get_mapping(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """نگاشت کاراوب یک سایت (null اگر تنظیم نشده). مجوز: sites.manage."""
     await _require_settings(db, current_user, site_id)
-    return await LeaveRequestStructureService(db).get_mapping(site_id)
+    return snapshot(response, site_id, "leave-mapping", await LeaveRequestStructureService(db).get_mapping(site_id))
 
 
 @router.get("/kara-schema-defaults")
@@ -98,29 +100,36 @@ async def get_kara_schema_defaults(current_user: User = Depends(get_current_user
 @router.put("/sites/{site_id}/mapping", response_model=LeaveRequestMappingOut)
 async def upsert_mapping(
     site_id: int,
+    response: Response,
     payload: LeaveRequestMappingIn,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """ساخت یا به‌روزرسانی نگاشت کاراوب سایت (اولین ساخت، نوع‌های پیش‌فرض را هم می‌سازد). مجوز: sites.manage."""
     await _require_settings(db, current_user, site_id)
+    await check_revision(db, site_id, "leave-mapping", x_settings_revision)
     # نگاشت موجود: فقط فیلدهای ارسال‌شده تغییر می‌کنند (فیلدی که در فرم نیست به پیش‌فرض برنمی‌گردد؛ مثلاً جدول کارت‌ها
     # که پیش‌فرض اسکیما «Cards» است و نام واقعی آن در کاراوب WF_Cards). نگاشت تازه: همه‌ی فیلدها با پیش‌فرض‌ها
     service = LeaveRequestStructureService(db)
     existing = await service.get_mapping(site_id)
     data = payload.model_dump(exclude_unset=True) if existing is not None else payload.model_dump()
-    return await service.upsert_mapping(site_id, data)
+    return snapshot(response, site_id, "leave-mapping", await service.upsert_mapping(site_id, data))
 
 
 @router.delete("/sites/{site_id}/mapping", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_mapping(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """حذف نگاشت سایت (ماژول برای سایت غیرفعال می‌شود). مجوز: sites.manage."""
     await _require_settings(db, current_user, site_id)
+    await check_revision(db, site_id, "leave-mapping", x_settings_revision)
     await LeaveRequestStructureService(db).delete_mapping(site_id)
+    snapshot(response, site_id, "leave-mapping", None)
 
 
 @router.get("/sites/{site_id}/action-lookup", response_model=list[ActionLookupItemOut])

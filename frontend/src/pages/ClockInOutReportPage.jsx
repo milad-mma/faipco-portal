@@ -36,11 +36,10 @@ import {
   fetchAllAttendanceLogs,
   updateAttendanceLog,
 } from "../api/attendance";
-import { fetchSiteOptions } from "../api/sites";
 import { useAuth } from "../context/AuthContext";
 import EmployeeSearchField from "../components/EmployeeSearchField";
 import JalaliMonthYearFilter from "../components/JalaliMonthYearFilter";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope, useReportSites } from "../components/SiteFilterSelect";
 import JalaliDateTimePicker from "../components/JalaliDateTimePicker";
 import { groupLogsByDay } from "../utils/attendanceGrouping";
 import { monoFontSx } from "../theme";
@@ -310,17 +309,21 @@ function eventSiteLabel(sessions) {
  * لاگ‌های همه‌ی پرسنل را با فیلتر سایت/پرسنل/ماه می‌گیرد، به ازای هر پرسنل-روز گروه‌بندی می‌کند
  * و در جدولی با ستون‌های پویای ورود/خروج نمایش می‌دهد. کاربران دارای مجوز می‌توانند رکورد دستی ثبت، ویرایش یا حذف کنند.
  */
-export default function ClockInOutReportPage() {
+export default function ClockInOutReportPage(props) {
+  return <SiteFilterScope permission="attendance.manage_clock_records"><ClockInOutReportPageContent {...props} /></SiteFilterScope>;
+}
+
+function ClockInOutReportPageContent() {
   const { user } = useAuth();
   const canManage = Boolean(user?.can_manage_clock_records); // مجوز ثبت/ویرایش/حذف دستی رکوردها
 
   const [groupedRows, setGroupedRows] = useState(null); // ردیف‌های گروه‌بندی‌شده به ازای پرسنل-روز؛ null = در حال بارگذاری
   const [page, setPage] = useState(1); // صفحه‌ی جاری (صفحه‌بندی سمت کلاینت)
   const [selectedEmployee, setSelectedEmployee] = useState(null); // فیلتر پرسنل
-  const [selectedSiteId, setSelectedSiteId] = useState(null); // فیلتر سایت
+  const [selectedSiteId, setSelectedSiteId] = useReportSite(); // فیلتر سایت
   const [period, setPeriod] = useState({ year: null, month: null }); // ماه شمسی انتخابی؛ null = ماه جاری از سرور
 
-  const [siteOptions, setSiteOptions] = useState([]); // سایت‌های قابل انتخاب در دیالوگ ثبت/ویرایش
+  const siteOptions = useReportSites(); // سایت‌های قابل انتخاب در دیالوگ ثبت/ویرایش
 
   const [dialogMode, setDialogMode] = useState(null); // "create" | "createForSlot" | "edit" | null (بسته)
   const [editingLog, setEditingLog] = useState(null); // لاگ در حال ویرایش
@@ -381,14 +384,6 @@ export default function ClockInOutReportPage() {
     period.month,
     reloadKey,
   ]);
-
-  // سایت‌های قابل انتخاب در دیالوگ: فقط سایت‌هایی که کاربر برایشان مجوز مدیریت رکورد دارد
-  // (اگر مجوز بدون محدودیت سایت باشد، همه‌ی سایت‌ها)
-  useEffect(() => {
-    if (canManage) {
-      fetchSiteOptions("attendance.manage_clock_records").then(setSiteOptions);
-    }
-  }, [canManage]);
 
   // بعد از ذخیره‌ی موفق دیالوگ: بستن دیالوگ و بارگذاری مجدد لیست
   function handleSaved() {

@@ -1,23 +1,10 @@
 import { apiClient } from "./client";
 
-export async function fetchLeaveRequestMapping(siteId) {
-  const { data } = await apiClient.get(
-    `/leave-requests/sites/${siteId}/mapping`,
-  );
-  return data;
-}
+import { settingRequest } from "./sites";
 
-export async function saveLeaveRequestMapping(siteId, payload) {
-  const { data } = await apiClient.put(
-    `/leave-requests/sites/${siteId}/mapping`,
-    payload,
-  );
-  return data;
-}
-
-export async function deleteLeaveRequestMapping(siteId) {
-  await apiClient.delete(`/leave-requests/sites/${siteId}/mapping`);
-}
+export const fetchLeaveRequestMapping = (id, options) => settingRequest("get", id, "leave-mapping", undefined, options);
+export const saveLeaveRequestMapping = (id, data, options) => settingRequest("put", id, "leave-mapping", data, options);
+export const deleteLeaveRequestMapping = (id, options) => settingRequest("delete", id, "leave-mapping", undefined, options);
 
 export async function fetchLeaveRequestTypes(siteId) {
   const { data } = await apiClient.get(`/leave-requests/sites/${siteId}/types`);

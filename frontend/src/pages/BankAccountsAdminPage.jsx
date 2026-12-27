@@ -41,7 +41,7 @@ import BackLink from "../components/BackLink";
 import BankAccountForm from "../components/BankAccountForm";
 import PillTabs from "../components/PillTabs";
 import SearchField from "../components/SearchField";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope } from "../components/SiteFilterSelect";
 import { useAuth } from "../context/AuthContext";
 import useDebounced from "../hooks/useDebounced";
 import { fetchSiteOptions } from "../api/sites";
@@ -90,8 +90,12 @@ export default function BankAccountsAdminPage() {
 
 // ---------- گزارش ----------
 
-function ReportTab({ canManage }) {
-  const [siteId, setSiteId] = useState(null);
+function ReportTab(props) {
+  return <SiteFilterScope permission="bank_accounts.view"><ReportTabContent {...props} /></SiteFilterScope>;
+}
+
+function ReportTabContent({ canManage }) {
+  const [siteId, setSiteId] = useReportSite();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const debouncedSearch = useDebounced(search);

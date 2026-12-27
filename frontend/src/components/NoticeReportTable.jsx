@@ -437,8 +437,27 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
 
   return (
     <>
-      <TableContainer>
-        <Table size="small">
+      <TableContainer tabIndex={0} role="region" aria-label="جدول اطلاعیه‌ها" sx={{ overflowX: "auto" }}>
+        <Table size="small" sx={{
+          tableLayout: "fixed", width: "100%",
+          minWidth: 1050 + (showSender ? 128 : 0) + (allowDelete ? 54 : 0),
+          "& th, & td": { px: 1, whiteSpace: "nowrap" },
+          "& td": { height: 76, boxSizing: "border-box" },
+        }}>
+          {/* Only the title and targets divide the remaining space. */}
+          <colgroup>
+            <col style={{ width: 184 }} />
+            {showSender && <col style={{ width: 128 }} />}
+            <col />
+            <col style={{ width: 52 }} />
+            <col style={{ width: 86 }} />
+            <col />
+            <col style={{ width: 78 }} />
+            <col style={{ width: 116 }} />
+            <col style={{ width: 104 }} />
+            <col style={{ width: 158 }} />
+            {allowDelete && <col style={{ width: 54 }} />}
+          </colgroup>
           {/* سرستون‌ها؛ ستون فرستنده و حذف شرطی‌اند */}
           <TableHead>
             <TableRow>
@@ -468,9 +487,16 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
                     "fa-IR",
                   )}
                 </TableCell>
-                {showSender && <TableCell>{n.sender_name}</TableCell>}
+                {showSender && (
+                  <Tooltip title={n.sender_name} describeChild>
+                    <TableCell tabIndex={0} sx={{ overflow: "hidden", textOverflow: "ellipsis" }}>{n.sender_name}</TableCell>
+                  </Tooltip>
+                )}
                 <TableCell>
-                  {n.title}
+                  <Box sx={{ display: "flex", alignItems: "center" }}>
+                    <Tooltip title={n.title} describeChild>
+                      <Typography variant="body2" noWrap tabIndex={0} sx={{ minWidth: 0 }}>{n.title}</Typography>
+                    </Tooltip>
                   {n.attachment_items?.length > 0 && (
                     <AttachFileOutlinedIcon
                       fontSize="inherit"
@@ -482,6 +508,7 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
                       titleAccess={`${n.attachment_items.length.toLocaleString("fa-IR")} پیوست`}
                     />
                   )}
+                  </Box>
                 </TableCell>
                 <TableCell align="center">
                   <Tooltip title="مشاهده متن کامل">
@@ -496,7 +523,19 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
                     label={PRIORITY_LABELS[n.priority] || n.priority}
                   />
                 </TableCell>
-                <TableCell sx={{ maxWidth: 260 }}>{renderTargets(n)}</TableCell>
+                <TableCell>
+                  {n.targets.length > 0 && (
+                    <Stack direction="row" spacing={0.5} alignItems="center">
+                      <Tooltip title={n.targets[0].label} describeChild>
+                        <Chip size="small" variant="outlined" tabIndex={0} sx={{ minWidth: 0 }}
+                          label={n.targets[0].label} onClick={() => setTargetsNotice(n)} />
+                      </Tooltip>
+                      {n.targets.length > 1 && <Chip size="small" color="primary" variant="outlined"
+                        sx={{ flexShrink: 0 }} label={`+${(n.targets.length - 1).toLocaleString("fa-IR")}`}
+                        aria-label="نمایش همهٔ مقصدها" onClick={() => setTargetsNotice(n)} />}
+                    </Stack>
+                  )}
+                </TableCell>
                 <TableCell sx={monoFontSx} align="center">
                   {n.audience_count}
                 </TableCell>
@@ -521,17 +560,19 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
                   )}
                 </TableCell>
                 <TableCell align="center">
-                  <Button
-                    size="small"
-                    startIcon={<VisibilityOutlinedIcon />}
-                    onClick={() => setReaderList({ id: n.id })}
-                    sx={{ whiteSpace: "nowrap" }}
-                  >
-                    چه کسانی دیدند
-                  </Button>
-                  <Button size="small" onClick={() => setReaderList({ id: n.id, unread: true })}>
-                    چه کسانی ندیده‌اند
-                  </Button>
+                  <Stack alignItems="center">
+                    <Button
+                      size="small"
+                      startIcon={<VisibilityOutlinedIcon />}
+                      onClick={() => setReaderList({ id: n.id })}
+                      sx={{ whiteSpace: "nowrap" }}
+                    >
+                      چه کسانی دیدند
+                    </Button>
+                    <Button size="small" onClick={() => setReaderList({ id: n.id, unread: true })}>
+                      چه کسانی ندیده‌اند
+                    </Button>
+                  </Stack>
                 </TableCell>
                 {allowDelete && (
                   <TableCell align="center">

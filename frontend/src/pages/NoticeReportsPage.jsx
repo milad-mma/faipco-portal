@@ -3,27 +3,21 @@
  * Admin (is_superuser) گزارش همه اطلاعیه‌های سیستم را می‌بیند و site_manager
  * گزارش اطلاعیه‌های رسیده به سایت(های) تحت مدیریتش را؛ با فیلتر سایت.
  */
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { Box, Card, Stack, Typography } from "@mui/material";
 import { fetchAdminReport, fetchSiteReport } from "../api/notices";
 import NoticeReportTable from "../components/NoticeReportTable";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope } from "../components/SiteFilterSelect";
 import { useAuth } from "../context/AuthContext";
 import ModuleNotificationTemplates from "../components/ModuleNotificationTemplates";
 
 // کامپوننت صفحه؛ بر اساس نقش کاربر منبع گزارش (ادمین/سایت) را انتخاب و جدول را رندر می‌کند
 export default function NoticeReportsPage() {
   const { user } = useAuth();
-  const [siteId, setSiteId] = useState(null);  // سایت انتخاب‌شده در فیلتر؛ null = همه سایت‌ها
   // Admin واقعی همه اطلاعیه‌های سیستم را می‌بیند؛ site_manager فقط
   // اطلاعیه‌هایی که به سایت(های) تحت مدیریتش رسیده — از هر فرستنده‌ای، نه
   // فقط اطلاعیه‌های خودش (که آن یکی در تب «ارسالی» داخل صفحه اطلاعیه‌ها است).
   const isFullAdminReport = Boolean(user?.is_superuser);
-
-  const fetchPage = useCallback((page, size, signal) => {
-    const fetchReport = isFullAdminReport ? fetchAdminReport : fetchSiteReport;
-    return fetchReport(page, size, siteId, signal);
-  }, [isFullAdminReport, siteId]);
 
   return (
     <Box>
@@ -36,6 +30,23 @@ export default function NoticeReportsPage() {
           : "همه اطلاعیه‌هایی که به سایت(های) تحت مدیریت شما رسیده — از هر فرستنده‌ای، نه فقط اطلاعیه‌های خودتان"}
       </Typography>
 
+      <SiteFilterScope permission="notices.site_report">
+        <NoticeReportsPageContent isFullAdminReport={isFullAdminReport} />
+      </SiteFilterScope>
+      <ModuleNotificationTemplates module="notices" title="متن اعلان اطلاعیه‌ها" />
+    </Box>
+  );
+}
+
+function NoticeReportsPageContent({ isFullAdminReport }) {
+  const [siteId, setSiteId] = useReportSite();  // سایت انتخاب‌شده در فیلتر؛ null = همه سایت‌ها
+  const fetchPage = useCallback((page, size, signal) => {
+    const fetchReport = isFullAdminReport ? fetchAdminReport : fetchSiteReport;
+    return fetchReport(page, size, siteId, signal);
+  }, [isFullAdminReport, siteId]);
+
+  return (
+    <>
       {/* فیلتر سایت */}
       <Stack direction="row" sx={{ mb: 2 }}>
         <SiteFilterSelect value={siteId} permission="notices.site_report" onChange={setSiteId} />
@@ -51,7 +62,6 @@ export default function NoticeReportsPage() {
           reloadKey={siteId}
         />
       </Card>
-      <ModuleNotificationTemplates module="notices" title="متن اعلان اطلاعیه‌ها" />
-    </Box>
+    </>
   );
 }

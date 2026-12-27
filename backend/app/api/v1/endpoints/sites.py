@@ -4,10 +4,11 @@ Endpoint های مدیریت Site ها (/sites).
 شامل: فهرست و ایجاد/فعال‌سازی/حذف سایت، تنظیم GPS، اتصال دیتابیس منبع هر سایت،
 کشف ساختار دیتابیس و پیشنهاد نگاشت، نگاشت ستون‌های پرسنل و نگاشت جدول تردد.
 """
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.site_settings_revision import check_revision, snapshot
 from app.core.deps import get_current_user, require_permission
 from app.core.org_tree import OrgTreeError
 from app.core.site_access import get_sites_with_permission
@@ -91,24 +92,41 @@ async def update_site_active(
     return site
 
 
+@router.get("/{site_id}/gps", response_model=SiteOut)
+async def get_site_gps_location(
+    site_id: int, response: Response,
+    db: AsyncSession = Depends(get_db),
+    _user=Depends(require_permission("sites.manage", site_scoped=True)),
+):
+    """Read only the selected site and GPS snapshot, not the full directory."""
+    from app.models.site import Site
+    site = await db.get(Site, site_id)
+    if site is None:
+        raise HTTPException(404, "سایت یافت نشد")
+    return snapshot(response, site_id, "gps", site)
+
+
 @router.put("/{site_id}/gps", response_model=SiteOut)
 async def update_site_gps_location(
     site_id: int,
+    response: Response,
     payload: SiteGpsLocationIn,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """
     موقعیت GPS + شعاع مجاز این سایت را تنظیم می‌کند — برای «حضور دوره‌ای» و
     «ثبت ورود/خروج آزمایشی». برای پاک‌کردن (غیرفعال‌کردن محدودیت مکانی این
     سایت)، هر سه فیلد را null بفرستید. مجوز: sites.manage برای همان سایت؛ خطای 404 اگر سایت پیدا نشود.
     """
+    await check_revision(db, site_id, "gps", x_settings_revision)
     site = await SiteService(db).set_gps_location(
         site_id, payload.gps_latitude, payload.gps_longitude, payload.gps_radius_meters
     )
     if site is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="سایت یافت نشد")
-    return site
+    return snapshot(response, site_id, "gps", site)
 
 
 @router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -133,11 +151,12 @@ async def delete_site(
 @router.get("/{site_id}/connection", response_model=SiteConnectionOut | None)
 async def get_connection(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
 ):
     """اطلاعات اتصال دیتابیس منبع سایت (بدون رمز) یا null را برمی‌گرداند. مجوز: sites.manage برای همان سایت."""
-    return await SiteService(db).get_connection(site_id)
+    return snapshot(response, site_id, "connection", await SiteService(db).get_connection(site_id))
 
 
 @router.get("/{site_id}/discover-schema")
@@ -200,16 +219,19 @@ async def suggest_mapping_for_site(
 @router.put("/{site_id}/connection", response_model=SiteConnectionOut)
 async def upsert_connection(
     site_id: int,
+    response: Response,
     payload: SiteConnectionIn,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """
     اتصال دیتابیس منبع سایت را می‌سازد یا ویرایش می‌کند (رمز خالی در ویرایش یعنی حفظ رمز قبلی).
     مجوز: sites.manage برای همان سایت. خطا: 400 اگر برای اتصال جدید رمز داده نشود.
     """
+    await check_revision(db, site_id, "connection", x_settings_revision)
     try:
-        return await SiteService(db).upsert_connection(site_id, payload)
+        return snapshot(response, site_id, "connection", await SiteService(db).upsert_connection(site_id, payload))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -217,11 +239,15 @@ async def upsert_connection(
 @router.delete("/{site_id}/connection", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_connection(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """اتصال دیتابیس منبع سایت را (در صورت وجود) حذف می‌کند. مجوز: sites.manage برای همان سایت."""
+    await check_revision(db, site_id, "connection", x_settings_revision)
     await SiteService(db).delete_connection(site_id)
+    snapshot(response, site_id, "connection", None)
 
 
 @router.patch("/{site_id}/connection/status", response_model=SiteConnectionOut)
@@ -246,26 +272,30 @@ async def update_connection_active(
 @router.get("/{site_id}/mapping", response_model=EmployeeMappingOut | None)
 async def get_mapping(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
 ):
     """نگاشت ستون‌های پرسنل سایت یا null را برمی‌گرداند. مجوز: sites.manage برای همان سایت."""
-    return await SiteService(db).get_mapping(site_id)
+    return snapshot(response, site_id, "mapping", await SiteService(db).get_mapping(site_id))
 
 
 @router.put("/{site_id}/mapping", response_model=EmployeeMappingOut)
 async def upsert_mapping(
     site_id: int,
+    response: Response,
     payload: EmployeeMappingIn,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """
     نگاشت ستون‌های پرسنل سایت را می‌سازد یا جایگزین می‌کند. مجوز: sites.manage برای همان سایت.
     واحد ریشه‌ای که ریشه‌ی سایت هم‌منبع دیگری هم باشد → 400.
     """
+    await check_revision(db, site_id, "mapping", x_settings_revision)
     try:
-        return await SiteService(db).upsert_mapping(site_id, payload)
+        return snapshot(response, site_id, "mapping", await SiteService(db).upsert_mapping(site_id, payload))
     except OrgTreeError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -294,36 +324,44 @@ async def preview_org_filter(
 @router.delete("/{site_id}/mapping", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_mapping(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """نگاشت پرسنل سایت را (در صورت وجود) حذف می‌کند. مجوز: sites.manage برای همان سایت."""
+    await check_revision(db, site_id, "mapping", x_settings_revision)
     await SiteService(db).delete_mapping(site_id)
+    snapshot(response, site_id, "mapping", None)
 
 
 @router.get("/{site_id}/attendance-mapping", response_model=AttendanceMappingOut | None)
 async def get_attendance_mapping(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
 ):
     """نگاشت جدول تردد سایت یا null را برمی‌گرداند. مجوز: sites.manage برای همان سایت."""
-    return await SiteService(db).get_attendance_mapping(site_id)
+    return snapshot(response, site_id, "attendance-mapping", await SiteService(db).get_attendance_mapping(site_id))
 
 
 @router.put("/{site_id}/attendance-mapping", response_model=AttendanceMappingOut)
 async def upsert_attendance_mapping(
     site_id: int,
+    response: Response,
     payload: AttendanceMappingIn,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """
     نگاشت جدول تردد (و تقویم/ستون‌های تکمیلی) سایت را می‌سازد یا به‌روز می‌کند.
     مجوز: sites.manage برای همان سایت. خطا: 400 اگر سایت هنوز اتصال دیتابیس نداشته باشد.
     """
+    await check_revision(db, site_id, "attendance-mapping", x_settings_revision)
     try:
-        return await SiteService(db).upsert_attendance_mapping(site_id, payload)
+        return snapshot(response, site_id, "attendance-mapping", await SiteService(db).upsert_attendance_mapping(site_id, payload))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -331,8 +369,12 @@ async def upsert_attendance_mapping(
 @router.delete("/{site_id}/attendance-mapping", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_attendance_mapping(
     site_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     _user=Depends(require_permission("sites.manage", site_scoped=True)),
+    x_settings_revision: str | None = Header(default=None),
 ):
     """نگاشت تردد سایت را حذف می‌کند و با آن گزارش تردد ماهانه این سایت غیرفعال می‌شود. مجوز: sites.manage."""
+    await check_revision(db, site_id, "attendance-mapping", x_settings_revision)
     await SiteService(db).delete_attendance_mapping(site_id)
+    snapshot(response, site_id, "attendance-mapping", None)

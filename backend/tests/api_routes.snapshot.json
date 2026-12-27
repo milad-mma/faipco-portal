@@ -1,5 +1,5 @@
 {
-  "count": 622,
+  "count": 623,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -309,6 +309,7 @@
     "GET /api/v1/sites/{site_id}/attendance-mapping",
     "GET /api/v1/sites/{site_id}/connection",
     "GET /api/v1/sites/{site_id}/discover-schema",
+    "GET /api/v1/sites/{site_id}/gps",
     "GET /api/v1/sites/{site_id}/mapping",
     "GET /api/v1/sync/settings",
     "GET /api/v1/sync/status-summary",

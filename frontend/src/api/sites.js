@@ -47,21 +47,30 @@ export async function deleteSite(siteId) {
   await apiClient.delete(`/sites/${siteId}`);
 }
 
-// PUT /sites/{id}/gps؛ ذخیره‌ی مختصات و شعاع مجاز حضور سایت؛ خروجی: سایت به‌روزشده
-export async function updateSiteGpsLocation(siteId, { gps_latitude, gps_longitude, gps_radius_meters }) {
-  const { data } = await apiClient.put(`/sites/${siteId}/gps`, {
-    gps_latitude,
-    gps_longitude,
-    gps_radius_meters,
+// A null GET is an explicit absence only with matching site and section metadata.
+// Keep plain reads (e.g. SyncPage) compatible with the existing data contract.
+export async function settingRequest(method, siteId, section, payload, options) {
+  const url = section === "leave-mapping" ? `/leave-requests/sites/${siteId}/mapping` : `/sites/${siteId}/${section}`;
+  if (method !== "get" && !options?.revision) throw new Error("Missing settings revision");
+  const response = await apiClient.request({
+    method, url, data: payload, signal: options?.signal,
+    headers: options?.revision ? { "X-Settings-Revision": options.revision } : undefined,
   });
-  return data;
+  if (!options) return response.data;
+  const revision = response.headers?.["x-settings-revision"];
+  const data = method === "delete" ? null : response.data;
+  const id = section === "gps" ? data?.id : data?.site_id;
+  const prefix = `${siteId}.${section}.`;
+  if (!revision?.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(revision.slice(prefix.length)) ||
+      (data === null ? method === "put" || section === "gps" : String(id) !== String(siteId))) {
+    throw Object.assign(new Error("Invalid settings snapshot"), { invalidSnapshot: true });
+  }
+  return { data, revision };
 }
 
-// GET /sites/{id}/connection؛ خروجی: تنظیمات اتصال دیتابیس سایت
-export async function fetchSiteConnection(siteId) {
-  const { data } = await apiClient.get(`/sites/${siteId}/connection`);
-  return data; // null اگر تعریف نشده باشد
-}
+export const fetchSiteGps = (id, options) => settingRequest("get", id, "gps", undefined, options);
+export const updateSiteGpsLocation = (id, data, options) => settingRequest("put", id, "gps", data, options);
+export const fetchSiteConnection = (id, options) => settingRequest("get", id, "connection", undefined, options);
 
 // GET /sites/{id}/discover-schema؛ خروجی: جداول و ستون‌های دیتابیس سایت
 export async function discoverSiteSchema(siteId) {
@@ -70,15 +79,10 @@ export async function discoverSiteSchema(siteId) {
 }
 
 // PUT /sites/{id}/connection؛ ایجاد یا ویرایش تنظیمات اتصال؛ خروجی: اتصال ذخیره‌شده
-export async function upsertSiteConnection(siteId, payload) {
-  const { data } = await apiClient.put(`/sites/${siteId}/connection`, payload);
-  return data;
-}
+export const upsertSiteConnection = (id, data, options) => settingRequest("put", id, "connection", data, options);
 
 // DELETE /sites/{id}/connection؛ حذف تنظیمات اتصال سایت
-export async function deleteSiteConnection(siteId) {
-  await apiClient.delete(`/sites/${siteId}/connection`);
-}
+export const deleteSiteConnection = (id, options) => settingRequest("delete", id, "connection", undefined, options);
 
 // PATCH /sites/{id}/connection/status؛ فعال/غیرفعال کردن اتصال؛ خروجی: اتصال به‌روزشده
 export async function setSiteConnectionActive(siteId, isActive) {
@@ -87,16 +91,10 @@ export async function setSiteConnectionActive(siteId, isActive) {
 }
 
 // GET /sites/{id}/mapping؛ خروجی: نگاشت ستون‌های جدول پرسنل سایت
-export async function fetchSiteMapping(siteId) {
-  const { data } = await apiClient.get(`/sites/${siteId}/mapping`);
-  return data; // null اگر تعریف نشده باشد
-}
+export const fetchSiteMapping = (id, options) => settingRequest("get", id, "mapping", undefined, options);
 
 // PUT /sites/{id}/mapping؛ ایجاد یا ویرایش نگاشت پرسنل؛ خروجی: نگاشت ذخیره‌شده
-export async function upsertSiteMapping(siteId, payload) {
-  const { data } = await apiClient.put(`/sites/${siteId}/mapping`, payload);
-  return data;
-}
+export const upsertSiteMapping = (id, data, options) => settingRequest("put", id, "mapping", data, options);
 
 // POST /sites/{id}/mapping/org-preview؛ پیش‌نمایش فیلتر واحد ریشه با نگاشت فرم (بدون ذخیره)؛
 // خروجی: { units, sites, unassigned_active_employees, error }
@@ -106,26 +104,16 @@ export async function previewSiteOrgFilter(siteId, payload) {
 }
 
 // DELETE /sites/{id}/mapping؛ حذف نگاشت پرسنل
-export async function deleteSiteMapping(siteId) {
-  await apiClient.delete(`/sites/${siteId}/mapping`);
-}
+export const deleteSiteMapping = (id, options) => settingRequest("delete", id, "mapping", undefined, options);
 
 // GET /sites/{id}/attendance-mapping؛ خروجی: نگاشت ستون‌های جدول تردد سایت
-export async function fetchSiteAttendanceMapping(siteId) {
-  const { data } = await apiClient.get(`/sites/${siteId}/attendance-mapping`);
-  return data; // null اگر تعریف نشده باشد
-}
+export const fetchSiteAttendanceMapping = (id, options) => settingRequest("get", id, "attendance-mapping", undefined, options);
 
 // PUT /sites/{id}/attendance-mapping؛ ایجاد یا ویرایش نگاشت تردد؛ خروجی: نگاشت ذخیره‌شده
-export async function upsertSiteAttendanceMapping(siteId, payload) {
-  const { data } = await apiClient.put(`/sites/${siteId}/attendance-mapping`, payload);
-  return data;
-}
+export const upsertSiteAttendanceMapping = (id, data, options) => settingRequest("put", id, "attendance-mapping", data, options);
 
 // DELETE /sites/{id}/attendance-mapping؛ حذف نگاشت تردد
-export async function deleteSiteAttendanceMapping(siteId) {
-  await apiClient.delete(`/sites/${siteId}/attendance-mapping`);
-}
+export const deleteSiteAttendanceMapping = (id, options) => settingRequest("delete", id, "attendance-mapping", undefined, options);
 
 // POST /mapping-suggestions؛ پیشنهاد تطبیق ستون‌ها با مفاهیم؛ خروجی: نگاشت پیشنهادی
 export async function suggestColumnMapping(columns, concepts) {

@@ -40,7 +40,7 @@ import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import { useAuth } from "../context/AuthContext";
-import SiteFilterSelect from "../components/SiteFilterSelect";
+import SiteFilterSelect, { useReportSite, SiteFilterScope } from "../components/SiteFilterSelect";
 import EmployeePicker from "../components/EmployeePicker";
 import SearchField from "../components/SearchField";
 import useDebounced from "../hooks/useDebounced";
@@ -163,8 +163,12 @@ const DEVICE_STATUS = [
   ["exempt", "معاف از الزام اپ"],
 ];
 
-function DevicesTab() {
-  const [siteId, setSiteId] = useState(null);
+function DevicesTab(props) {
+  return <SiteFilterScope permission="mobile.devices"><DevicesTabContent {...props} /></SiteFilterScope>;
+}
+
+function DevicesTabContent() {
+  const [siteId, setSiteId] = useReportSite();
   const [searchInput, setSearchInput] = useState("");
   const search = useDebounced(searchInput.trim());
   const [health, setHealth] = useState("");
@@ -468,8 +472,12 @@ function DevicesTab() {
 
 const TRANSITION_LABELS = { enter: "ورود", dwell: "ورود", exit: "خروج" };
 
-function EventsTab({ labels }) {
-  const [siteId, setSiteId] = useState(null);
+function EventsTab(props) {
+  return <SiteFilterScope permission="mobile.devices"><EventsTabContent {...props} /></SiteFilterScope>;
+}
+
+function EventsTabContent({ labels }) {
+  const [siteId, setSiteId] = useReportSite();
   const [status, setStatus] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const search = useDebounced(searchInput.trim());
