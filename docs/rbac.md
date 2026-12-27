@@ -189,7 +189,7 @@ Admin واقعی (`is_superuser`) در همه این ابزارها بدون ه�
 | `notices.attachments` | 103 | `can_attach_notice_files` | پیوست تصویر/PDF به اطلاعیه‌ی متنی — برای همه‌ی سایت‌های مخاطب (مقصد «همه»/نقش → مجوز همه‌ی سایت‌ها) |
 | `notices.site_report` | 035 | `can_view_site_notice_report` | «گزارش اطلاعیه‌ها» (`/notices/site-report`) — سایت‌محور |
 | `roles.manage` | Seed | `can_manage_roles` | منوی «مدیریت نقش/مجوز» + `GET /users/roles` |
-| `users.manage` | Seed | `can_manage_users` | «مدیریت دسترسی»، انتصاب تکی/دسته‌جمعی نقش، مجوزهای مستقیم (`/employees/{id}/permissions`)، `/users/permissions` و CRUD `/users/role-catalog`، سرپرست واحد، تعیین/حذف رمز پرسنل، پاک‌سازی پرسنل غیرفعالِ بی‌سابقه — سایت‌محور |
+| `users.manage` | Seed | `can_manage_users` | «مدیریت دسترسی»، انتصاب تکی/دسته‌جمعی نقش، مجوزهای مستقیم (`/employees/{id}/permissions`)، `/users/permissions` و CRUD `/users/role-catalog`، سرپرست واحد، تعیین/حذف رمز پرسنل — سایت‌محور |
 | `system.backup` | Seed | `can_manage_backup` | پشتیبان‌گیری/بازیابی، آمار مصرف/سرور، `check-update`/`apply-update`/`update-status` |
 | `system.cache_bust` | Seed | `can_bust_cache` | `POST /system/cache-bust` |
 | `system.ip_allowlist` | Seed | `can_manage_ip_allowlist` | «رنج‌های IP مجاز» + متن پیام مسدودی |

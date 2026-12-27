@@ -104,8 +104,7 @@ Migration اگر کلید سراسری قبلی خاموش بود، همه‌ی 
 
 ## ترک کار پرسنل (Migration 116)
 - ترک کار = Sync پرسنل را غیرفعال می‌کند (`is_active=False`). **ثبت‌نام بیمه حذف نمی‌شود** و در فهرست و خروجی Excel
-  می‌ماند. ابزار «پاک‌سازی پرسنل غیرفعال بدون سابقه» پرسنلِ دارای ثبت‌نام بیمه را هم سابقه‌دار حساب می‌کند (قبلاً حذف
-  پرسنل ثبت‌نامش را cascade پاک می‌کرد).
+  می‌ماند.
 - `SyncService._insurance_on_status_change` (Savepoint؛ خطایش Sync را خراب نمی‌کند): روی ثبت‌نام ترک‌کرده
   `employee_left_at` ثبت و `left_reviewed_at` پاک می‌شود؛ برای هر سایت یک اطلاعیه‌ی شخصی به دارندگان `insurance.view`
   یا `insurance.manage` همان سایت (یا سراسری) + Push (بعد از commit، مقصد `/insurance/admin?filter=left`).

@@ -1,7 +1,7 @@
 /**
  * توابع فراخوانی API پرسنل.
  * فهرست و شمارش پرسنل، ایجاد، فعال/غیرفعال‌سازی و رمز عبور، نقش‌ها و واحدهای تحت سرپرستی،
- * عکس‌ها، تولدهای امروز و پاک‌سازی پرسنل غیرفعالِ بی‌استفاده.
+ * عکس‌ها و تولدهای امروز.
  */
 import { apiClient, sharedGet } from "./client";
 
@@ -118,20 +118,6 @@ export async function setEmployeePassword(employeeId, newPassword) {
 // DELETE /employees/{id}/password؛ حذف رمز تنظیم‌شده‌ی پرسنل (بازنشانی رمز)
 export async function resetEmployeePassword(employeeId) {
   await apiClient.delete(`/employees/${employeeId}/password`);
-}
-
-// GET /employees/cleanup-orphaned-inactive/preview؛ خروجی: پرسنل غیرفعالی که قابل حذف‌اند
-export async function previewOrphanedInactiveCleanup() {
-  const { data } = await apiClient.get("/employees/cleanup-orphaned-inactive/preview");
-  return data; // { count, items }
-}
-
-// POST /employees/cleanup-orphaned-inactive/execute با تأیید؛ حذف همان پرسنل؛ خروجی: تعداد حذف‌شده
-export async function executeOrphanedInactiveCleanup(token) {
-  const { data } = await apiClient.post("/employees/cleanup-orphaned-inactive/execute", { token }, {
-    params: { confirm: true },
-  });
-  return data; // { deleted_count }
 }
 
 // POST /employees/birthdays/{id}/reaction؛ ثبت واکنش (ایموجی) روی کارت تولد؛ خروجی: نتیجه

@@ -66,7 +66,7 @@ faipco-portal/
 | حوزه | فایل‌ها در `app/services/` |
 |---|---|
 | احراز هویت و کاربران | `auth_service`، `password_reset_service`، `email_service`، `sms_service`، `user_management_service` |
-| پرسنل و سازمان | `department_service`، `site_service`، `employee_contact_service` (Write-back ایمیل/موبایل)، `employee_cleanup_service`، `image_watermark` |
+| پرسنل و سازمان | `department_service`، `site_service`، `employee_contact_service` (Write-back ایمیل/موبایل)، `image_watermark` |
 | نگاشت داینامیک | `schema_discovery_service`، `mapping_suggestion_service` |
 | اطلاعیه‌ها | `notice_service`، `access_gate_service`، `push_service` |
 | فیش حقوقی/کارکرد | `payroll_service`، `payroll_xml`، `payroll_pdf`، `payroll_xlsx`، `payroll_common`، `attendance_card_service`، `attendance_card_xlsx`، `attendance_card_pdf`، `simple_bidi` |

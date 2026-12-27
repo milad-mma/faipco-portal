@@ -1,6 +1,6 @@
 // صفحه‌ی مدیریت پرسنل (پنل Admin).
 // جدول پرسنل با جستجو، فیلتر سایت، صفحه‌بندی و مرتب‌سازی سمت سرور؛ فعال/غیرفعال‌کردن ورود به پرتال،
-// تعیین رمز عبور اختصاصی، پاک‌سازی پرسنل غیرفعال بدون سابقه و افزودن دستی پرسنل.
+// تعیین رمز عبور اختصاصی و افزودن دستی پرسنل.
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -9,11 +9,9 @@ import {
   Card,
   Checkbox,
   Chip,
-  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
-  DialogContentText,
   DialogTitle,
   FormControlLabel,
   IconButton,
@@ -33,13 +31,10 @@ import {
   Typography,
 } from "@mui/material";
 import LockResetOutlinedIcon from "@mui/icons-material/LockResetOutlined";
-import CleaningServicesOutlinedIcon from "@mui/icons-material/CleaningServicesOutlined";
 import PersonAddOutlinedIcon from "@mui/icons-material/PersonAddOutlined";
 import {
   createEmployee,
-  executeOrphanedInactiveCleanup,
   fetchEmployees,
-  previewOrphanedInactiveCleanup,
   resetEmployeePassword,
   unlockEmployeeLogin,
   setEmployeeEnabled,
@@ -237,7 +232,7 @@ function SetPasswordDialog({ employee, onClose, onChanged }) {
 }
 
 // کامپوننت صفحه‌ی پرسنل؛ ورودی ندارد.
-// فیلترها، مرتب‌سازی و صفحه‌بندی را نگه می‌دارد و جدول پرسنل و دیالوگ‌های رمز، پاک‌سازی و افزودن را رندر می‌کند.
+// فیلترها، مرتب‌سازی و صفحه‌بندی را نگه می‌دارد و جدول پرسنل و دیالوگ‌های رمز و افزودن را رندر می‌کند.
 export default function EmployeesPage() {
   const { user } = useAuth();
   const [employees, setEmployees] = useState([]);
@@ -248,11 +243,6 @@ export default function EmployeesPage() {
   // متن جست‌وجو با تأخیر ۳۰۰ میلی‌ثانیه به سرور می‌رود تا با هر حرف یک درخواست نرود
   const debouncedSearch = useDebounced(search, 300);
   const [showInactive, setShowInactive] = useState(false); // نمایش پرسنلی که در منبع Sync غیرفعال شده‌اند
-  const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false);
-  const [cleanupPreview, setCleanupPreview] = useState(null); // { count, items } | null
-  const [isCleanupLoading, setIsCleanupLoading] = useState(false);
-  const [isCleanupDeleting, setIsCleanupDeleting] = useState(false);
-  const [cleanupResult, setCleanupResult] = useState(null); // { success, message } | null
   const [isLoading, setIsLoading] = useState(true);
   const [togglingId, setTogglingId] = useState(null); // شناسه‌ی پرسنلی که تغییر وضعیتش در جریان است
   const [passwordEmployee, setPasswordEmployee] = useState(null); // پرسنلی که دیالوگ رمزش باز است
@@ -345,54 +335,6 @@ export default function EmployeesPage() {
     }
   }
 
-  // دیالوگ پاک‌سازی را باز و پیش‌نمایش پرسنل غیرفعال بدون سابقه را از سرور می‌گیرد
-  async function handleOpenCleanupDialog() {
-    setCleanupPreview(null);
-    setCleanupDialogOpen(true);
-    setCleanupResult(null);
-    setIsCleanupLoading(true);
-    try {
-      const data = await previewOrphanedInactiveCleanup();
-      setCleanupPreview(data);
-    } catch (err) {
-      setCleanupResult({
-        success: false,
-        message: err.response?.data?.detail || "بررسی با خطا مواجه شد.",
-      });
-    } finally {
-      setIsCleanupLoading(false);
-    }
-  }
-
-  // پس از تأیید، پرسنل غیرفعال بدون سابقه را حذف قطعی و نتیجه را نمایش می‌دهد
-  async function handleExecuteCleanup() {
-    if (
-      !window.confirm(
-        `${cleanupPreview.count} پرسنل برای همیشه حذف می‌شوند. این عمل قابل‌بازگشت نیست. مطمئن هستید؟`,
-      )
-    ) {
-      return;
-    }
-    setIsCleanupDeleting(true);
-    try {
-      const { deleted_count } = await executeOrphanedInactiveCleanup(cleanupPreview.token);
-      setCleanupResult({
-        success: true,
-        message: `${deleted_count} پرسنل بدون سابقه حذف شدند.`,
-      });
-      setCleanupPreview(null);
-      // اگر پرسنل غیرفعال در حال نمایش‌اند، فهرست بازخوانی می‌شود تا حذف‌شده‌ها دیده نشوند
-      if (showInactive) loadEmployees();
-    } catch (err) {
-      setCleanupResult({
-        success: false,
-        message: err.response?.data?.detail || "حذف با خطا مواجه شد.",
-      });
-    } finally {
-      setIsCleanupDeleting(false);
-    }
-  }
-
   return (
     <Box>
       <Stack
@@ -423,7 +365,7 @@ export default function EmployeesPage() {
         )}
       </Stack>
 
-      {/* نوار ابزار: جستجو، فیلتر سایت، نمایش غیرفعال‌ها و دکمه‌ی پاک‌سازی */}
+      {/* نوار ابزار: جستجو، فیلتر سایت، نمایش غیرفعال‌ها */}
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
@@ -468,17 +410,6 @@ export default function EmployeesPage() {
             </Tooltip>
           }
         />
-        <Tooltip title="بررسی و پاک‌سازی پرسنل غیرفعالی که هیچ سابقه‌ای در پرتال ندارند — داده تاریخی از قبل از رفع باگ Sync">
-          <Button
-            variant="outlined"
-            color="warning"
-            startIcon={<CleaningServicesOutlinedIcon />}
-            onClick={handleOpenCleanupDialog}
-            sx={{ height: 40, whiteSpace: "nowrap" }}
-          >
-            پاک‌سازی پرسنل بدون سابقه
-          </Button>
-        </Tooltip>
       </Stack>
 
       {/* جدول پرسنل با صفحه‌بندی سمت سرور */}
@@ -636,85 +567,6 @@ export default function EmployeesPage() {
         onClose={() => setPasswordEmployee(null)}
         onChanged={loadEmployees}
       />
-
-      {/* دیالوگ پاک‌سازی پرسنل غیرفعال بدون سابقه: توضیح، پیش‌نمایش و حذف */}
-      <Dialog
-        open={cleanupDialogOpen}
-        onClose={() => setCleanupDialogOpen(false)}
-        maxWidth="sm"
-        fullWidth
-      >
-        <DialogTitle>پاک‌سازی پرسنل غیرفعال بدون سابقه</DialogTitle>
-        <DialogContent>
-          <DialogContentText sx={{ mb: 2 }}>
-            فقط پرسنل غیرفعال همگام‌شده بدون حساب متصل، عکس یا سابقهٔ وابسته
-            در سایت‌های مجاز نمایش داده می‌شوند. اگر فهرست تغییر کند، باید دوباره آن را بررسی کنید.
-          </DialogContentText>
-
-          {isCleanupLoading && (
-            <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
-              <CircularProgress size={28} />
-            </Box>
-          )}
-
-          {!isCleanupLoading && cleanupPreview && (
-            <>
-              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
-                {cleanupPreview.count} پرسنل برای حذف پیدا شد
-              </Typography>
-              {cleanupPreview.count > 0 && (
-                <TableContainer sx={{ maxHeight: 300 }}>
-                  <Table size="small" stickyHeader>
-                    <TableHead>
-                      <TableRow>
-                        <TableCell>کد پرسنلی</TableCell>
-                        <TableCell>نام</TableCell>
-                        <TableCell>سایت</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {cleanupPreview.items.map((item) => (
-                        <TableRow key={item.id}>
-                          <TableCell>{item.personnel_code}</TableCell>
-                          <TableCell>
-                            {item.first_name} {item.last_name}
-                          </TableCell>
-                          <TableCell>{item.site_name}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              )}
-            </>
-          )}
-          {cleanupResult && (
-            <Alert
-              severity={cleanupResult.success ? "success" : "error"}
-              sx={{ mt: 2 }}
-            >
-              {cleanupResult.message}
-            </Alert>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCleanupDialogOpen(false)}>بستن</Button>
-          {cleanupPreview &&
-            cleanupPreview.token && cleanupPreview.count > 0 &&
-            !cleanupResult && (
-              <Button
-                color="error"
-                variant="contained"
-                disabled={isCleanupDeleting}
-                onClick={handleExecuteCleanup}
-              >
-                {isCleanupDeleting
-                  ? "در حال حذف..."
-                  : `حذف قطعی ${cleanupPreview.count} پرسنل`}
-              </Button>
-            )}
-        </DialogActions>
-      </Dialog>
 
       {/* دیالوگ افزودن دستی پرسنل */}
       <AddEmployeeDialog

@@ -1,5 +1,5 @@
 {
-  "count": 624,
+  "count": 622,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -145,7 +145,6 @@
     "GET /api/v1/employees",
     "GET /api/v1/employees/birthday-photo/{employee_id}",
     "GET /api/v1/employees/birthdays-today",
-    "GET /api/v1/employees/cleanup-orphaned-inactive/preview",
     "GET /api/v1/employees/count",
     "GET /api/v1/employees/portal-disabled-count",
     "GET /api/v1/employees/{employee_id}/permissions",
@@ -410,7 +409,6 @@
     "POST /api/v1/departments",
     "POST /api/v1/employees",
     "POST /api/v1/employees/birthdays/{employee_id}/reaction",
-    "POST /api/v1/employees/cleanup-orphaned-inactive/execute",
     "POST /api/v1/employees/{employee_id}/roles",
     "POST /api/v1/employees/{employee_id}/unlock-login",
     "POST /api/v1/error-logs/client",
