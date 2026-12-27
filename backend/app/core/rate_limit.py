@@ -80,19 +80,19 @@ async def record_failed_login(
             index_elements=["identifier"],
             set_={"fail_count": LoginAttempt.fail_count + 1, "updated_at": now},
         )
+        .returning(LoginAttempt)
+        .execution_options(populate_existing=True)
     )
-    await db.execute(stmt)
-    await db.commit()
-
-    # خواندن مقدار به‌روزشده fail_count بعد از UPSERT
-    result = await db.execute(select(LoginAttempt).where(LoginAttempt.identifier == key))
-    record = result.scalar_one()
-    # فقط دقیقاً وقتی به یک آستانه (مثلاً ۳، ۶، ۹، ...) می‌رسد، قفل تازه اعمال می‌شود
+    # PostgreSQL keeps the upserted row locked through this single commit.
+    # RETURNING also refreshes an object already read by the lockout check.
+    record = (await db.execute(stmt)).scalar_one()
+    count = record.fail_count
     per_tier = max(1, attempts_per_tier)
-    if record.fail_count % per_tier == 0:
-        record.locked_until = now + timedelta(seconds=_tier_seconds(record.fail_count, per_tier, lock_seconds))
-        await db.commit()
-    return record.fail_count
+    if count % per_tier == 0:
+        duration = _tier_seconds(count, per_tier, lock_seconds)
+        record.locked_until = datetime.now(timezone.utc) + timedelta(seconds=duration)
+    await db.commit()
+    return count
 
 
 async def get_fail_count(db: AsyncSession, identifier: str) -> int:

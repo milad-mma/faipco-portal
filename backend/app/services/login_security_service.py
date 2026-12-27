@@ -318,10 +318,15 @@ async def verify_captcha(db: AsyncSession, challenge_id: str | None, answer: str
     """پاسخ را بررسی و چالش را (درست یا غلط) حذف می‌کند؛ یک‌بارمصرف. ارقام فارسی/عربی پذیرفته می‌شوند."""
     if not challenge_id or not answer:
         return False
-    row = await db.get(CaptchaChallenge, str(challenge_id)[:36])
+    # Only the transaction that removes the challenge may evaluate it.
+    result = await db.execute(
+        delete(CaptchaChallenge)
+        .where(CaptchaChallenge.id == str(challenge_id)[:36])
+        .returning(CaptchaChallenge.id, CaptchaChallenge.answer_hash, CaptchaChallenge.expires_at)
+    )
+    row = result.one_or_none()
     if row is None:
         return False
-    await db.delete(row)
     await db.commit()
     if row.expires_at < datetime.now(timezone.utc):
         return False

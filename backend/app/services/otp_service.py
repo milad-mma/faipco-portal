@@ -25,7 +25,7 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text_normalize import normalize_search_text
@@ -140,6 +140,14 @@ async def _send(db: AsyncSession, channel: str, destination: str, code: str, pur
         raise OtpError(f"ارسال {what} کد تأیید ناموفق بود؛ چند دقیقه بعد دوباره امتحان کنید.") from exc
 
 
+async def _lock_profile_code(db: AsyncSession, user_id: int, purpose: str) -> None:
+    # Separate two-integer key space. Covers the first request (no row yet),
+    # across workers, and releases on commit/rollback without a schema change.
+    await db.execute(select(func.pg_advisory_xact_lock(
+        func.hashtext("faipco:profile-otp:" + purpose), user_id
+    )))
+
+
 async def request_code(
     db: AsyncSession, user: User, *, purpose: str, channel: str, destination: str
 ) -> int:
@@ -147,6 +155,7 @@ async def request_code(
     کد تازه می‌سازد، کدهای قبلی همین هدف را باطل و کد را به destination می‌فرستد.
     خروجی: عمر کد به ثانیه. خطا: OtpError (ارسال زودتر از ۶۰ ثانیه با retry_after، یا شکست ارسال).
     """
+    await _lock_profile_code(db, user.id, purpose)
     now = datetime.now(timezone.utc)
     last = (
         await db.execute(
@@ -184,13 +193,20 @@ async def request_code(
         attempts=0,
     )
     db.add(row)
+    await db.flush()
+    issued_id = row.id
     await db.commit()  # قبل از ارسال ذخیره می‌شود تا کد رسیده به کاربر حتماً در دیتابیس باشد
 
     try:
         await _send(db, channel, destination, code, purpose)
     except OtpError:
         # ارسال نشد: ردیف حذف می‌شود تا محدودیت ۶۰ ثانیه جلوی تلاش دوباره را نگیرد
-        await db.delete(row)
+        # No transaction lock spans the provider call. If its session failed,
+        # recover it and remove only this unused issuance, never a later code.
+        await db.rollback()
+        await db.execute(delete(VerificationCode).where(
+            VerificationCode.id == issued_id, VerificationCode.used_at.is_(None)
+        ))
         await db.commit()
         raise
     return CODE_TTL_SECONDS
@@ -206,6 +222,7 @@ async def verify_and_consume(
     code = normalize_code(code)
     if not code:
         raise OtpError("کد تأیید را وارد کنید.")
+    await _lock_profile_code(db, user.id, purpose)
     now = datetime.now(timezone.utc)
     row = (
         await db.execute(
@@ -219,6 +236,7 @@ async def verify_and_consume(
             .order_by(VerificationCode.id.desc())
             .limit(1)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if row is None:
