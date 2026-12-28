@@ -645,8 +645,7 @@ async def admin_delete_request(
     current_user: User = Depends(get_current_user),
 ):
     """
-    حذف مدیریتی یک درخواست در هر مرحله‌ای (برخلاف حذف پرسنلی که فقط درخواست خودِ فرد و
-    قبل از تصمیم‌گیری است)؛ ردیف‌های وابسته در WF_Reviews و جدول‌های فرزند هم حذف می‌شوند.
+    در کاراوب فقط درخواست پرتال پیش از تأیید اول و بدون ردیف وابسته قابل حذف است.
     مجوز: leave_requests.manage. 400 اگر درخواست پیدا نشود.
     """
     await require_site_permission(db, current_user, site_id, "leave_requests.manage")
@@ -667,7 +666,7 @@ async def admin_update_request(
     current_user: User = Depends(get_current_user),
 ):
     """
-    ویرایش مدیریتی فیلدهای یک درخواست (وضعیت نهایی، تاریخ/ساعت، نوع، نظر تأییدکننده، توضیحات).
+    در کاراوب ویرایش فقط پیش از تأیید اول مجاز است. تصمیم و نظر از کارتابل ثبت می‌شوند.
     مجوز: leave_requests.manage. 400 برای خطای منطقی سرویس.
     """
     await require_site_permission(db, current_user, site_id, "leave_requests.manage")

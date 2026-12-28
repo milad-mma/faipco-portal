@@ -156,3 +156,19 @@ def test_already_decided_row_cannot_be_applied_again(svc, monkeypatch, mapping):
     with pytest.raises(RequestConflictError):
         run()
     assert connection.events == ["lock", "rollback", "close"]
+
+
+def test_review_failure_rolls_back_effect_and_decision(svc,monkeypatch,mapping):
+    connection, run = decision_setup(svc,monkeypatch,mapping,True)
+    original = svc._decide_kara_ordinary_sync
+    def with_receipt(*args,**kwargs):
+        return original(*args,**kwargs,receipt=object(),note="test")
+    monkeypatch.setattr(svc,"_decide_kara_ordinary_sync",with_receipt)
+    monkeypatch.setattr(svc.lc,"check",lambda cur,n,c,r:svc._locked_request_rows(cur)[0])
+    def fail(cur,*args):
+        assert cur is connection
+        raise RuntimeError("review")
+    monkeypatch.setattr(svc,"_review",fail)
+    with pytest.raises(RuntimeError,match="review"):
+        run()
+    assert connection.events[-3:]==["apply","rollback","close"]

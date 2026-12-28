@@ -41,7 +41,7 @@ import PillTabs from "../components/PillTabs";
 import { toPersianDigits } from "../utils/searchText";
 import { useAccessGateStatus } from "../hooks/useAccessGateStatus";
 import {
-  decideLeaveRequest,
+  decideLeaveRequest, requestCancellation, decideCancellation,
   fetchDecidedLeaveRequestsByMe,
   deleteLeaveRequest,
   fetchActiveLeaveRequestTypes,
@@ -57,7 +57,11 @@ const STATUS_LABELS = { pending: "در حال بررسی", approved: "تائید
 const STATUS_COLORS = { pending: "warning", approved: "success", rejected: "error", cancelled: "default" };
 
 // برچسب وضعیت یک درخواست؛ تردد فراموش‌شده‌ای که سرپرست تأیید کرده و منتظر مسئول نیروی انسانی است برچسب جدا دارد
+const cancelLabels = {supervisor: "در انتظار سرپرست", hr: "در انتظار منابع انسانی", approved: "ابطال شد", rejected: "ابطال رد شد"};
 function statusLabel(item) {
+  if (item.cancellation_sequence) return cancelLabels[item.cancellation_stage];
+  if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، اعمال نشده";
+  if (item.status === "approved" && item.accept_code === 0) return "تأیید و اعمال شده";
   return item.awaiting_hr ? "در انتظار منابع انسانی" : STATUS_LABELS[item.status];
 }
 
@@ -575,6 +579,47 @@ function MyRequestsTable({ items, onDeleted }) {
   </Stack>;
 }
 
+function Cancellation({ item, reload }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function send() {
+    setBusy(true);
+    setError("");
+    try {
+      await requestCancellation(item.request_id, reason.trim());
+      setOpen(false);
+      setReason("");
+      reload("cancel");
+    } catch (e) {
+      setError(e.response?.data?.detail || "وضعیت درخواست ابطال را بررسی کنید.");
+    } finally { setBusy(false); }
+  }
+  return <Stack alignItems="start" spacing={0.5}>
+    {item.cancellation_events?.length > 0 && <details>
+      <summary>سابقه ابطال · {cancelLabels[item.cancellation_stage]}</summary>
+      {item.cancellation_events.map((e,i) => <Typography key={i} variant="body2" sx={{overflowWrap:"anywhere"}}>
+        {faDateTime(e.at)} — {cancelLabels[e.stage]} {e.note}
+      </Typography>)}
+    </details>}
+    {item.can_cancel && <Button size="small" color="error" onClick={()=>setOpen(true)}>درخواست ابطال</Button>}
+    {open && <Dialog open fullWidth maxWidth="xs" onClose={busy ? undefined : ()=>setOpen(false)}>
+      <DialogTitle>درخواست ابطال {item.type_title}</DialogTitle>
+      <DialogContent>
+        <Typography sx={{mb:2}}>درخواست مورخ {faDateTime(item.start_date)} پس از تأیید سرپرست و سپس منابع انسانی ابطال می‌شود.</Typography>
+        <TextField autoFocus fullWidth multiline required minRows={2} label="علت ابطال" value={reason}
+          inputProps={{maxLength:500}} onChange={e=>setReason(e.target.value)} />
+        {error && <Alert severity="error">{error}</Alert>}
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={busy} onClick={()=>setOpen(false)}>انصراف</Button>
+        <Button disabled={busy || !reason.trim()} variant="contained" onClick={send}>{busy ? "در حال ثبت…" : "ارسال به سرپرست"}</Button>
+      </DialogActions>
+    </Dialog>}
+  </Stack>;
+}
+
 function MyRequestRows({ items, onDeleted }) {
   const isMobile = useMediaQuery((theme) => theme.breakpoints.down("sm"));
   const [deletingId, setDeletingId] = useState(null); // شناسه‌ی درخواستی که در حال حذف است
@@ -625,7 +670,7 @@ function MyRequestRows({ items, onDeleted }) {
               </Box>
               <Stack direction="row" alignItems="center" spacing={1} sx={{ flexShrink: 0 }}>
                 <Chip size="small" color={STATUS_COLORS[item.status]} label={statusLabel(item)} />
-                {item.status === "pending" && (
+                {item.status === "pending" && item.can_delete !== false && (
                   <IconButton
                     size="small"
                     color="error"
@@ -638,6 +683,7 @@ function MyRequestRows({ items, onDeleted }) {
                 )}
               </Stack>
             </Stack>
+            <Cancellation item={item} reload={onDeleted} />
             {item.description && (
               <Typography variant="body2" sx={{ mb: 0.5 }}>
                 {item.description}
@@ -689,7 +735,7 @@ function MyRequestRows({ items, onDeleted }) {
           </TableHead>
           <TableBody>
             {items.map((item) => (
-              <TableRow key={item.request_id}>
+              <TableRow key={[item.request_id,item.cancellation_site,item.cancellation_sequence].join("-")}>
                 <TableCell>{item.type_title || "—"}</TableCell>
                 <TableCell>{item.description || "—"}</TableCell>
                 <TableCell sx={{ whiteSpace: "nowrap" }}>{faDateTime(item.submitted_at)}</TableCell>
@@ -710,7 +756,8 @@ function MyRequestRows({ items, onDeleted }) {
                 </TableCell>
                 <TableCell>{item.manager_idea || "—"}</TableCell>
                 <TableCell>
-                  {item.status === "pending" && (
+                  <Cancellation item={item} reload={onDeleted} />
+                  {item.status === "pending" && item.can_delete !== false && (
                     <IconButton
                       size="small"
                       color="error"
@@ -746,8 +793,10 @@ function DecideDialog({ item, onClose, onDecided }) {
     setError("");
     setPendingAction(approved ? "approve" : "reject");
     try {
-      await decideLeaveRequest(item.request_id, approved, managerIdea);
-      onDecided(approved);
+      const result = item.cancellation_sequence
+        ? await decideCancellation(item, approved, managerIdea)
+        : await decideLeaveRequest(item.request_id, approved, managerIdea);
+      onDecided(approved, result);
     } catch (err) {
       setError(err.response?.data?.detail || "ثبت تصمیم با خطا مواجه شد.");
     } finally {
@@ -757,7 +806,7 @@ function DecideDialog({ item, onClose, onDecided }) {
 
   return (
     <Dialog open onClose={isSubmitting ? undefined : onClose} fullWidth maxWidth="xs">
-      <DialogTitle>تصمیم برای درخواست</DialogTitle>
+      <DialogTitle>{item.cancellation_sequence ? "تصمیم درباره ابطال" : "تصمیم برای درخواست"}</DialogTitle>
       <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2, pt: 1 }}>
         <Typography variant="body2" fontWeight={700}>
           {item.type_title || "—"}
@@ -766,13 +815,14 @@ function DecideDialog({ item, onClose, onDecided }) {
           {item.requester_name ? `${item.requester_name} — ` : ""}ثبت: {faDateTime(item.submitted_at)}
         </Typography>
         {item.description && <Typography variant="body2">{item.description}</Typography>}
+        {item.cancellation_stage === "hr" && <Alert severity="warning">با تأیید نهایی، اثر ثبت‌شدهٔ پرتال از کارکرد برگشت داده می‌شود.</Alert>}
         {item.is_forgotten_punch && (
           <Typography variant="body2" color="text.secondary">
             {item.start_date ? new Date(item.start_date).toLocaleDateString("fa-IR") : "—"} — {formatDuration(item)}
           </Typography>
         )}
         {/* برای تردد فراموش‌شده در مرحله‌ی سرپرست: یادآوری تأیید نهایی توسط نیروی انسانی */}
-        {item.is_forgotten_punch && !item.awaiting_hr && (
+        {(item.cancellation_sequence ? item.cancellation_stage === "supervisor" : item.is_forgotten_punch && !item.awaiting_hr) && (
           <Alert severity="info">
             پس از تأیید شما، درخواست برای تأیید نهایی به مسئول نیروی انسانی ارسال می‌شود.
           </Alert>
@@ -847,7 +897,7 @@ function PendingApprovalTable({ items, onDecide }) {
         </TableHead>
         <TableBody>
           {sorted.map((item) => (
-            <TableRow key={item.request_id}>
+            <TableRow key={[item.request_id,item.cancellation_site,item.cancellation_sequence].join("-")}>
               {/* موبایل: واحد و زمان ثبت زیر نام؛ تاریخ، مدت و توضیحات زیر نوع (بدون اسکرول افقی) */}
               <TableCell>
                 {item.requester_name || item.emp_no}
@@ -935,7 +985,7 @@ function DecidedHistoryTable({ reloadKey }) {
         </TableHead>
         <TableBody>
           {data.items.map((item) => (
-            <TableRow key={item.request_id}>
+            <TableRow key={[item.request_id,item.cancellation_site,item.cancellation_sequence].join("-")}>
               <TableCell>
                 {item.requester_name || item.emp_no}
                 <Typography variant="caption" color="text.secondary" sx={onlyXs}>
@@ -1123,8 +1173,8 @@ function LeaveRequestPageContent() {
       {/* تب درخواست‌های من */}
       {tab === 1 && myRequests !== null && <MyRequestsTable
           items={myRequests}
-          onDeleted={() => {
-            setToast("درخواست حذف شد.");
+          onDeleted={(action) => {
+            setToast(action === "cancel" ? "درخواست ابطال برای سرپرست ارسال شد." : "درخواست حذف شد.");
             loadMyRequests();
           }}
         />}
@@ -1152,8 +1202,8 @@ function LeaveRequestPageContent() {
         <DecideDialog
           item={decidingItem}
           onClose={() => setDecidingItem(null)}
-          onDecided={(approved) => {
-            setToast(approved ? "درخواست تأیید شد." : "درخواست رد شد.");
+          onDecided={(approved, result) => {
+            setToast(result?.stage ? cancelLabels[result.stage] : result?.accept_code === 8 ? "تأیید شد ولی هنوز در کارکرد اعمال نشده است." : approved ? "درخواست تأیید شد." : "درخواست رد شد.");
             setDecidingItem(null);
             loadPending();
             loadMyRequests();

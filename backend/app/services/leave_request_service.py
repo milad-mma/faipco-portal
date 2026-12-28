@@ -35,7 +35,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.services import notification_templates
+from contextlib import nullcontext
+from app.services import notification_templates, leave_cancellation as lc
 from app.core.leave_request_rules import (
     LeaveRequestRulesError,
     compact_time_to_minutes,
@@ -374,7 +375,7 @@ def _select_pending_assignments_sync(conn: SiteConnection, mapping: LeaveRequest
     connection = _connect(conn)
     try:
         query = (
-            f"SELECT {q(mapping.emp_no_column)} AS {q('EmpNo')}, "
+            f"SELECT {q(mapping.request_id_column)} AS Rid, {q(mapping.emp_no_column)} AS {q('EmpNo')}, "
             f"{q(mapping.cur_emp_no_column)} AS {q('CurEmpNo')} "
             f"FROM {q(mapping.table_name)} "
             f"WHERE {q(mapping.cur_emp_no_column)} IN ({placeholders}) "
@@ -398,7 +399,7 @@ def _insert_review_sync(
     request_id: int,
     reviewed_emp_no: int,
     description: str,
-    review_type: int,
+    review_type: int, cursor=None,
 ) -> None:
     """
     ورودی: اتصال، نگاشت، شناسه درخواست، کد پرسنلی تأییدکننده، متن نظر و نوع Review.
@@ -409,9 +410,9 @@ def _insert_review_sync(
     if not mapping.wf_reviews_table_name:
         return
     q = lambda name: _quote(conn.db_type, name)  # noqa: E731
-    connection = _connect(conn)
+    connection = None if cursor is not None else _connect(conn)
     try:
-        with connection.cursor() as cur:
+        with (nullcontext(cursor) if cursor is not None else connection.cursor()) as cur:
             # ستون‌های WF_Reviews به ترتیبی که مقادیر پایین ساخته می‌شوند
             columns = [
                 mapping.wf_reviews_request_id_column,
@@ -430,9 +431,17 @@ def _insert_review_sync(
             params = {str(i): v for i, v in enumerate(values)}
             query = f"INSERT INTO {q(mapping.wf_reviews_table_name)} ({columns_sql}) VALUES ({placeholders})"  # noqa: S608
             cur.execute(query, params)
-            connection.commit()
+            if connection:
+                connection.commit()
     finally:
-        connection.close()
+        if connection:
+            connection.close()
+
+
+def _review(cur, c, m, rid, actor, note):
+    if (note or "").strip():
+        lc.require(m.wf_reviews_table_name and m.wf_reviews_approved_type_value is not None)
+        _insert_review_sync(c,m,rid,actor,note,m.wf_reviews_approved_type_value,cursor=cur)
 
 
 def _update_review_description_sync(
@@ -551,7 +560,7 @@ def _check_new_kara_request(cur, conn, mapping, names, values, forgotten_cards):
 
 def _insert_request_sync(
     conn: SiteConnection, mapping: LeaveRequestMapping, values: dict,
-    *, conflict_names: KaraNames | None = None, forgotten_cards=(),
+    *, conflict_names: KaraNames | None = None, forgotten_cards=(), capture=None,
 ) -> int:
     """
     ورودی: اتصال، نگاشت و دیکشنری مقادیر با کلیدهای منطقی (emp_no، start_date، duration، ...).
@@ -598,6 +607,16 @@ def _insert_request_sync(
 
     connection = _connect(conn)
     try:
+        if values.get("_forgotten") and conn.db_type == DbType.mssql:
+            with _dict_cursor(connection, conn.db_type) as check_cur:
+                rows = _locked_request_rows(check_cur,conn,mapping,values["emp_no"])
+                if any(r["CardNo"] in forgotten_cards and r.get("IsFinalApproved") != 0
+                       and r.get("AcceptCode") != 22 and r["StartDate"] == values["start_date"]
+                       and r["StartHour"] == values["start_hour"] for r in rows):
+                    raise RequestConflictError("برای این زمان قبلاً درخواست ثبت شده است.")
+                if kara_wb.punch_exists(check_cur,values["_forgotten"],values["emp_no"],
+                                        values["persian_start_date"],values["start_hour"]):
+                    raise RequestConflictError("برای این زمان تردد ثبت شده است.")
         if conflict_names is not None:
             with _dict_cursor(connection, conn.db_type) as check_cur:
                 _check_new_kara_request(check_cur, conn, mapping, conflict_names, values, forgotten_cards)
@@ -621,6 +640,12 @@ def _insert_request_sync(
                 query = f"INSERT INTO {q(mapping.table_name)} ({columns_sql}) VALUES ({placeholders})"  # noqa: S608
                 cur.execute(query, params)
                 new_id = cur.lastrowid  # شناسه AUTO_INCREMENT آخرین درج
+            if capture is not None and conn.db_type == DbType.mssql:
+                with _dict_cursor(connection,conn.db_type) as read_cursor:
+                    fresh = lc.read(read_cursor,conn,mapping,int(new_id))
+                    lc.require(fresh["EmpNo"] == values["emp_no"] and fresh["IsFinalApproved"] is None)
+                    capture["stamp"] = lc.stamp(fresh)
+                    capture["wf"] = lc.wf_stamp(read_cursor,KaraNames(mapping),int(new_id))
             connection.commit()
             return int(new_id)
     except Exception:
@@ -737,7 +762,7 @@ def _run_kara_writeback_sync(conn: SiteConnection, names: KaraNames, fn, *args):
         connection.close()
 
 
-def _decide_kara_ordinary_sync(conn, mapping, names, expected, updates, approver, approved, forgotten_cards):
+def _decide_kara_ordinary_sync(conn, mapping, names, expected, updates, approver, approved, forgotten_cards, receipt=None, note=None):
     """تصمیم و اثر مرخصی/ماموریت عادی در یک تراکنش؛ در تعارض هیچ تغییر ثبت نمی‌شود."""
     connection = _connect(conn)
     try:
@@ -752,7 +777,10 @@ def _decide_kara_ordinary_sync(conn, mapping, names, expected, updates, approver
             if (current is None or current.get("IsFinalApproved") is not None
                     or any(current.get(k) != expected.get(k) for k in fields)):
                 raise RequestConflictError("درخواست تغییر کرده یا قبلاً تصمیم‌گیری شده است. صفحه را به‌روز کنید.")
-            if approved:
+            if receipt:
+                lc.require(lc.check(cur,names,conn,receipt) == current)
+            forgotten = current["CardNo"] in forgotten_cards
+            if approved and not forgotten and not kara_wb.is_exit_permit(current):
                 assert_no_request_overlap(rows, current, forgotten_cards, exclude_id=request_id)
                 _check_attendance_conflicts(cur, names, current)
 
@@ -779,11 +807,27 @@ def _decide_kara_ordinary_sync(conn, mapping, names, expected, updates, approver
                     or decided[0].get("ApprovalByManagerEmpNo") != approver):
                 raise RequestConflictError("وضعیت درخواست تغییر کرده است. صفحه را به‌روز کنید.")
             if approved:
-                result = kara_wb.apply_on_approval(cur, names, current, approver,
+                apply = kara_wb.apply_forgotten_punch if forgotten else kara_wb.apply_on_approval
+                result = apply(cur, names, current, approver,
                                                    mapping.application_id_value, _effective_branch(mapping) or 1)
                 if result is None:
                     raise RequestConflictError("نگاشت اعمال کارکرد کاراوب کامل نیست؛ با منابع انسانی هماهنگ کنید.")
+            if receipt:
+                _review(cur,conn,mapping,request_id,approver,note)
+                final = lc.read(cur,conn,mapping,request_id)
+                lc.require(final["IsFinalApproved"] == approved and final["ApprovalByManagerEmpNo"] == approver)
+                effect = {"kind":"rejected"}
+                if approved:
+                    lc.require(final.get("AcceptCode") == result)
+                    effect = current.get("_effect")
+                    if result == 8:
+                        effect = {"kind":"waiting"}
+                    elif kara_wb.is_exit_permit(current) and not forgotten:
+                        effect = {"kind":"exit"}
+                    lc.require(effect)
+                proof = lc.stamp(final), dict(effect,wf=lc.wf_stamp(cur,names,request_id))
         connection.commit()
+        return proof if receipt else None
     except Exception:
         connection.rollback()
         raise
@@ -791,7 +835,7 @@ def _decide_kara_ordinary_sync(conn, mapping, names, expected, updates, approver
         connection.close()
 
 
-def _apply_pending_kara_hourly_checked(conn, names, request, app_id, forgotten_cards):
+def _apply_pending_kara_hourly_checked(conn, names, request, app_id, forgotten_cards, receipt=None):
     """اعمال بعدی ساعتی تنها اگر درخواست و کارکرد واقعی هنوز بدون تعارض باشند."""
     mapping = names.leave
     connection = _connect(conn)
@@ -813,7 +857,14 @@ def _apply_pending_kara_hourly_checked(conn, names, request, app_id, forgotten_c
                 return False
             assert_no_request_overlap(rows, current, forgotten_cards, exclude_id=current["RequestId"])
             _check_attendance_conflicts(cur, names, current)
+            if receipt:
+                lc.require(lc.check(cur,names,conn,receipt) == current)
+            current["_branch"] = _effective_branch(mapping) or 1
             result = kara_wb.apply_pending_hourly(cur, names, current, app_id)
+            if result and receipt:
+                fresh = lc.read(cur,conn,mapping,current["RequestId"])
+                lc.require(fresh.get("AcceptCode") == 0)
+                result = lc.stamp(fresh), dict(current["_effect"],wf=lc.wf_stamp(cur,names,current["RequestId"]))
         connection.commit()
         return result
     except RequestConflictError:
@@ -1118,8 +1169,10 @@ class LeaveRequestService:
             if needs_reassign(r, inactive=inactive, only_from=from_emp_nos)
             and (requester_codes is None or r.get("EmpNo") in requester_codes)
         ]
+        rerouted = await lc.reroute(self,site_id,mapping,site_connection,from_emp_nos,requester_codes,
+                                    hr_only,reason,by_user_id)
         if not rows:
-            return {"changed": 0, "unresolved": []}
+            return {"changed": rerouted, "unresolved": []}
 
         forgotten_cards, hr_emp_no = await self._get_forgotten_context(site_id)
         moved_ids = None
@@ -1144,7 +1197,7 @@ class LeaveRequestService:
 
         type_lookup = await self._get_type_lookup(site_id)
         supervisor_cache: dict[int, int | None] = {}
-        changed = 0
+        changed = rerouted
         unresolved: list[dict] = []
         for row in rows:
             current = int(row["CurEmpNo"])
@@ -1165,15 +1218,7 @@ class LeaveRequestService:
                 unresolved.append(_normalize_row(row, type_lookup))
                 continue
             try:
-                moved = await asyncio.to_thread(
-                    _run_kara_writeback_sync,
-                    site_connection,
-                    kara_names,
-                    kara_wb.reassign_current_approver,
-                    row["RequestId"],
-                    current,
-                    target,
-                )
+                moved = await lc.change(self,site_id,site_connection,mapping,row,"reassign",current,target)
             except Exception:
                 logger.exception("انتقال تأییدکننده‌ی درخواست %s در کاراوب ناموفق بود", row["RequestId"])
                 unresolved.append(_normalize_row(row, type_lookup))
@@ -1427,7 +1472,10 @@ class LeaveRequestService:
                 "extra_columns": extra_columns,
             }
             try:
-                request_ids.append(await asyncio.to_thread(_insert_request_sync, site_connection, mapping, values))
+                values["_forgotten"] = kara_names
+                request_ids.append(await lc.insert(self, employee, site_connection, mapping, values,forgotten_cards=forgotten_cards))
+            except RequestConflictError as exc:
+                raise LeaveRequestError(str(exc)) from exc
             except Exception as e:
                 raise LeaveRequestError(f"ثبت درخواست در دیتابیس منبع با خطا مواجه شد: {e}") from e
             push_rows.append(_row_from_values(values))
@@ -1600,8 +1648,8 @@ class LeaveRequestService:
         if conflict_names is not None:
             forgotten_cards, _ = await self._get_forgotten_context(employee.site_id)
         try:
-            new_request_id = await asyncio.to_thread(
-                _insert_request_sync, site_connection, mapping, values,
+            new_request_id = await lc.insert(
+                self, employee, site_connection, mapping, values,
                 conflict_names=conflict_names, forgotten_cards=forgotten_cards,
             )
         except RequestConflictError as e:
@@ -1758,17 +1806,19 @@ class LeaveRequestService:
                 if row.get("CardNo") in forgotten_cards or row.get("CardNo") in exit_cards:
                     continue
                 try:
-                    if await asyncio.to_thread(
-                        _apply_pending_kara_hourly_checked,
-                        site_connection,
-                        kara_names,
-                        row,
-                        mapping.application_id_value,
-                        forgotten_cards,
-                    ):
-                        applied += 1
+                    receipt = await lc.locked(self,site_id,row["RequestId"],site_connection,mapping,row)
+                    if receipt.effect["kind"] == "waiting":
+                        proof = await asyncio.to_thread(_apply_pending_kara_hourly_checked,site_connection,
+                            kara_names,row,mapping.application_id_value,forgotten_cards,receipt)
+                        if proof:
+                            receipt.stamp,receipt.effect = proof
+                            applied += 1
+                    await lc.persist(self.db)
+                except LeaveRequestError:
+                    await self.db.commit()
                 except Exception:
-                    logger.warning("اعمال بعدی درخواست ساعتی %s ناموفق بود", row.get("RequestId"), exc_info=True)
+                    await self.db.rollback()
+                    logger.warning("اعمال بعدی درخواست ساعتی ناموفق بود", exc_info=True)
         return applied
 
     async def _push_vars(self, type_site_id: int, row: dict, note: str | None = None) -> dict:
@@ -1838,6 +1888,8 @@ class LeaveRequestService:
         """ورودی: سایت، کد پرسنلی درخواست‌دهنده، تصمیم و ردیف. اعلان Push «درخواست «نوع» شما برای … تأیید/رد شد»."""
         values = await self._push_vars(type_site_id or site_id, row or {}, None if approved else note)
         key = "leave.requester_approved" if approved else "leave.requester_rejected"
+        if approved and (row or {}).get("AcceptCode") == 8:
+            key = "leave.waiting"
         await _schedule_push(
             site_id,
             emp_no,
@@ -2003,7 +2055,10 @@ class LeaveRequestService:
             substitutes = await active_substitute_codes(self.db, approver_employee.site_id)
             codes = list(dict.fromkeys([cur_emp_no, *sorted(managers_of_substitute(cur_emp_no, substitutes))]))
             rows = await asyncio.to_thread(_select_pending_assignments_sync, conn, mapping, codes)
-            return _count_actionable_pending(rows, cur_emp_no, substitutes)
+            extra = 0
+            if getattr(conn,"db_type",None) == DbType.mssql:
+                rows,extra = await lc.count_rows(self,approver_employee,rows)
+            return _count_actionable_pending(rows, cur_emp_no, substitutes) + extra
         except LeaveRequestError:
             # Keep the previous semantics for sites without a configured leave module.
             return 0
@@ -2033,6 +2088,12 @@ class LeaveRequestService:
             raise LeaveRequestError("شما مجاز به حذف این درخواست نیستید")
         if request_row.get("IsFinalApproved") is not None:
             raise LeaveRequestError("این درخواست قبلاً تصمیم‌گیری شده - دیگر قابل‌حذف نیست")
+        if site_connection.db_type == DbType.mssql:
+            rec = await lc.locked(self,employee.site_id,request_id,site_connection,mapping,request_row)
+            if rec.employee_id != employee.id:
+                raise LeaveRequestError("مالکیت درخواست تأیید نشد.")
+            await lc.change(self,employee.site_id,site_connection,mapping,request_row,"delete")
+            return
         # اول ردیف‌های وابسته (مثلاً ردیف ارجاع و نظر سرپرستِ یک تردد فراموش‌شده‌ی
         # هنوز در بررسی) حذف می‌شوند، وگرنه کلید خارجی جلوی حذف درخواست را می‌گیرد
         await asyncio.to_thread(_delete_dependent_rows_sync, site_connection, mapping, request_id)
@@ -2042,9 +2103,7 @@ class LeaveRequestService:
         """
         ورودی: شناسه سایت، شناسه درخواست و include_unknown (مجوز سراسری: درخواست کد ناشناخته هم مجاز).
         حذف مدیریتی (مجوز leave_requests.manage):
-        هر درخواستی در هر مرحله‌ای (در بررسی، تأییدشده، ردشده) حذف می‌شود.
-        اگر تأییدشده بود، اثرش در کارکرد کاراوب هم برداشته می‌شود؛ سپس ردیف‌های
-        جدول‌های وابسته و در پایان خودِ درخواست حذف می‌شوند.
+        در کاراوب فقط درخواست پرتال پیش از نخستین تأیید و بدون وابستگی قابل حذف است.
         """
         # خواندن ردیف درخواست
         mapping, site_connection = await self._get_mapping_and_connection(site_id)
@@ -2060,25 +2119,9 @@ class LeaveRequestService:
             raise LeaveRequestError("درخواست موردنظر یافت نشد")
         await self._ensure_request_in_site(site_id, rows[0], include_unknown)
 
-        # برداشتن اثر تأیید در کارکرد کاراوب (تردد علامت‌خورده یا ردیف Mor_Mam)
-        # و پاک کردن WF_RequestState (که کلید خارجی ندارد و باید دستی حذف شود)
-        kara_names = await self._get_kara_names(site_id, mapping, site_connection)
-        if kara_names is not None:
-            # ابطال‌شده در کاراوب: اثرش را خودِ کاراوب برداشته است
-            if rows[0].get("IsFinalApproved") and rows[0].get("AcceptCode") != kara_wb.ACCEPT_CANCELLED:
-                forgotten_cards, _ = await self._get_forgotten_context(site_id)
-                await asyncio.to_thread(
-                    _run_kara_writeback_sync,
-                    site_connection,
-                    kara_names,
-                    kara_wb.revert_forgotten_punch if rows[0].get("CardNo") in forgotten_cards else kara_wb.revert_effects,  # تابع برگشت بر اساس نوع
-                    rows[0],
-                    None,
-                    mapping.application_id_value,
-                )
-            await asyncio.to_thread(
-                _run_kara_writeback_sync, site_connection, kara_names, kara_wb.delete_request_state_rows, request_id
-            )
+        if site_connection.db_type == DbType.mssql:
+            await lc.change(self,site_id,site_connection,mapping,rows[0],"delete")
+            return
 
         # اول وابسته‌ها، بعد خودِ درخواست (کلیدهای خارجی NO_ACTION)
         await asyncio.to_thread(_delete_dependent_rows_sync, site_connection, mapping, request_id)
@@ -2104,6 +2147,8 @@ class LeaveRequestService:
         await self._apply_real_reviews(site_connection, mapping, normalized)
         self._annotate_stage(normalized, await self._get_hr_officer_emp_no(employee.site_id))
         await self._attach_approver_names(employee.site_id, normalized)
+        if site_connection.db_type == DbType.mssql:
+            await lc.annotate(self,employee,site_connection,mapping,rows,normalized)
         return normalized
 
     async def _apply_real_reviews(self, site_connection, mapping, normalized: list[dict]) -> None:
@@ -2131,6 +2176,13 @@ class LeaveRequestService:
                                   .where(LeaveRequestHrOfficer.employee_id == employee.id).limit(1))
         if hr is not None:
             return True
+        from sqlalchemy import cast
+        from sqlalchemy.dialects.postgresql import JSONB
+        if await self.db.scalar(select(lc.Receipt.request_id).where(
+            lc.Receipt.site_id.in_(await self._same_source_site_ids(employee.site_id)),
+            lc.Receipt.employee_id != employee.id,
+            cast(lc.Receipt.history,JSONB).contains([{"actor":employee.id}])).limit(1)) is not None:
+            return True
         substitutes = await active_substitute_codes(self.db, employee.site_id)
         return bool(managers_of_substitute(_to_personnel_code_int(employee), substitutes)) or await is_supervisor(self.db, employee)
 
@@ -2156,6 +2208,9 @@ class LeaveRequestService:
         )
         # درخواست خودِ جانشین پیش مدیرش در کارتابل خودش نمی‌آید
         rows = [r for r in rows if can_act_on(cur_emp_no, r.get("CurEmpNo"), r.get("EmpNo"), substitutes)]
+        if site_connection.db_type == DbType.mssql:
+            rows,_ = await lc.count_rows(self,approver_employee,rows)
+            rows.extend(await lc.inbox(self,approver_employee,request_id))
         # نرمال‌سازی با نام/واحد/نوع از سایت خودِ درخواست‌دهنده (ممکن است سایت دیگری هم‌منبع باشد)
         normalized = await self._normalize_for_approver(approver_employee, rows)
         await self._annotate_stage_by_requester_site(normalized, approver_employee.site_id)
@@ -2164,6 +2219,8 @@ class LeaveRequestService:
             for item in normalized:
                 if item.get("current_approver_emp_no") != cur_emp_no:
                     item["as_substitute_for_name"] = names.get(item.get("current_approver_emp_no")) or "مدیر"
+        for row,item in zip(rows,normalized):
+            lc.decorate(row,item)
         return normalized
 
     async def _same_source_site_ids(self, site_id: int) -> list[int]:
@@ -2289,6 +2346,8 @@ class LeaveRequestService:
                     f"{id_col} IN ({placeholders})",
                     {f"m{i}": rid for i, rid in enumerate(moved_ids)},
                 )
+        if kara_names is not None:
+            rows.extend(await lc.inbox(self,approver_employee,history=True))
         # مرتب‌سازی: جدیدترین تصمیم (یا ثبت) اول
         rows.sort(
             key=lambda r: (r.get("ApprovalDate") or r.get("SubmittingDate") or datetime.min, r.get("RequestId") or 0),
@@ -2304,6 +2363,8 @@ class LeaveRequestService:
         items = await self._normalize_for_approver(approver_employee, page_rows)
         await self._apply_real_reviews(site_connection, mapping, items)
         await self._annotate_stage_by_requester_site(items, approver_employee.site_id)
+        for row,item in zip(page_rows,items):
+            lc.decorate(row,item)
         return {"items": items, "total": total}
 
     async def _site_emp_scope(self, site_id: int) -> tuple[set[int], set[int]]:
@@ -2442,9 +2503,19 @@ class LeaveRequestService:
 
         requester_info = await self._get_requester_info(site_id, [row.get("EmpNo") for row in rows])
         normalized = []
+        owned = {}
+        if site_connection.db_type == DbType.mssql:
+            owned = {r.request_id:r for r in await self.db.scalars(select(lc.Receipt).where(
+                lc.Receipt.site_id == site_id,lc.Receipt.source == lc.source(site_connection,mapping)))}
         # نرمال‌سازی و اعمال فیلترها روی هر ردیف
         for row in rows:
             item = _normalize_row(row, type_lookup)
+            if site_connection.db_type == DbType.mssql:
+                rec = owned.get(row["RequestId"])
+                item["protected_workflow"] = True
+                item["can_delete"] = bool(rec and rec.stamp == lc.stamp(row) and rec.effect["kind"] == "new")
+                if rec and rec.stamp == lc.stamp(row) and rec.history:
+                    item["cancellation_stage"] = rec.history[-1]["stage"]
             # محدودیت مجوز به نوع‌های خاص
             if allowed_type_ids is not None and item["type_id"] not in allowed_type_ids:
                 continue
@@ -2536,7 +2607,7 @@ class LeaveRequestService:
 
     async def decide_request(
         self, site_id: int, request_id: int, approver_employee: Employee, approved: bool, manager_idea: str
-    ) -> None:
+    ) -> int | None:
         """
         ورودی: سایت، شناسه درخواست، پرسنل تأییدکننده، تصمیم (تأیید/رد) و نظر.
         تصمیم را روی WF_Requests ثبت می‌کند، در صورت تأیید اثرش را در کارکرد کاراوب
@@ -2597,6 +2668,13 @@ class LeaveRequestService:
         forgotten_cards, hr_emp_no = await self._get_forgotten_context(requester_site_id)
         is_forgotten = request_row.get("CardNo") in forgotten_cards
         kara_names = await self._get_kara_names(site_id, mapping, site_connection)
+        receipt = None
+        if kara_names is not None:
+            receipt = await lc.locked(self,site_id,request_id,site_connection,mapping,request_row)
+            if (not requester or requester.id != receipt.employee_id or requester.id == approver_employee.id
+                    or not approver_employee.is_active or not approver_employee.is_enabled
+                    or await unique_source_employee(self.db,site_id,approver_emp_no) != approver_employee):
+                raise LeaveRequestError("مالک یا تأییدکننده معتبر نیست.")
         if is_forgotten and approved:
             if hr_emp_no is None:
                 raise LeaveRequestError("مسئول نیروی انسانی این سایت تعیین نشده - تأیید تردد فراموش‌شده ممکن نیست")
@@ -2611,30 +2689,8 @@ class LeaveRequestService:
             # تأیید فعلی نهایی است
             if approver_emp_no != hr_emp_no and acting_for != hr_emp_no and request_row.get("EmpNo") != hr_emp_no:
                 # ارجاع به مسئول نیروی انسانی (CurEmpNo عوض می‌شود و ردیف WF_MoveUp ثبت می‌شود)
-                try:
-                    await asyncio.to_thread(
-                        _run_kara_writeback_sync,
-                        site_connection,
-                        kara_names,
-                        kara_wb.move_up_to,
-                        request_row,
-                        approver_emp_no,
-                        hr_emp_no,
-                    )
-                except Exception as e:
-                    logger.exception("ارجاع درخواست %s به مسئول نیروی انسانی شکست خورد", request_id)
-                    raise LeaveRequestError(f"ارجاع درخواست به مسئول نیروی انسانی با خطا مواجه شد: {e}") from e
-                # نظر سرپرست (اگر نوشته) در WF_Reviews ثبت می‌شود
-                if mapping.wf_reviews_approved_type_value is not None and (manager_idea or "").strip():
-                    await asyncio.to_thread(
-                        _insert_review_sync,
-                        site_connection,
-                        mapping,
-                        request_id,
-                        approver_emp_no,
-                        manager_idea,
-                        mapping.wf_reviews_approved_type_value,
-                    )
+                await lc.change(self,site_id,site_connection,mapping,request_row,"route",
+                                approver_emp_no,hr_emp_no,manager_idea)
                 # اعلان به درخواست‌دهنده (مرحله سرپرست) و به مسئول نیروی انسانی
                 if request_row.get("EmpNo") is not None:
                     await self._notify_requester_of_forgotten_punch(
@@ -2651,50 +2707,25 @@ class LeaveRequestService:
             mapping.approval_date_column: kara_wb.kara_now(),
             mapping.manager_idea_column: "",
         }
-        if kara_names is not None and not is_forgotten and not kara_wb.is_exit_permit(request_row):
+        if kara_names is not None:
             try:
-                await asyncio.to_thread(
+                receipt.stamp, receipt.effect = await asyncio.to_thread(
                     _decide_kara_ordinary_sync, site_connection, mapping, kara_names,
-                    request_row, updates, approver_emp_no, approved, forgotten_cards,
+                    request_row, updates, approver_emp_no, approved, forgotten_cards, receipt, manager_idea,
                 )
+                request_row["AcceptCode"] = 8 if receipt.effect["kind"] == "waiting" else 0
             except RequestConflictError as e:
                 raise LeaveRequestError(str(e)) from e
             except Exception as e:
                 logger.exception("تصمیم یا اعمال کارکرد درخواست %s شکست خورد", request_id)
-                raise LeaveRequestError("ثبت تصمیم در کاراوب انجام نشد؛ لطفاً دوباره تلاش کنید یا با منابع انسانی هماهنگ کنید.") from e
+                raise LeaveRequestError("نتیجهٔ ثبت تصمیم تأیید نشد. پیش از تکرار، وضعیت کاراوب را بررسی کنید.") from e
         else:
             await asyncio.to_thread(_update_request_sync, site_connection, mapping, request_id, updates)
-
-            # اعمال اثر تأیید در کارکرد کاراوب: ساعتی روی تردد مطابق (یا AcceptCode=8 اگر ترددی
-            # نیست)، روزانه در Mor_Mam، تردد فراموش‌شده درج تردد. اگر شکست بخورد، خودِ تأیید هم
-            # برگردانده می‌شود تا درخواستی «تأییدشده ولی بی‌اثر» باقی نماند.
-            if approved and kara_names is not None:
-                try:
-                    await asyncio.to_thread(
-                        _run_kara_writeback_sync,
-                        site_connection,
-                        kara_names,
-                        kara_wb.apply_forgotten_punch if is_forgotten else kara_wb.apply_on_approval,  # تابع اعمال بر اساس نوع
-                        request_row,
-                        approver_emp_no,
-                        mapping.application_id_value,
-                        _effective_branch(mapping) or 1,
-                    )
-                except Exception as e:
-                    logger.exception("اعمال تأیید درخواست %s در کارکرد کاراوب شکست خورد", request_id)
-                    # برگرداندن تصمیم به حالت «در حال بررسی»
-                    rollback = {
-                        mapping.is_final_approved_column: None,
-                        mapping.approval_by_manager_column: None,
-                        mapping.approval_date_column: None,
-                    }
-                    await asyncio.to_thread(_update_request_sync, site_connection, mapping, request_id, rollback)
-                    raise LeaveRequestError(f"ثبت این تأیید در کارکرد کاراوب با خطا مواجه شد: {e}") from e
 
         # ثبت نظر تأییدکننده در WF_Reviews (فقط اگر متنی نوشته باشد - مثل کاراوب).
         # ReviewType برای تأیید و رد یکسان است؛ تصمیم واقعی فقط در IsFinalApproved ذخیره می‌شود.
         review_type = mapping.wf_reviews_approved_type_value
-        if review_type is not None and (manager_idea or "").strip():
+        if not receipt and review_type is not None and (manager_idea or "").strip():
             await asyncio.to_thread(
                 _insert_review_sync,
                 site_connection,
@@ -2706,17 +2737,26 @@ class LeaveRequestService:
             )
 
         # اطلاع‌رسانی به درخواست‌دهنده در پس‌زمینه - خطای Push تصمیم را متوقف نمی‌کند
-        requester_emp_no = request_row.get("EmpNo")
-        if requester_emp_no is not None:
-            if is_forgotten:
-                await self._notify_requester_of_forgotten_punch(
-                    requester_site_id, requester_emp_no, "approved" if approved else "rejected", request_row,
-                    manager_idea, type_site_id=site_id,
-                )
-            else:
-                await self._notify_requester_of_decision(
-                    requester_site_id, requester_emp_no, approved, request_row, manager_idea, type_site_id=site_id
-                )
+        if receipt:
+            await lc.queue_decision(self,receipt,request_row,approved,is_forgotten,manager_idea)
+            await lc.persist(self.db)
+            return request_row.get("AcceptCode") if approved else None
+        try:
+            requester_emp_no = request_row.get("EmpNo")
+            if requester_emp_no is not None:
+                if is_forgotten:
+                    await self._notify_requester_of_forgotten_punch(
+                        requester_site_id, requester_emp_no, "approved" if approved else "rejected", request_row,
+                        manager_idea, type_site_id=site_id,
+                    )
+                else:
+                    await self._notify_requester_of_decision(
+                        requester_site_id, requester_emp_no, approved, request_row, manager_idea, type_site_id=site_id
+                    )
+
+        except Exception:
+            logger.warning("اعلان تصمیم ثبت‌شده آماده نشد", exc_info=True)
+        return request_row.get("AcceptCode") if approved else None
 
     # ---------- ویرایش مدیریتی (فقط leave_requests.manage) ----------
 
@@ -2830,62 +2870,14 @@ class LeaveRequestService:
         # (مثل کاراوب، تا دو منبع حقیقت واگرا نشوند)؛ ثبت آن در انتهای تابع انجام می‌شود
         new_manager_idea = updates.get("manager_idea")
 
-        # اثر در کارکرد کاراوب: تغییر وضعیت/تاریخ/ساعت/نوع روی کارکرد اثر دارد - اثر قبلی
-        # (اگر تأییدشده بود) برداشته و بعد از ویرایش، اگر همچنان/تازه تأییدشده است، دوباره اعمال می‌شود
-        kara_names = await self._get_kara_names(site_id, mapping, site_connection)
-        writeback = kara_names is not None and bool(
-            {"is_final_approved", "start_date", "end_date", "start_hour", "end_hour", "leave_type_id"}
-            & set(updates)
-        )  # فقط اگر یکی از کلیدهای مؤثر بر کارکرد تغییر کرده باشد
-        old_row = None
-        if writeback:
-            old_row = current_rows[0]
-            # برداشتن اثر قبلی (ابطال‌شده در کاراوب اثری ندارد)
-            if old_row.get("IsFinalApproved") and old_row.get("AcceptCode") != kara_wb.ACCEPT_CANCELLED:
-                await asyncio.to_thread(
-                    _run_kara_writeback_sync,
-                    site_connection,
-                    kara_names,
-                    kara_wb.revert_forgotten_punch
-                    if old_row.get("CardNo") in forgotten_cards
-                    else kara_wb.revert_effects,
-                    old_row,
-                    None,
-                    mapping.application_id_value,
-                )
-
-        # به‌روزرسانی ستون‌های WF_Requests
+        if site_connection.db_type == DbType.mssql:
+            if "is_final_approved" in updates or "manager_idea" in updates or current_rows[0]["IsFinalApproved"] is not None:
+                raise LeaveRequestError("برای تصمیم از کارتابل و برای برگشت تأیید از درخواست ابطال استفاده کنید.")
+            if column_updates:
+                await lc.change(self,site_id,site_connection,mapping,current_rows[0],"edit",column_updates,forgotten_cards)
+            return
         if column_updates:
-            await asyncio.to_thread(_update_request_sync, site_connection, mapping, request_id, column_updates)
-
-        # اعمال اثر جدید بر اساس ردیف به‌روزشده
-        if writeback and old_row is not None:
-            new_rows = await asyncio.to_thread(
-                _select_requests_sync,
-                site_connection,
-                mapping,
-                f"{request_id_col} = %(request_id)s",
-                {"request_id": request_id},
-            )
-            new_row = new_rows[0] if new_rows else None
-            if new_row and new_row.get("IsFinalApproved"):
-                # تأییدشده: اعمال اثر با تأییدکننده ثبت‌شده (یا تأییدکننده فعلی اگر خالی است)
-                approver = new_row.get("ApprovalByManagerEmpNo") or new_row.get("CurEmpNo")
-                await asyncio.to_thread(
-                    _run_kara_writeback_sync,
-                    site_connection,
-                    kara_names,
-                    kara_wb.apply_forgotten_punch
-                    if new_row.get("CardNo") in forgotten_cards
-                    else kara_wb.apply_on_approval,
-                    new_row,
-                    approver,
-                    mapping.application_id_value,
-                    _effective_branch(mapping) or 1,
-                )
-            elif new_row:
-                # دیگر تأییدشده نیست: پاک کردن AcceptCode
-                await asyncio.to_thread(_run_kara_writeback_sync, site_connection, kara_names, kara_wb.clear_accept_code, request_id)
+            await asyncio.to_thread(_update_request_sync,site_connection,mapping,request_id,column_updates)
 
         # ثبت نظر تأییدکننده: به‌روزرسانی آخرین Review، و اگر Review ای وجود نداشت
         # (مثلاً مدیر بدون نوشتن نظر تصمیم گرفته بود)، درج ردیف جدید
@@ -2956,6 +2948,7 @@ def _normalize_row(row: dict, type_lookup: dict | None = None) -> dict:
         "start_hour": row.get("StartHour"),
         "end_hour": row.get("EndHour"),
         "duration": row.get("Duration"),
+        "accept_code": row.get("AcceptCode"),
         "status": status,
         "approved_by_emp_no": row.get("ApprovalByManagerEmpNo"),
         "approved_at": row.get("ApprovalDate"),

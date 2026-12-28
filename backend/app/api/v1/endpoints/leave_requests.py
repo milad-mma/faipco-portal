@@ -223,7 +223,7 @@ async def decide_request(
     """
     employee = await _require_employee(db, current_user)
     try:
-        await LeaveRequestService(db).decide_request(
+        code = await LeaveRequestService(db).decide_request(
             site_id=employee.site_id,
             request_id=request_id,
             approver_employee=employee,
@@ -232,4 +232,48 @@ async def decide_request(
         )
     except LeaveRequestError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    return {"ok": True}
+    return {"ok": True, "accept_code": code}
+
+
+from typing import Literal
+from pydantic import Field
+from app.services import leave_cancellation
+from app.services.kara_request_conflicts import RequestConflictError
+
+
+class CancellationIn(BaseModel):
+    note: str = Field(min_length=1,max_length=500)
+
+
+class CancellationDecision(BaseModel):
+    site_id: int
+    sequence: int = Field(gt=0)
+    stage: Literal["supervisor","hr"]
+    approved: bool
+    note: str = Field(default="",max_length=500)
+
+
+async def _cancel(db,user,rid,note,decision=None):
+    employee = await _require_employee(db,user)
+    try:
+        if decision is None:
+            await AccessGateService(db).check(user,"leave_request")
+        return await leave_cancellation.process(LeaveRequestService(db),employee,rid,note,decision=decision)
+    except AccessGateBlocked as exc:
+        raise HTTPException(403,str(exc)) from exc
+    except (LeaveRequestError,RequestConflictError) as exc:
+        raise HTTPException(409,str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(503,"نتیجهٔ ابطال تأیید نشد. پیش از تکرار، وضعیت کاراوب را بررسی کنید.") from exc
+
+
+@router.post("/{request_id}/cancel")
+async def request_cancel(request_id:int,payload:CancellationIn,db:AsyncSession=Depends(get_db),
+                         current_user:User=Depends(get_current_user)):
+    return await _cancel(db,current_user,request_id,payload.note)
+
+
+@router.post("/{request_id}/cancel/decide")
+async def decide_cancel(request_id:int,payload:CancellationDecision,db:AsyncSession=Depends(get_db),
+                        current_user:User=Depends(get_current_user)):
+    return await _cancel(db,current_user,request_id,payload.note,payload)

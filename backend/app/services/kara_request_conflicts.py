@@ -155,10 +155,9 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
         f"FROM {n.t('mor_mam')} m WITH (UPDLOCK, HOLDLOCK) "
         f"WHERE m.{M('emp_no')} = %(e)s AND m.{M('s_date')} <= %(t)s "
         f"AND ISNULL(m.{M('e_date')}, m.{M('s_date')}) >= %(f)s "
-        f"AND (m.{M('inc_type')} = 0 OR m.{M('inc_type')} IS NULL) "
-        f"AND (m.{M('type')} = %(card)s OR EXISTS (SELECT 1 FROM {n.cards_table} c "
-        f"WHERE c.{n.cards_no} = m.{M('type')} AND c.{n.c('cards', 'is_day')} = 1)) "
-        f"ORDER BY m.{M('s_date')}",
+        f"AND (m.{M('inc_type')} = 0 OR m.{M('inc_type')} IS NULL OR m.{M('inc_type')} NOT IN (0,2,6)) "
+        f"ORDER BY m.{M('s_date')}, CASE WHEN m.{M('type')} = %(card)s OR EXISTS (SELECT 1 FROM {n.cards_table} c "
+        f"WHERE c.{n.cards_no} = m.{M('type')} AND c.{n.c('cards', 'is_day')} = 1) THEN 0 ELSE 1 END",
         {"e": emp, "f": first_j, "t": last_j, "card": candidate.get("CardNo")},
     )
     daily = cur.fetchone()

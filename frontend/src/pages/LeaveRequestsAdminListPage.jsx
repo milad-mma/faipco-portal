@@ -277,6 +277,10 @@ function rangeLabel(item) {
 
 // برچسب چیپ وضعیت؛ تردد فراموش‌شده‌ی منتظر مسئول نیروی انسانی برچسب جدا دارد
 function statusChipLabel(item) {
+  if (item.cancellation_stage === "hr") return "ابطال در انتظار منابع انسانی";
+  if (item.cancellation_stage === "supervisor") return "ابطال در انتظار سرپرست";
+  if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، اعمال نشده";
+  if (item.status === "approved" && item.accept_code === 0) return "تأیید و اعمال شده";
   return item.awaiting_hr
     ? "در انتظار منابع انسانی"
     : STATUS_LABELS[item.status];
@@ -525,7 +529,7 @@ export default function LeaveRequestsAdminListPage() {
 
   useEffect(load, [siteId, serverFilters, debouncedSearch]);
 
-  // حذف مدیریتی یک درخواست پس از تأیید کاربر؛ هر درخواستی در هر مرحله‌ای قابل حذف است
+  // حذف مدیریتی یک درخواست پس از تأیید کاربر
   async function handleDelete(item) {
     const who = item.requester_name || item.emp_no;
     if (
@@ -912,7 +916,7 @@ export default function LeaveRequestsAdminListPage() {
                     <TableCell>{item.requester_name || item.emp_no}</TableCell>
                     <TableCell>{item.requester_department || "—"}</TableCell>
                     <TableCell>
-                      {canEdit && types.length > 0 ? (
+                      {canEdit && item.can_delete !== false && types.length > 0 ? (
                         <EditableSelect
                           value={item.type_id || ""}
                           options={types.map((t) => ({
@@ -931,7 +935,7 @@ export default function LeaveRequestsAdminListPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {canEdit ? (
+                      {canEdit && item.can_delete !== false ? (
                         <EditableText
                           value={item.description}
                           multiline
@@ -953,7 +957,7 @@ export default function LeaveRequestsAdminListPage() {
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>{faDateTime(item.submitted_at)}</TableCell>
                     <TableCell>
-                      {canEdit ? (
+                      {canEdit && item.can_delete !== false ? (
                         <EditableTimeRange
                           item={item}
                           onSave={(payload) =>
@@ -967,7 +971,7 @@ export default function LeaveRequestsAdminListPage() {
                     <TableCell>{formatDuration(item)}</TableCell>
                     <TableCell>
                       {/* وضعیت: قابل تغییر با مجوز، به جز ابطال‌شده که در کاراوب ثبت شده و از پرتال قابل تغییر نیست */}
-                      {canEdit && item.status !== "cancelled" ? (
+                      {canEdit && !item.protected_workflow && item.status !== "cancelled" ? (
                         <EditableSelect
                           value={item.status}
                           options={STATUS_OPTIONS}
@@ -1010,7 +1014,7 @@ export default function LeaveRequestsAdminListPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {canEdit ? (
+                      {canEdit && !item.protected_workflow ? (
                         <EditableText
                           value={item.manager_idea}
                           multiline
@@ -1024,13 +1028,13 @@ export default function LeaveRequestsAdminListPage() {
                         item.manager_idea || "—"
                       )}
                     </TableCell>
-                    {/* حذف مدیریتی: هر درخواستی در هر مرحله‌ای قابل حذف است (ردیف WF_Reviews هم پاک می‌شود) */}
+                    {/* حذف فقط طبق مجوز و وضعیت درخواست */}
                     {canEdit && (
                       <TableCell>
                         <IconButton
                           size="small"
                           color="error"
-                          disabled={deletingId === item.request_id}
+                          disabled={item.can_delete === false || deletingId === item.request_id}
                           onClick={() => handleDelete(item)}
                           aria-label="حذف"
                         >

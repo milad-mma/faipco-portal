@@ -369,6 +369,14 @@ class LeaveRequestOut(BaseModel):
     start_hour: int | None
     end_hour: int | None
     duration: str | None
+    accept_code: int | None = None
+    protected_workflow: bool = False
+    can_delete: bool = True
+    can_cancel: bool = False
+    cancellation_stage: str | None = None
+    cancellation_sequence: int | None = None
+    cancellation_site: int | None = None
+    cancellation_events: list[dict] = []
     status: str  # pending | approved | rejected
     approved_by_emp_no: int | None
     approved_at: datetime | None
