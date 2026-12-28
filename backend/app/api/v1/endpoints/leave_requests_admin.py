@@ -666,7 +666,7 @@ async def admin_update_request(
     current_user: User = Depends(get_current_user),
 ):
     """
-    در کاراوب ویرایش فقط پیش از تأیید اول مجاز است. تصمیم و نظر از کارتابل ثبت می‌شوند.
+    ویرایش مدیریتی و رفع مغایرت با ثبت دلیل و کنترل رسید کارکرد.
     مجوز: leave_requests.manage. 400 برای خطای منطقی سرویس.
     """
     await require_site_permission(db, current_user, site_id, "leave_requests.manage")
@@ -674,7 +674,7 @@ async def admin_update_request(
     # (is_final_approved=None یعنی برگرداندن به «در حال بررسی») و نباید فیلتر شود
     try:
         await LeaveRequestService(db).admin_update_request(
-            site_id, request_id, payload.model_dump(exclude_unset=True),
+            site_id, request_id, payload.model_dump(exclude_unset=True),user=current_user,
             include_unknown=await _has_global_leave_access(db, current_user),
         )
     except LeaveRequestError as e:
@@ -715,3 +715,16 @@ async def put_leave_notification_templates(
         return await notification_templates.save_templates(db, "leave", site_id, payload.texts)
     except notification_templates.TemplateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+
+
+@router.get("/sites/{site_id}/requests/{request_id}/inspection")
+async def inspect_leave_request(site_id:int,request_id:int,db:AsyncSession=Depends(get_db),
+                                current_user:User=Depends(get_current_user)):
+    from app.services.leave_admin import inspect_request
+    await require_site_permission(db,current_user,site_id,"leave_requests.manage")
+    try:
+        return await inspect_request(LeaveRequestService(db),site_id,request_id)
+    except LeaveRequestError as exc:
+        raise HTTPException(400,str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(503,"بررسی کارکرد ممکن نشد. هیچ تغییری ثبت نشد.") from exc

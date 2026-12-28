@@ -1,5 +1,5 @@
 {
-  "count": 624,
+  "count": 625,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -205,6 +205,7 @@
     "GET /api/v1/leave-requests/sites/{site_id}/module-status",
     "GET /api/v1/leave-requests/sites/{site_id}/notification-templates",
     "GET /api/v1/leave-requests/sites/{site_id}/operation-lookup",
+    "GET /api/v1/leave-requests/sites/{site_id}/requests/{request_id}/inspection",
     "GET /api/v1/leave-requests/sites/{site_id}/stuck-approvers",
     "GET /api/v1/leave-requests/sites/{site_id}/types",
     "GET /api/v1/leave-requests/types",

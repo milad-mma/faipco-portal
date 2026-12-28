@@ -66,19 +66,24 @@ async def insert(service, employee, c, m, values, **kwargs):
     return rid
 
 
-async def locked(service, site, rid, c, m, row=None, *, cancel=False):
+async def locked(service, site, rid, c, m, row=None, *, cancel=False, admin=False):
     rec = await service.db.scalar(
         select(Receipt)
         .where(Receipt.site_id == site, Receipt.request_id == rid)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    if not rec and row and c.db_type == s.DbType.mssql:
+        rec = await legacy(service, site, c, m, row)
     if (
         c.db_type != s.DbType.mssql
         or not rec
         or rec.source != source(c, m)
         or (row and rec.stamp != stamp(row))
-        or (not cancel and (rec.reviewer_id or rec.effect["kind"] not in ("new", "forwarded", "waiting")))
+        or (
+            not cancel
+            and (rec.reviewer_id or (not admin and rec.effect["kind"] not in ("new", "forwarded", "waiting")))
+        )
     ):
         raise s.LeaveRequestError("درخواست فاقد رسید معتبر پرتال، در حال ابطال یا تغییرکرده است.")
     return rec
@@ -116,6 +121,7 @@ def mutate(cur, n, c, rec, expected, action, args):
         require(n.can_write_moveup)
         actor, hr, note = args
         require(rec.effect["kind"] == "new")
+        s._check_attendance_conflicts(cur, n, dict(row, _point=True))
         s.kara_wb.move_up_to(cur, n, row, actor, hr)
         s._review(cur, c, m, rid, actor, note)
         require(read(cur, c, m, rid)["CurEmpNo"] == hr)
@@ -127,6 +133,7 @@ def mutate(cur, n, c, rec, expected, action, args):
         branch, params = s._branch_filter_sql(q, m)
         where = f"WHERE {n.requests_id}=%(r)s AND {q(m.is_final_approved_column)} IS NULL {branch}"
         if action == "delete":
+            require(not rec.effect.get("legacy"))
             # Never cascade manual reviews, attachments or workflow history.
             for table, col in [
                 (m.wf_reviews_table_name, m.wf_reviews_request_id_column),
@@ -202,7 +209,7 @@ def finalize(cur, n, c, rec, owner_code, actor, created):
     require(after == dict(row, AcceptCode=22))
     cur.execute(f"SELECT [StateId] AS Code FROM {table} WHERE {col}=%(r)s ORDER BY [StateId]", {"r": rid})
     require([r["Code"] for r in cur.fetchall()] == [21, 22])
-    return stamp(after)
+    return stamp(after), row.get("_restored")
 
 
 ELIGIBLE = {"daily", "hourly", "forgotten", "waiting", "exit", "forwarded"}
@@ -234,6 +241,16 @@ async def process(service, actor, rid, note, *, decision=None):
     site = decision.site_id if decision else actor.site_id
     require(actor.is_active and actor.is_enabled)
     m, c = await service._get_mapping_and_connection(site, user_facing=True)
+    if not decision and not await db.get(Receipt, (site, rid)) and c.db_type == s.DbType.mssql:
+        rows = await asyncio.to_thread(
+            s._select_requests_sync, c, m, f"{s._quote(c.db_type,m.request_id_column)}=%(r)s", {"r": rid}
+        )
+        require(
+            len(rows) == 1
+            and rows[0]["EmpNo"] == s._to_personnel_code_int(actor)
+            and legacy_kind(rows[0]) == "waiting"
+        )
+        await legacy(service, site, c, m, rows[0])
     rec = await locked(service, site, rid, c, m, cancel=True)
     require(rec.effect["kind"] in ELIGIBLE)
     owner = await db.get(s.Employee, rec.employee_id)
@@ -275,10 +292,10 @@ async def process(service, actor, rid, note, *, decision=None):
         await notify(db, rec, owner.id, stage, len(rec.history))
     await db.flush()
     if stage == "approved":
-        rec.stamp = await asyncio.to_thread(
+        rec.stamp, restored = await asyncio.to_thread(
             s._run_kara_writeback_sync, c, n, finalize, c, rec, code, hr, rec.history[-3]["at"]
         )
-        rec.effect = dict(rec.effect, kind="cancelled", previous=rec.effect["kind"])
+        rec.effect = dict(rec.effect, kind="cancelled", previous=rec.effect["kind"], restored=restored)
     await persist(db)
     return {"stage": stage}
 
@@ -294,8 +311,12 @@ async def annotate(service, employee, c, m, rows, items):
     for row, item in zip(rows, items):
         rec = receipts.get(row["RequestId"])
         valid = rec and rec.source == origin and rec.stamp == stamp(row)
-        item["can_delete"] = bool(valid and rec.effect["kind"] == "new" and item["status"] == "pending")
+        item["can_delete"] = bool(
+            valid and not rec.effect.get("legacy") and rec.effect["kind"] == "new" and item["status"] == "pending"
+        )
         item["can_cancel"] = bool(valid and rec.effect["kind"] in ELIGIBLE and not rec.reviewer_id)
+        if not rec and legacy_kind(row) == "waiting":
+            item["can_cancel"] = True
         if valid and rec.history:
             item["cancellation_stage"] = rec.history[-1]["stage"]
             item["cancellation_events"] = [{k: e[k] for k in ("stage", "at", "note")} for e in rec.history]
@@ -382,20 +403,25 @@ async def count_rows(service, actor, rows):
             R.site_id.in_(sites), (R.reviewer_id == actor.id) | R.request_id.in_(ids)
         )
     )
+    known = set()
     actionable = {}
     count = 0
     for rid, reviewer, kind, proof in records:
+        known.add(rid)
         if reviewer == actor.id:
             count += 1
         if not reviewer and kind in ("forwarded", "new"):
             actionable[rid] = proof
-    return [
-        r
-        for r in rows
-        if r.get("Rid", r.get("RequestId")) in actionable
-        and ("Rid" in r or actionable[r["RequestId"]] == stamp(r))
-        and r.get("AcceptCode") != 22
-    ], count
+    visible = []
+    for row in rows:
+        rid = row.get("Rid", row.get("RequestId"))
+        if row.get("AcceptCode") in (21, 22):
+            continue
+        if rid not in known and row.get("_Legacy"):
+            visible.append(row)
+        elif rid in actionable and ("Rid" in row or actionable[rid] == stamp(row)):
+            visible.append(row)
+    return visible, count
 
 
 async def queue_decision(service, rec, row, approved, forgotten, note):
@@ -421,7 +447,7 @@ async def queue_decision(service, rec, row, approved, forgotten, note):
                 ids,
                 "/leave-requests?tab=my-requests",
                 body,
-                event_key=business_event_key("leave", rec.request_id, f"{rec.site_id}.decision", kind),
+                event_key=business_event_key("leave", rec.request_id, f"{rec.site_id}.{rec.stamp[:20]}", kind),
             )
     except Exception:
         rec.effect = dict(rec.effect, notification_failed=True)
@@ -487,3 +513,121 @@ async def reroute(service, site, m, c, from_codes, requesters, hr_only, reason, 
         await notify(service.db, rec, target.id, stage, len(rec.history))
         changed += 1
     return changed
+
+
+def origin_sql(m, q):
+    """Read legacy WF submission attributes. Never grant ownership of an attendance row."""
+    n = s.KaraNames(m)
+    branch = q(m.branch_code_column) if getattr(m, "branch_code_column", None) else "1"
+    result = f"{branch} AS [_Branch], "
+    if not all(n.has("wf_requests", role) for role in ("submitted_by", "requested_time", "accept_code")):
+        return result + "0 AS [_Legacy], "
+    app = int(m.application_id_value)
+    return result + (
+        f"CASE WHEN {q(m.application_id_column)}={app} AND {app}>0 "
+        f"AND {n.c('wf_requests','submitted_by')}={q(m.emp_no_column)} "
+        f"AND {q(m.is_first_time_shift_column)}=0 "
+        f"AND {n.c('wf_requests','requested_time')}={q(m.duration_column)} "
+        f"AND ISNULL({n.c('wf_requests','accept_code')},0) NOT IN (21,22) "
+        "THEN 1 ELSE 0 END AS [_Legacy], "
+    )
+
+
+def legacy_kind(row):
+    if not row.get("_Legacy") or row.get("AcceptCode") in (21, 22):
+        return None
+    if row["IsFinalApproved"] is None:
+        return "new"
+    if not row["IsFinalApproved"]:
+        return "rejected"
+    return "waiting" if row.get("AcceptCode") == 8 else "unowned"
+
+
+async def legacy(service, site, c, m, row):
+    from sqlalchemy.dialects.postgresql import insert
+
+    kind = legacy_kind(row)
+    if not kind:
+        return None
+    owner = await s.unique_source_employee(service.db, site, row["EmpNo"])
+    if not owner or owner.site_id != site:
+        return None
+    n = await service._get_kara_names(site, m, c)
+    rid = row["RequestId"]
+
+    def verify(cur, n):
+        raw = wf_stamp(cur, n, rid)
+        require(read(cur, c, m, rid) == row)
+        return raw
+
+    try:
+        raw = await asyncio.to_thread(s._run_kara_writeback_sync, c, n, verify)
+    except s.RequestConflictError as exc:
+        raise s.LeaveRequestError(str(exc)) from exc
+    await service.db.execute(
+        insert(Receipt)
+        .values(
+            site_id=site,
+            request_id=rid,
+            employee_id=owner.id,
+            source=source(c, m),
+            stamp=stamp(row),
+            effect={"kind": kind, "wf": raw, "legacy": True},
+            history=[],
+        )
+        .on_conflict_do_nothing()
+    )
+    return await service.db.scalar(
+        select(Receipt)
+        .where(Receipt.site_id == site, Receipt.request_id == rid)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+async def restored_proofs(db, rec):
+    keys = await db.scalars(
+        select(Receipt.effect["restored"].as_string()).where(
+            Receipt.employee_id == rec.employee_id,
+            Receipt.site_id == rec.site_id,
+            Receipt.source == rec.source,
+            Receipt.effect["restored"].as_string().is_not(None),
+        )
+    )
+    return {k for k in keys if k}
+
+
+async def insert_batch(service, employee, c, m, batch, cards):
+    """Keep both punches in one source transaction even if the second conflicts."""
+
+    def insert_all():
+        conn = s._connect(c)
+        results = []
+        try:
+            for values in batch:
+                capture = {}
+                rid = s._insert_request_sync(c, m, values, forgotten_cards=cards, capture=capture, shared=conn)
+                results.append((rid, capture))
+            conn.commit()
+            return results
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    results = await asyncio.to_thread(insert_all)
+    for rid, capture in results:
+        service.db.add(
+            Receipt(
+                site_id=employee.site_id,
+                employee_id=employee.id,
+                request_id=rid,
+                source=source(c, m),
+                stamp=capture["stamp"],
+                effect={"kind": "new", "wf": capture["wf"]},
+                history=[],
+            )
+        )
+    await persist(service.db)
+    return [rid for rid, _ in results]

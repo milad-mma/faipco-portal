@@ -1,3 +1,4 @@
+import LeaveConflict from "../components/LeaveConflict";
 import { useEffect, useRef, useState } from "react";
 import { swr, cacheGeneration } from "../api/swrCache";
 import { useSearchParams } from "react-router-dom";
@@ -60,6 +61,8 @@ const STATUS_COLORS = { pending: "warning", approved: "success", rejected: "erro
 const cancelLabels = {supervisor: "در انتظار سرپرست", hr: "در انتظار منابع انسانی", approved: "ابطال شد", rejected: "ابطال رد شد"};
 function statusLabel(item) {
   if (item.cancellation_sequence) return cancelLabels[item.cancellation_stage];
+  if (item.coverage === "external") return "تأیید و اعمال شده";
+  if (item.coverage === "unverified") return "تأیید شده، نیازمند بررسی کارکرد";
   if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، اعمال نشده";
   if (item.status === "approved" && item.accept_code === 0) return "تأیید و اعمال شده";
   return item.awaiting_hr ? "در انتظار منابع انسانی" : STATUS_LABELS[item.status];
@@ -425,7 +428,7 @@ function SubmitRequestForm({ onSubmitted }) {
               multiline
               minRows={2}
             />
-            {error && <Alert severity="error">{error}</Alert>}
+            {error && <LeaveConflict message={error} />}
             <Button
               variant="contained"
               onClick={handleSubmit}
@@ -532,7 +535,7 @@ function SubmitRequestForm({ onSubmitted }) {
               minRows={2}
             />
 
-            {error && <Alert severity="error">{error}</Alert>}
+            {error && <LeaveConflict message={error} />}
             <Button
               variant="contained"
               onClick={handleSubmit}
@@ -610,7 +613,7 @@ function Cancellation({ item, reload }) {
         <Typography sx={{mb:2}}>درخواست مورخ {faDateTime(item.start_date)} پس از تأیید سرپرست و سپس منابع انسانی ابطال می‌شود.</Typography>
         <TextField autoFocus fullWidth multiline required minRows={2} label="علت ابطال" value={reason}
           inputProps={{maxLength:500}} onChange={e=>setReason(e.target.value)} />
-        {error && <Alert severity="error">{error}</Alert>}
+        {error && <LeaveConflict message={error} />}
       </DialogContent>
       <DialogActions>
         <Button disabled={busy} onClick={()=>setOpen(false)}>انصراف</Button>
@@ -652,7 +655,7 @@ function MyRequestRows({ items, onDeleted }) {
   if (isMobile) {
     return (
       <Stack spacing={1.5}>
-        {error && <Alert severity="error">{error}</Alert>}
+        {error && <LeaveConflict message={error} />}
         {items.map((item) => (
           <Card key={item.request_id} variant="outlined" sx={{ borderRadius: 2, p: 2 }}>
             <Stack direction="row" justifyContent="space-between" alignItems="flex-start" sx={{ mb: 1 }}>
@@ -718,7 +721,7 @@ function MyRequestRows({ items, onDeleted }) {
   // نمایش جدولی در دسکتاپ
   return (
     <Stack spacing={1.5}>
-      {error && <Alert severity="error">{error}</Alert>}
+      {error && <LeaveConflict message={error} />}
       <TableContainer component={Card} variant="outlined">
         <Table size="small" sx={compactTableSx}>
           <TableHead>
@@ -827,7 +830,7 @@ function DecideDialog({ item, onClose, onDecided }) {
             پس از تأیید شما، درخواست برای تأیید نهایی به مسئول نیروی انسانی ارسال می‌شود.
           </Alert>
         )}
-        {error && <Alert severity="error">{error}</Alert>}
+        {error && <LeaveConflict message={error} />}
         <TextField
           label="نظر (اختیاری)"
           value={managerIdea}
@@ -957,7 +960,7 @@ function DecidedHistoryTable({ reloadKey }) {
       .catch((err) => setError(err.response?.data?.detail || "دریافت سوابق با خطا مواجه شد."));
   }, [page, rowsPerPage, reloadKey]);
 
-  if (error) return <Alert severity="error">{error}</Alert>;
+  if (error) return <LeaveConflict message={error} />;
   if (data === null) return null;
   if (data.total === 0) {
     return (

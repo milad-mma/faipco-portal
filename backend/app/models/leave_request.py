@@ -257,3 +257,15 @@ class LeaveReceipt(Base, TimestampMixin):
     effect: Mapped[dict] = mapped_column(JSON)
     history: Mapped[list] = mapped_column(JSON)
     reviewer_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), index=True)
+
+
+class LeaveAdminChange(Base, TimestampMixin):
+    """Append-only portal journal, separate from the employee cancellation sequence."""
+    __tablename__ = "leave_admin_changes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
+    request_id: Mapped[int] = mapped_column(Integer, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(String(500))
+    details: Mapped[dict] = mapped_column(JSON)

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Grid, CircularProgress, Typography } from "@mui/material";
 import GroupsIcon from "@mui/icons-material/Groups";
 import HubCard from "../components/HubCard";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import JalaliMonthYearFilter from "../components/JalaliMonthYearFilter";
 import BackLink from "../components/BackLink";
 import MonthlyAttendanceTable from "../components/MonthlyAttendanceTable";
@@ -29,7 +29,12 @@ export default function MonthlyAttendanceReportPage() {
 
 function ScopedPage() {
   const navigate = useNavigate();
-  const [period, setPeriod] = useState({ year: null, month: null }); // ماه انتخابی؛ مقدار اولیه از پاسخ سرور (ماه جاری) پر می‌شود
+  const [params] = useSearchParams();
+  const [period, setPeriod] = useState(() => {
+    const year = Number(params.get("year")), month = Number(params.get("month"));
+    return Number.isInteger(year) && year>=1300 && year<=1600 && Number.isInteger(month) && month>=1 && month<=12
+      ? {year,month} : {year:null,month:null};
+  }); // ماه انتخابی؛ مقدار اولیه از پاسخ سرور (ماه جاری) پر می‌شود
   const [report, setReport] = useState(null); // پاسخ سرور: { year, month, days, max_transits_in_month }
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");

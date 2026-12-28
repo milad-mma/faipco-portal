@@ -370,6 +370,10 @@ class LeaveRequestOut(BaseModel):
     end_hour: int | None
     duration: str | None
     accept_code: int | None = None
+    coverage: str | None = None
+    can_edit: bool = True
+    edit_stamp: str | None = None
+    can_resolve: bool = False
     protected_workflow: bool = False
     can_delete: bool = True
     can_cancel: bool = False
@@ -428,6 +432,9 @@ class AdminUpdateRequestIn(BaseModel):
     (مثلاً is_final_approved=None یعنی برگرداندن به «در حال بررسی»).
     """
 
+    reason: str | None = Field(default=None,max_length=500)
+    expected_stamp: str | None = Field(default=None,max_length=64)
+    resolve_discrepancy: bool = False
     is_final_approved: bool | None = None
     start_date: datetime | None = None
     end_date: datetime | None = None

@@ -41,6 +41,7 @@ Checksum: الگوریتم محاسبه‌ی آن در دسترس نیست؛ ۰ 
 """
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -603,13 +604,26 @@ def _apply_hourly(cur, n, request, emp_no, card_no, day, user_id, username, app_
     punch, day = _match_hourly_punch(cur, n, emp_no, day, s_min, e_min, ref)
     if not punch or int(punch.get("Status") or 0) != 0:
         return ACCEPT_APPROVED_NOT_APPLIED
-    before, trail, _ = guard.snapshot(cur, n, "hourly", punch["Id"])
-    if not guard.device(before, trail, emp_no, _jalali_int(day), punch["Time"], request["_branch"]):
+    before, trail, live = guard.snapshot(cur, n, "hourly", punch["Id"])
+    # A previous reversal can be reused only while its full row AND audit trail still match.
+    verified = live in request.get("_proofs",()) or live==request.get("_restored")
+    reader=False
+    # Application 1 is also used for manual input. Never infer its origin
+    # from device number or historical traffic alone.
+    source = f"{getattr(n.leave,'site_id',None)}:{request['_branch']}:{before['DeviceNumber']}"
+    authorized = source in os.getenv("FAIPCO_KARA_APP1_READERS", "").split(",")
+    if authorized and before["ApplicationId"]==1 and before["Modify"]==0 and before["DeviceNumber"]:
+        D=lambda k:n.c("datafile",k)
+        cur.execute(f"SELECT TOP 1 1 AS Known FROM {n.df_table} WHERE {D('device_number')}=%(reader)s "
+                    f"AND {D('branch_code')}=%(b)s AND {D('application_id')}=32 AND {D('modify')}=0",
+                    {"reader":before["DeviceNumber"],"b":request["_branch"]})
+        reader=bool(cur.fetchone())
+    if not guard.device(before, [] if verified else trail, emp_no, _jalali_int(day), punch["Time"], request["_branch"],trusted_reader=reader):
         return ACCEPT_APPROVED_NOT_APPLIED
     _update_punch(cur, n, punch, emp_no, day, card_no, new_duration, user_id, username, app_id, today_j, now_hhmm)
     guard.record(cur, n, request, "hourly", punch["Id"], original=guard.digest(before),
                  checksum=before["Checksum"], offset=(day - _to_date(request["StartDate"])).days,
-                 duration=new_duration)
+                 duration=new_duration,prior_logs=len(trail))
     _set_io_time(cur, n, request["RequestId"], int(punch["Time"]), punch_tolerance(n))
     return ACCEPT_APPLIED
 

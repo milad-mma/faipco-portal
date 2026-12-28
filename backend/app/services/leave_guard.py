@@ -45,7 +45,7 @@ def snapshot(cur, n, kind, key):
     return row, trail, digest([table, pk, row, trail])
 
 
-def device(row, trail, emp, day, minute, branch):
+def device(row, trail, emp, day, minute, branch, *, trusted_reader=False):
     return (
         not trail
         and row["Emp_No"] == emp
@@ -53,7 +53,7 @@ def device(row, trail, emp, day, minute, branch):
         and row["Time"] == minute
         and row["Modify"] == 0
         and (row["DeviceNumber"] or 0) > 0
-        and row["ApplicationId"] == 32
+        and (row["ApplicationId"] == 32 or (trusted_reader and row["ApplicationId"] == 1))
         and row["Status"] == row["Duration"] == 0
         and row["BranchCode"] == branch
     )
@@ -61,7 +61,7 @@ def device(row, trail, emp, day, minute, branch):
 
 def record(cur, n, request, kind, key, **extra):
     row, trail, stamp = snapshot(cur, n, kind, key)
-    require(row["Emp_No"] == request["EmpNo"] and len(trail) == 1)
+    require(row["Emp_No"] == request["EmpNo"] and len(trail) == extra.get("prior_logs", 0) + 1)
     if kind == "hourly":
         require(row["Status"] == request["CardNo"] and row["Duration"] == extra["duration"])
     request["_effect"] = dict(kind=kind, key=int(key), stamp=stamp, **extra)
@@ -104,8 +104,9 @@ def reverse(cur, n, request, actor, app_id, effect):
             restore=True,
             checksum=effect["checksum"],
         )
-        restored, trail, _ = snapshot(cur, n, kind, key)
-        require(digest(restored) == effect["original"] and len(trail) == 2)
+        restored, trail, restored_stamp = snapshot(cur, n, kind, key)
+        require(digest(restored) == effect["original"] and len(trail) == effect.get("prior_logs", 0) + 2)
+        request["_restored"] = restored_stamp
         w._set_io_time(cur, n, request["RequestId"], None, None)
         return
     daily = kind == "daily"

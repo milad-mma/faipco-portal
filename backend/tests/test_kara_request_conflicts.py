@@ -147,7 +147,7 @@ def test_normal_punch_or_derived_absence_does_not_block(names, punches):
 
 
 def test_daily_request_conflicts_with_explicit_hourly_mark(names):
-    with pytest.raises(RequestConflictError, match="علامت مؤثر"):
+    with pytest.raises(RequestConflictError, match="گزارش تردد"):
         check(Cursor(punches=[punch(800), punch(1000, 17), punch(1100), punch(1500)]), names)
 
 
@@ -217,7 +217,7 @@ def test_daily_conflict_uses_actual_card_title(names, title):
     normalized = " ".join(title.split())
     assert str(exc.value) == (
         f"در تاریخ ۱۴۰۵/۰۹/۰۴ برای شما «{normalized}» ثبت شده است. "
-        "امکان ثبت درخواست وجود ندارد. لطفاً به واحد منابع انسانی مراجعه نمائید."
+        "بازه درخواستی با سابقه ثبت شده موجود تداخل دارد، از طریق منوی گزارش تردد بازه انتخابی را بررسی نمائید یا در صورت لزوم به واحد منابع انسانی مراجعه نمائید."
     )
     sql = cur.calls[0][0]
     assert "c.[Title]" in sql and "AS CardTitle" in sql
@@ -229,7 +229,7 @@ def test_daily_conflict_uses_actual_card_title(names, title):
 def test_daily_conflict_without_title_still_blocks(names):
     names.leave.card_lookup_desc_column = None
     cur = Cursor(daily={"SDate": 14050830, "EDate": 14050830, "CardTitle": None})
-    with pytest.raises(RequestConflictError, match="امکان ثبت درخواست وجود ندارد"):
+    with pytest.raises(RequestConflictError, match="بازه درخواستی"):
         check(cur, names)
     assert "NULL AS CardTitle" in cur.calls[0][0]
 
@@ -240,5 +240,38 @@ def test_approval_conflict_identifies_requester_not_supervisor(names):
         check(cur, names, request(date(2026, 11, 25)), for_approval=True)
     assert str(exc.value) == (
         "در تاریخ ۱۴۰۵/۰۹/۰۴ برای درخواست‌دهنده «غیبت» ثبت شده است. "
-        "امکان تأیید درخواست وجود ندارد. لطفاً با واحد منابع انسانی هماهنگ کنید."
+        "بازه درخواستی با سابقه ثبت شده موجود تداخل دارد، از طریق منوی گزارش تردد بازه انتخابی را بررسی نمائید یا در صورت لزوم به واحد منابع انسانی مراجعه نمائید."
     )
+
+
+@pytest.mark.parametrize("kind",["forgotten","exit","hourly","daily","mission_daily","mission_hourly"])
+@pytest.mark.parametrize("approval",[True,False])
+def test_manual_absence_blocks_every_type(names,kind,approval):
+    row=request()
+    if "mission" in kind:
+        row["OperationsID"]=3
+    if "hourly" in kind:
+        row.update(StartHour=630,EndHour=700,Duration="30")
+    elif kind in ("forgotten","exit"):
+        row.update(StartHour=700,EndHour=0 if kind=="forgotten" else 700,Duration="0",_point=kind=="forgotten")
+    with pytest.raises(RequestConflictError,match="منوی گزارش تردد") as exc:
+        check(Cursor(daily=dict(SDate=fake_jalali(DAY),CardTitle="غیبت")),names,row,for_approval=approval)
+    assert "غیبت" in str(exc.value) and "علامت مؤثر" not in str(exc.value)
+
+
+@pytest.mark.parametrize("end",[0,1030])
+def test_point_conflict_inside_only(names,end):
+    row=request(start_hour=1030,end_hour=end,_point=end==0,Duration="0")
+    cur=Cursor(punches=[punch(800),punch(1000,17),punch(1100),punch(1500)])
+    with pytest.raises(RequestConflictError,match="بازه درخواستی"):
+        check(cur,names,row)
+    row["StartHour"]=1200
+    if end:
+        row["EndHour"]=1200
+    check(cur,names,row)
+
+
+def test_manual_ordinary_punch_at_requested_minute(names):
+    with pytest.raises(RequestConflictError):
+        check(Cursor(punches=[dict(punch(800),Edited=True)]),names,
+              request(start_hour=800,end_hour=0,_point=True))

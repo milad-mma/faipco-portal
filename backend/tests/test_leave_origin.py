@@ -166,7 +166,7 @@ async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
                 return {"EmpNo": 901}
             assert fn == lc.finalize
             writes.append(args)
-            return "cancelled"
+            return "cancelled",None
 
         monkeypatch.setattr(lc.s, "_run_kara_writeback_sync", external)
 

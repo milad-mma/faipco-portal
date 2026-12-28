@@ -189,3 +189,8 @@ export async function reassignLeaveApprovers(siteId) {
   const { data } = await apiClient.post(`/leave-requests/sites/${siteId}/reassign-approvers`);
   return data;
 }
+
+export async function inspectLeaveRequest(site, id) {
+  const {data} = await apiClient.get(`/leave-requests/sites/${site}/requests/${id}/inspection`);
+  return data;
+}
