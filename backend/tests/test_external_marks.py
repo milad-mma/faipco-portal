@@ -426,3 +426,26 @@ def test_device_already_marked_does_not_write_second_punch(monkeypatch):
         == 8
     )
     assert cur.execute.call_count == 1 and "WF_Requests" in cur.execute.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_admin_removal_closes_open_cancellation_with_requester_message(monkeypatch):
+    def person(i):
+        return N(id=i, site_id=1, personnel_code=str(100+i), first_name="T", last_name="X",
+                 is_active=True, is_enabled=True)
+
+    owner, manager = person(1), person(2)
+    db = N(get=AsyncMock(side_effect=[owner, manager]), add=Mock(), flush=AsyncMock(), commit=AsyncMock())
+    svc = N(db=db, _same_source_site_ids=AsyncMock(return_value=[1]))
+    rec = N(request_id=13, site_id=1, employee_id=1, source="source", effect={"kind":"listing"},
+            stamp="proof", reviewer_id=2, history=[dict(stage="supervisor", actor=1,
+            request=lc.snapshot_row(dict(RequestId=13, StartDate=lc.s.kara_wb.kara_now())))])
+    monkeypatch.setattr(lc, "source", lambda *args: "source")
+    monkeypatch.setattr(lc.s, "unique_source_employee", AsyncMock(side_effect=[owner,manager]))
+    monkeypatch.setattr(lc.s, "_run_kara_writeback_sync", lambda *a: ("proof", "listing", None, True))
+    monkeypatch.setattr(lc.s.LeaveRequestService, "_push_vars", AsyncMock(return_value={"note":"test"}))
+    sent = AsyncMock()
+    monkeypatch.setattr(lc, "notify", sent)
+    assert await rm.apply(svc, None, names(), rec, N(id=4, employee_id=2))
+    assert rec.reviewer_id is None and rec.effect["kind"] == "deleted"
+    assert sent.await_args.args[2:5] == (1, "rejected", 2)

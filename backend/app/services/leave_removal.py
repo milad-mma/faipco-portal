@@ -168,7 +168,7 @@ async def apply(service, c, n, rec, user=None):
                     at=s.kara_wb.kara_now().isoformat(),
                 ),
             ]
-            await lc.notify(db, rec, rec.employee_id, "rejected", len(rec.history))
+            await lc.messages(service, rec, owner, n.leave, c, "rejected", None, rec.history[-1]["note"])
         db.add(
             LeaveAdminChange(
                 site_id=rec.site_id,

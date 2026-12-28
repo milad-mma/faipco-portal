@@ -121,7 +121,8 @@ def test_only_inserted_key_deleted(monkeypatch, kind):
 
 
 @pytest.mark.asyncio
-async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
+@pytest.mark.parametrize("mode", ["receipt", "missing", "changed", "forwarded"])
+async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch, mode):
     url = os.getenv("I18_URL")
     if not url:
         pytest.skip("Set I18_URL to an isolated local migrated database")
@@ -151,7 +152,8 @@ async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
                 effect={"kind": "daily"},
                 history=[],
             )
-            db.add(rec)
+            if mode not in ("missing", "forwarded"):
+                db.add(rec)
             await db.commit()
 
         async def resolve(db, site_id, code):
@@ -160,13 +162,32 @@ async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
         monkeypatch.setattr(lc.s, "unique_source_employee", resolve)
         monkeypatch.setattr(lc.s.notification_templates, "render", AsyncMock(return_value="Test"))
         writes = []
+        sent = []
+
+        async def capture(service, rec, target, key, seq, values):
+            sent.append((target, key, seq))
+
+        monkeypatch.setattr(lc, "notify", capture)
+        row = dict(RequestId=77, EmpNo=901, AcceptCode=0, IsFinalApproved=True)
+        if mode != "receipt":
+            row.update(StartDate=w.kara_now(), CardNo=17)
+            if mode == "forwarded":
+                row.update(CurEmpNo=903, IsFinalApproved=None)
+        monkeypatch.setattr(lc.s, "_select_requests_sync", lambda *a: [row])
+
+        async def moved(service, site, c, m, rows):
+            return {77} if mode == "forwarded" else set()
+
+        monkeypatch.setattr(lc, "moved", moved)
 
         def external(c, n, fn, *args):
-            if fn == lc.check:
-                return {"EmpNo": 901,"StartDate":w.kara_now()}
+            if fn in (lc.check, lc.verified):
+                if mode == "changed":
+                    raise RequestConflictError("changed")
+                return dict(row, StartDate=w.kara_now())
             assert fn == lc.finalize
             writes.append(args)
-            return "cancelled",None
+            return "cancelled", None
 
         monkeypatch.setattr(lc.s, "_run_kara_writeback_sync", external)
 
@@ -188,8 +209,8 @@ async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
             assert sum(isinstance(x, RequestConflictError) for x in results) == 1, results
 
         await race(0)
+        assert sorted(sent) == sorted([(people[1].id, "supervisor", 1), (people[0].id, "submitted", 1)])
         async with sessions() as db:
-            row = dict(RequestId=77, EmpNo=901, AcceptCode=0, IsFinalApproved=True)
             monkeypatch.setattr(lc.s, "_select_requests_sync", lambda *a: [row])
             svc = NS(
                 db=db,
@@ -215,6 +236,7 @@ async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
             with pytest.raises(RequestConflictError):
                 await run(index, "supervisor", 1)
         await run(1, "supervisor", 1, False)
+        assert sent[-1] == (people[0].id, "rejected", 2)
         async with sessions() as db:
             svc.db = db
             assert len(await lc.inbox(svc, people[1], history=True)) == 1
@@ -224,7 +246,21 @@ async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
             await run(1, "supervisor", 1)
         await race(1, "supervisor", 3)
         assert not writes
+        assert sent[-2:] == [(people[2].id, "hr", 4), (people[0].id, "forwarded", 4)]
+        if mode != "receipt":
+            await race(2, "hr", 4)
+            assert sent[-2:] == [(people[2].id, "execution", 5), (people[0].id, "action", 5)]
+            with pytest.raises(lc.s.LeaveRequestError):
+                await run(2, "execution", 5)
+            row["AcceptCode"] = 22
+            with pytest.raises(RequestConflictError):
+                await run(1, "execution", 5)
+            await race(2, "execution", 5)
+            assert not writes
+            assert sent[-2:] == [(people[0].id, "approved", 6), (people[1].id, "approved_manager", 6)]
+            return
         await race(2, "hr", 4)
+        assert sent[-2:] == [(people[0].id, "approved", 5), (people[1].id, "approved_manager", 5)]
         assert len(writes) == 1
         async with sessions() as db:
             result = await db.get(lc.Receipt, (site.id, 77))
@@ -331,3 +367,93 @@ def test_cancellation_transaction_with_synthetic_sql(monkeypatch, failure):
         cancel()
     assert list(db.iterdump()) == before
     db.close()
+
+
+@pytest.mark.parametrize(
+    "decision,accept,moved,expected",
+    [
+        (1, 0, False, True),
+        (1, 8, False, True),
+        (1, 22, False, False),
+        (1, 21, False, False),
+        (0, 0, False, False),
+        (None, 0, False, False),
+        (None, 0, True, True),
+    ],
+)
+def test_first_approval_without_receipt(decision, accept, moved, expected):
+    row = dict(RequestId=3, IsFinalApproved=decision, AcceptCode=accept)
+    assert bool(lc.eligible(row, None, {3} if moved else set())) is expected
+
+
+@pytest.mark.asyncio
+async def test_cancel_push_content_recipient_and_link(monkeypatch):
+    from app.services import push_dispatch, notification_templates as tpl
+
+    capture = AsyncMock()
+    monkeypatch.setattr(push_dispatch, "enqueue_event_push", capture)
+    db = NS(scalars=AsyncMock(return_value=[8]))
+    rec = NS(employee_id=3, request_id=7, site_id=6)
+    for k, item in tpl.TEMPLATES["leave"].items():
+        if not k.startswith("leave.cancel_"):
+            continue
+        monkeypatch.setattr(tpl, "get_text", AsyncMock(return_value=item["default"]))
+        reviewer = "name" in item["vars"]
+        await lc.notify(
+            NS(db=db),
+            rec,
+            5 if reviewer else 3,
+            k.split("cancel_")[1],
+            1,
+            dict(type="مرخصی ساعتی", name="نمونه", when="تاریخ نمونه", note=""),
+        )
+        _, users, url, body = capture.await_args.args
+        assert users == {8} and ("pending" if reviewer else "my-requests") in url
+        assert "ابطال مرخصی ساعتی" in body and "تاریخ نمونه" in body and "{" not in body
+    assert capture.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_visible_action_in_my_requests(monkeypatch):
+    async def no_records(*args):
+        return []
+
+    svc = NS(
+        db=NS(scalars=no_records),
+        _get_forgotten_context=AsyncMock(return_value=({9}, 77)),
+        _get_kara_names=AsyncMock(return_value=NS(can_write_moveup=True)),
+    )
+    monkeypatch.setattr(lc, "source", lambda *a: "test")
+    monkeypatch.setattr(lc, "current_month", lambda: 140502)
+    monkeypatch.setattr(lc.s, "_run_kara_writeback_sync", lambda *a: {4})
+    base = dict(IsFinalApproved=True, AcceptCode=0, StartDate=14050201)
+    rows = [
+        dict(base, RequestId=1),
+        dict(base, RequestId=2, StartDate=14050130),
+        dict(base, RequestId=3, IsFinalApproved=None, CardNo=9, CurEmpNo=77),
+        dict(base, RequestId=4, IsFinalApproved=None, CardNo=9, CurEmpNo=77),
+    ]
+    items = [{"status": "approved" if r["IsFinalApproved"] else "pending"} for r in rows]
+    await lc.annotate(svc, NS(id=1, site_id=2), None, None, rows, items)
+    assert [i["can_cancel"] for i in items] == [True, False, False, True]
+    assert "ماه جاری" in items[1]["cancel_reason"] and "تأیید اول" in items[2]["cancel_reason"]
+
+
+@pytest.mark.asyncio
+async def test_hr_reject_informs_requester_and_actual_supervisor(monkeypatch):
+    svc = NS(db=NS(get=AsyncMock(return_value=NS(site_id=1, is_active=True, is_enabled=True))))
+    owner = NS(id=2, personnel_code="101", first_name="Test", last_name="User")
+    rec = NS(
+        site_id=1,
+        request_id=8,
+        history=[
+            dict(stage="supervisor", request=lc.snapshot_row(dict(RequestId=8, StartDate=w.kara_now()))),
+            dict(stage="hr", actor=3),
+            dict(stage="rejected", actor=4),
+        ],
+    )
+    sent = AsyncMock()
+    monkeypatch.setattr(lc, "notify", sent)
+    monkeypatch.setattr(lc.s.LeaveRequestService, "_push_vars", AsyncMock(return_value={"note": "نمونه"}))
+    await lc.messages(svc, rec, owner, None, None, "rejected", None, "نمونه", "hr")
+    assert [(x.args[2], x.args[3]) for x in sent.await_args_list] == [(2, "rejected"), (3, "rejected_manager")]

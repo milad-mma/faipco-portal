@@ -607,11 +607,12 @@ function Cancellation({ item, reload }) {
         {faDateTime(e.at)} — {cancelLabels[e.stage]} {e.note}
       </Typography>)}
     </details>}
+    {item.cancel_reason && <Typography variant="caption" color="text.secondary">{item.cancel_reason}</Typography>}
     {item.can_cancel && <Button size="small" color="error" onClick={()=>setOpen(true)}>درخواست ابطال</Button>}
     {open && <Dialog open fullWidth maxWidth="xs" onClose={busy ? undefined : ()=>setOpen(false)}>
       <DialogTitle>درخواست ابطال {item.type_title}</DialogTitle>
       <DialogContent>
-        <Typography sx={{mb:2}}>درخواست مورخ {faDateTime(item.start_date)} پس از تأیید سرپرست و سپس منابع انسانی ابطال می‌شود.</Typography>
+        <Typography sx={{mb:2}}>درخواست مورخ {faDateTime(item.start_date)} برای بررسی ابطال ابتدا به سرپرست و سپس به منابع انسانی ارسال می‌شود.</Typography>
         <TextField autoFocus fullWidth multiline required minRows={2} label="علت ابطال" value={reason}
           inputProps={{maxLength:500}} onChange={e=>setReason(e.target.value)} />
         {error && <LeaveConflict message={error} />}
@@ -821,9 +822,10 @@ function DecideDialog({ item, onClose, onDecided }) {
         {item.description && <Typography variant="body2">{item.description}</Typography>}
         {item.cancellation_stage === "hr" && <Alert severity="warning">{item.external_origin==="device"
           ? "علامت کارت و مدت مرتبط برداشته می‌شود. اصل تردد باقی می‌ماند."
+          : item.external_origin==="review" ? "تطبیق قطعی این درخواست ممکن نیست. پس از تأیید، ابطال را در کاراوب انجام دهید. پرتال فقط نتیجه را بررسی می‌کند."
           : item.external_origin==="manual" ? "برای برداشتن ثبت دستی اکنون «تأیید و ابطال در پرتال» را بزنید. برای اقدام جداگانه «تأیید برای اقدام در کاراوب» را انتخاب کنید."
           : "با تأیید نهایی، فقط اثر متعلق به درخواست پرتال برگشت داده می‌شود."}</Alert>}
-        {item.cancellation_stage==="execution" && <Alert severity="info">پس از اصلاح در کاراوب، نتیجه را بررسی کنید یا ابطال را همین‌جا انجام دهید.</Alert>}
+        {item.cancellation_stage==="execution" && <Alert severity="info">{item.external_origin==="review" ? "پس از ابطال در کاراوب، نتیجه را بررسی کنید. پرتال تغییری در کاراوب نمی‌دهد." : "پس از اصلاح در کاراوب، نتیجه را بررسی کنید یا ابطال را همین‌جا انجام دهید."}</Alert>}
         {(item.is_forgotten_punch || item.external_origin) && (
           <Typography variant="body2" color="text.secondary">
             {item.start_date ? new Date(item.start_date).toLocaleDateString("fa-IR") : "—"} — {formatDuration(item)}
@@ -867,7 +869,7 @@ function DecideDialog({ item, onClose, onDecided }) {
           disabled={isSubmitting}
           startIcon={pendingAction === "approve" ? <CircularProgress size={16} color="inherit" /> : null}
         >
-          {pendingAction === "approve" ? "در حال بررسی…" : item.cancellation_stage==="execution" ? "بررسی انجام اصلاح" : item.external_origin==="manual" && item.cancellation_stage==="hr" ? "تأیید برای اقدام در کاراوب" : "تأیید"}
+          {pendingAction === "approve" ? "در حال بررسی…" : item.cancellation_stage==="execution" ? "بررسی انجام اصلاح" : ["review","manual"].includes(item.external_origin) && item.cancellation_stage==="hr" ? "تأیید برای اقدام در کاراوب" : "تأیید"}
         </Button>
       </DialogActions>
     </Dialog>
