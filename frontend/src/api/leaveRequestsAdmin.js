@@ -151,9 +151,10 @@ export async function adminUpdateLeaveRequest(siteId, requestId, payload) {
   return data;
 }
 
-export async function adminDeleteLeaveRequest(siteId, requestId) {
+export async function adminDeleteLeaveRequest(siteId, requestId, stamp) {
   await apiClient.delete(
     `/leave-requests/sites/${siteId}/requests/${requestId}`,
+    stamp ? { headers: { "X-Leave-Stamp": stamp } } : {},
   );
 }
 

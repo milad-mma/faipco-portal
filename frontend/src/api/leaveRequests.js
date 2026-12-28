@@ -79,3 +79,14 @@ export async function decideCancellation(item, approved, note) {
   });
   return data;
 }
+
+export async function listAttendanceMarks(month,site,code) {
+  const url=site ? `/leave-requests/sites/${site}/device-marks` : "/leave-requests/attendance/marks";
+  const {data}=await apiClient.get(url,{params:site?{month,code}:{month}});
+  return data;
+}
+
+export async function changeAttendanceMark(payload,site,code) {
+  if(site) return apiClient.put(`/leave-requests/sites/${site}/device-marks`,payload,{params:{code}});
+  return apiClient.post("/leave-requests/attendance/marks/request",payload);
+}

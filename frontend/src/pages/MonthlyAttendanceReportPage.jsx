@@ -1,3 +1,4 @@
+import AttendanceMarks from "../components/AttendanceMarks";
 import { useReadScope } from "../context/AuthContext";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Grid, CircularProgress, Typography } from "@mui/material";
@@ -135,6 +136,7 @@ function ScopedPage() {
         />
       </Box>
 
+      {report && period.year && period.month && !gateOpen && <AttendanceMarks period={period}/> }
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}

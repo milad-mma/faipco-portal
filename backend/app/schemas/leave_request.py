@@ -377,6 +377,7 @@ class LeaveRequestOut(BaseModel):
     protected_workflow: bool = False
     can_delete: bool = True
     can_cancel: bool = False
+    external_origin: str | None = None
     cancellation_stage: str | None = None
     cancellation_sequence: int | None = None
     cancellation_site: int | None = None

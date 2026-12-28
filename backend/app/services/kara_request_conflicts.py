@@ -198,9 +198,11 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
             else:
                 raise RequestConflictError("تاریخ یکی از ترددهای کاراوب نامعتبر است؛ با منابع انسانی هماهنگ کنید.")
         return date_cache[jday]
+    edit_key=candidate.get("_editing_key")
+    extra=f"{n.c('datafile','id')} AS MarkKey, " if edit_key is not None else ""
     modified = n.c("datafile","modify") if n.has("datafile","modify") else "NULL"
     cur.execute(
-        f"SELECT {modified} AS Edited, {n.df_date} AS DateInt, {n.df_time} AS Time, {n.c('datafile', 'status')} AS Status "
+        f"SELECT {extra}{modified} AS Edited, {n.df_date} AS DateInt, {n.df_time} AS Time, {n.c('datafile', 'status')} AS Status "
         f"FROM {n.df_table} WITH (UPDLOCK, HOLDLOCK) "
         f"WHERE {n.df_emp_no} = %(e)s AND {n.df_date} BETWEEN %(f)s AND %(t)s "
         f"ORDER BY {n.df_date}, {n.df_time}",
@@ -208,6 +210,8 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
     )
     punches = []
     for row in cur.fetchall():
+        if edit_key is not None and row["MarkKey"]==edit_key:
+            row=dict(row,Status=0)
         day = actual_day(int(row["DateInt"]))
         punches.append((day.toordinal() * 1440 + compact_time_to_minutes(int(row["Time"])), row))
     for t,mark in punches:

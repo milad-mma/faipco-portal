@@ -249,6 +249,12 @@ async def _apply_pending_hourly_leaves_job() -> None:
         if not acquired:
             return
         try:
+            from app.services.leave_removal import reconcile
+            async with AsyncSessionLocal() as isolated:
+                try:
+                    await reconcile(LeaveRequestService(isolated))
+                except Exception:
+                    logger.exception("تطبیق حذف کارکرد ناموفق بود")
             applied = await LeaveRequestService(db).apply_pending_hourly_all()
             if applied:
                 logger.info("%s مرخصی/ماموریت ساعتیِ تأییدشده روی تردد اعمال شد", applied)

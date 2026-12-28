@@ -2116,11 +2116,11 @@ class LeaveRequestService:
         await asyncio.to_thread(_delete_dependent_rows_sync, site_connection, mapping, request_id)
         await asyncio.to_thread(_delete_request_sync, site_connection, mapping, request_id)
 
-    async def admin_delete_request(self, site_id: int, request_id: int, include_unknown: bool = False) -> None:
+    async def admin_delete_request(self, site_id: int, request_id: int, include_unknown: bool = False, *, user=None, expected=None) -> None:
         """
         ورودی: شناسه سایت، شناسه درخواست و include_unknown (مجوز سراسری: درخواست کد ناشناخته هم مجاز).
         حذف مدیریتی (مجوز leave_requests.manage):
-        در کاراوب فقط درخواست پرتال پیش از نخستین تأیید و بدون وابستگی قابل حذف است.
+        فقط درخواست پرتال با رسید معتبر و کنترل وضعیت کارکرد قابل حذف است.
         """
         # خواندن ردیف درخواست
         mapping, site_connection = await self._get_mapping_and_connection(site_id)
@@ -2137,7 +2137,19 @@ class LeaveRequestService:
         await self._ensure_request_in_site(site_id, rows[0], include_unknown)
 
         if site_connection.db_type == DbType.mssql:
-            await lc.change(self,site_id,site_connection,mapping,rows[0],"delete")
+            from app.services import leave_removal
+            if not user or len(rows)!=1 or not expected or expected!=lc.stamp(rows[0]):
+                raise LeaveRequestError("درخواست تغییر کرده است. فهرست را تازه کنید.")
+            rec=await lc.locked(self,site_id,request_id,site_connection,mapping,rows[0],admin=True)
+            n=await self._get_kara_names(site_id,mapping,site_connection)
+            try:
+                await leave_removal.apply(self,site_connection,n,rec,user)
+            except RequestConflictError as exc:
+                raise LeaveRequestError(str(exc)) from exc
+            except LeaveRequestError:
+                raise
+            except Exception as exc:
+                raise LeaveRequestError("حذف درخواست تأیید نشد. پیش از تکرار فهرست را تازه کنید.") from exc
             return
 
         # اول وابسته‌ها، بعد خودِ درخواست (کلیدهای خارجی NO_ACTION)
@@ -2160,6 +2172,9 @@ class LeaveRequestService:
         )
         # نرمال‌سازی و تکمیل با نوع، نظر واقعی و مرحله
         type_lookup = await self._get_type_lookup(employee.site_id)
+        if site_connection.db_type==DbType.mssql:
+            from app.services import leave_removal
+            rows=await leave_removal.visible(self,[employee.site_id],rows)
         await leave_effects.enrich(self,employee.site_id,site_connection,mapping,rows)
         normalized = [_normalize_row(row, type_lookup) for row in rows]
         await self._apply_real_reviews(site_connection, mapping, normalized)
@@ -2199,6 +2214,7 @@ class LeaveRequestService:
         if await self.db.scalar(select(lc.Receipt.request_id).where(
             lc.Receipt.site_id.in_(await self._same_source_site_ids(employee.site_id)),
             lc.Receipt.employee_id != employee.id,
+            lc.Receipt.history[0]["stage"].as_string()!="edited",
             cast(lc.Receipt.history,JSONB).contains([{"actor":employee.id}])).limit(1)) is not None:
             return True
         substitutes = await active_substitute_codes(self.db, employee.site_id)
@@ -2365,6 +2381,8 @@ class LeaveRequestService:
                     {f"m{i}": rid for i, rid in enumerate(moved_ids)},
                 )
         if kara_names is not None:
+            from app.services import leave_removal
+            rows=await leave_removal.visible(self,await self._same_source_site_ids(approver_employee.site_id),rows)
             rows.extend(await lc.inbox(self,approver_employee,history=True))
         # مرتب‌سازی: جدیدترین تصمیم (یا ثبت) اول
         rows.sort(
@@ -2523,6 +2541,9 @@ class LeaveRequestService:
         requester_info = await self._get_requester_info(site_id, [row.get("EmpNo") for row in rows])
         normalized = []
         owned = {}
+        if site_connection.db_type==DbType.mssql:
+            from app.services import leave_removal
+            rows=await leave_removal.visible(self,[site_id],rows)
         await leave_effects.enrich(self,site_id,site_connection,mapping,rows)
         if site_connection.db_type == DbType.mssql:
             owned = {r.request_id:r for r in await self.db.scalars(select(lc.Receipt).where(
@@ -2537,7 +2558,7 @@ class LeaveRequestService:
                 item["can_edit"]=bool((rec and rec.stamp==lc.stamp(row) and not rec.reviewer_id and rec.effect["kind"] not in ("closed","cancelled","deleted"))
                                       or (not rec and lc.legacy_kind(row)))
                 item["can_resolve"]=bool(item["can_edit"] and row.get("IsFinalApproved") and row.get("AcceptCode")==0)
-                item["can_delete"] = bool(rec and not rec.effect.get("legacy") and rec.stamp == lc.stamp(row) and rec.effect["kind"] == "new")
+                item["can_delete"] = bool(leave_removal.allowed(rec) and rec.stamp == lc.stamp(row))
                 if rec and rec.stamp == lc.stamp(row) and rec.history:
                     item["cancellation_stage"] = rec.history[-1]["stage"]
             # محدودیت مجوز به نوع‌های خاص

@@ -298,7 +298,7 @@ def test_cancellation_transaction_with_synthetic_sql(monkeypatch, failure):
     def read(*a):
         return dict(
             db.execute(
-                "SELECT Emp_No AS EmpNo, RequestId, IsFinalApproved, AcceptCode FROM WF_Requests"
+                "SELECT Emp_No AS EmpNo, RequestId, IsFinalApproved, AcceptCode, CASE WHEN AcceptCode=22 THEN 0 ELSE 1 END AS _Legacy FROM WF_Requests"
             ).fetchone()
         )
 

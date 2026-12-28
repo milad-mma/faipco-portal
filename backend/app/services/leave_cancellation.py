@@ -194,6 +194,9 @@ async def change(service, site, c, m, row, action, *args):
 def finalize(cur, n, c, rec, owner_code, actor, created):
     row = check(cur, n, c, rec)
     require(row["EmpNo"] == owner_code and n.has("wf_requests", "accept_code"))
+    expected = dict(row, AcceptCode=22)
+    if "_Legacy" in expected:
+        expected["_Legacy"] = 0  # computed by origin_sql when a request becomes cancelled
     reverse(cur, n, row, actor, n.leave.application_id_value, rec.effect)
     rid = rec.request_id
     table = n.t("wf_request_state")
@@ -206,7 +209,7 @@ def finalize(cur, n, c, rec, owner_code, actor, created):
         )
     s.kara_wb._set_accept_code(cur, n, rid, 22)
     after = read(cur, c, n.leave, rid)
-    require(after == dict(row, AcceptCode=22))
+    require(after == expected)
     cur.execute(f"SELECT [StateId] AS Code FROM {table} WHERE {col}=%(r)s ORDER BY [StateId]", {"r": rid})
     require([r["Code"] for r in cur.fetchall()] == [21, 22])
     return stamp(after), row.get("_restored")
@@ -219,6 +222,7 @@ async def notify(db, rec, target, stage, seq):
     from app.services.push_dispatch import business_event_key, enqueue_event_push
 
     labels = {
+        "execution": "تأیید شد، در انتظار اصلاح در کاراوب",
         "supervisor": "در انتظار سرپرست",
         "hr": "در انتظار منابع انسانی",
         "approved": "تأیید و اعمال شد",
@@ -227,6 +231,8 @@ async def notify(db, rec, target, stage, seq):
     body = await s.notification_templates.render(db, rec.site_id, "leave.cancellation", stage=labels[stage])
     ids = set(await db.scalars(select(s.User.id).where(s.User.employee_id == target, s.User.is_active.is_(True))))
     url = "/leave-requests?tab=pending" if target != rec.employee_id else "/leave-requests?tab=my-requests"
+    if rec.request_id < 0 and target == rec.employee_id:
+        url = f"/monthly-attendance?year={rec.effect['day']//10000}&month={rec.effect['day']//100%100}"
     await enqueue_event_push(
         db,
         ids,
@@ -252,7 +258,12 @@ async def process(service, actor, rid, note, *, decision=None):
         )
         await legacy(service, site, c, m, rows[0])
     rec = await locked(service, site, rid, c, m, cancel=True)
-    require(rec.effect["kind"] in ELIGIBLE)
+    external = rid < 0 and rec.effect["kind"] == "external"
+    require(external or rec.effect["kind"] in ELIGIBLE)
+    if external:
+        require(decision or not rec.history)
+    elif decision:
+        require(decision.stage in ("supervisor", "hr"))
     owner = await db.get(s.Employee, rec.employee_id)
     require(owner and owner.site_id == site and owner.is_active and owner.is_enabled)
     code = s._to_personnel_code_int(owner)
@@ -274,8 +285,9 @@ async def process(service, actor, rid, note, *, decision=None):
     require(actor.id in {owner.id, supervisor.id, officer.id})
     n = await service._get_kara_names(site, m, c)
     if not decision:
-        row = await asyncio.to_thread(s._run_kara_writeback_sync, c, n, check, c, rec)
-        require(row["EmpNo"] == code)
+        if not external:
+            row = await asyncio.to_thread(s._run_kara_writeback_sync, c, n, check, c, rec)
+            require(row["EmpNo"] == code)
         stage = "supervisor"
         target = supervisor.id
     else:
@@ -284,14 +296,24 @@ async def process(service, actor, rid, note, *, decision=None):
             require(last["actor"] != actor.id)
         stage = ("hr" if decision.stage == "supervisor" else "approved") if decision.approved else "rejected"
         target = officer.id if stage == "hr" else None
+    if external:
+        from app.services import leave_external
+
+        previous = decision.stage if decision else None
+        if previous in ("hr", "execution"):
+            supervisor_event = next(x for x in reversed(rec.history) if x["stage"] == "hr")
+            require(supervisor_event["actor"] != actor.id)
+        stage = await leave_external.transition(service, rec, c, n, code, hr, stage, previous)
+        if stage == "execution":
+            target = officer.id
     event = dict(stage=stage, actor=actor.id, note=note.strip(), at=s.kara_wb.kara_now().isoformat())
     rec.history = [*rec.history, event]
     rec.reviewer_id = target
     await notify(db, rec, target or owner.id, stage, len(rec.history))
-    if stage == "hr":
+    if stage in ("hr", "execution"):
         await notify(db, rec, owner.id, stage, len(rec.history))
     await db.flush()
-    if stage == "approved":
+    if stage == "approved" and not external:
         rec.stamp, restored = await asyncio.to_thread(
             s._run_kara_writeback_sync, c, n, finalize, c, rec, code, hr, rec.history[-3]["at"]
         )
@@ -342,7 +364,37 @@ async def inbox(service, actor, rid=None, history=False):
     for site, group in groups.items():
         m, c = await service._get_mapping_and_connection(site, user_facing=True)
         origin = source(c, m)
-        ids = list(group)
+        from app.services.leave_external import inbox_row
+
+        for key, rec in group.items():
+            if key >= 0 or rec.source != origin or rec.effect["kind"] != "external":
+                continue
+            owner = await service.db.get(s.Employee, rec.employee_id)
+            if (
+                not owner
+                or owner.site_id != site
+                or digest(s._to_personnel_code_int(owner)) != rec.effect["owner"]
+            ):
+                continue
+            if not history:
+                reviewer = await current_reviewer(service, rec, m, c)
+                if not reviewer or reviewer.id != actor.id:
+                    continue
+            for i, event in enumerate(rec.history):
+                if event["stage"] == "edited" or (
+                    event["actor"] != actor.id if history else i != len(rec.history) - 1
+                ):
+                    continue
+                first = rec.history[0]
+                found.append(
+                    dict(
+                        inbox_row(rec, owner),
+                        _cancel=(site, i + 1, event, first, history),
+                        SubmittingDate=datetime.fromisoformat(first["at"]),
+                        ApprovalDate=datetime.fromisoformat(event["at"]) if history else None,
+                    )
+                )
+        ids = [key for key in group if key >= 0]
         for start in range(0, len(ids), 500):
             params = {f"x{i}": k for i, k in enumerate(ids[start : start + 500])}
             slots = ",".join(f"%({k})s" for k in params)
@@ -386,7 +438,10 @@ def decorate(row, item):
         cancellation_stage=stage,
         description="علت ابطال: " + first["note"],
         manager_idea=event["note"] if history else None,
-        type_title="ابطال " + (item.get("type_title") or "درخواست"),
+        external_origin=row.get("_origin"),
+        type_title="ابطال "
+        + (row.get("_title") or item.get("type_title") or "درخواست")
+        + ({"device": " · دستگاه", "manual": " · اصلاح توسط منابع انسانی"}.get(row.get("_origin"), "")),
         awaiting_hr=False,
         accept_code=None,
         as_substitute_for_name=None,
@@ -458,12 +513,15 @@ async def current_reviewer(service, rec, m, c):
     owner = await service.db.get(s.Employee, rec.employee_id)
     if not owner or owner.site_id != rec.site_id or not owner.is_active or not owner.is_enabled:
         return None
-    if rec.history[-1]["stage"] == "hr":
+    if rec.history[-1]["stage"] in ("hr", "execution"):
         code = await service._get_hr_officer_emp_no(rec.site_id)
     else:
         code = await service._resolve_approver_emp_no(owner, m, c)
     employee = await s.unique_source_employee(service.db, rec.site_id, code) if code else None
-    if not employee or not employee.is_enabled or employee.id in (owner.id, rec.history[-1]["actor"]):
+    previous = rec.history[-1]["actor"]
+    if rec.history[-1]["stage"] == "execution":
+        previous = rec.history[-2]["actor"]
+    if not employee or not employee.is_enabled or employee.id in (owner.id, previous):
         return None
     return employee
 
@@ -482,7 +540,7 @@ async def reroute(service, site, m, c, from_codes, requesters, hr_only, reason, 
         if rec.source != source(c, m):
             continue
         stage = rec.history[-1]["stage"]
-        if hr_only and stage != "hr":
+        if hr_only and stage not in ("hr", "execution"):
             continue
         old = await service.db.get(s.Employee, rec.reviewer_id)
         owner = await service.db.get(s.Employee, rec.employee_id)

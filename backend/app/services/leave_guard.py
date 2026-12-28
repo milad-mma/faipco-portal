@@ -64,7 +64,13 @@ def record(cur, n, request, kind, key, **extra):
     require(row["Emp_No"] == request["EmpNo"] and len(trail) == extra.get("prior_logs", 0) + 1)
     if kind == "hourly":
         require(row["Status"] == request["CardNo"] and row["Duration"] == extra["duration"])
-    request["_effect"] = dict(kind=kind, key=int(key), stamp=stamp, **extra)
+    request["_effect"] = dict(
+        kind=kind,
+        key=int(key),
+        stamp=stamp,
+        effect_table=n.t("mor_mam") if kind == "daily" else n.df_table,
+        **extra,
+    )
 
 
 def reverse(cur, n, request, actor, app_id, effect):

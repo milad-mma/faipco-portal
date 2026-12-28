@@ -248,7 +248,7 @@ class CancellationIn(BaseModel):
 class CancellationDecision(BaseModel):
     site_id: int
     sequence: int = Field(gt=0)
-    stage: Literal["supervisor","hr"]
+    stage: Literal["supervisor","hr","execution"]
     approved: bool
     note: str = Field(default="",max_length=500)
 
@@ -277,3 +277,62 @@ async def request_cancel(request_id:int,payload:CancellationIn,db:AsyncSession=D
 async def decide_cancel(request_id:int,payload:CancellationDecision,db:AsyncSession=Depends(get_db),
                         current_user:User=Depends(get_current_user)):
     return await _cancel(db,current_user,request_id,payload.note,payload)
+
+
+class MarkCancel(CancellationIn):
+    month:int=Field(ge=130001,le=155012)
+    proof:str=Field(pattern="^[0-9a-f]{64}$")
+
+
+class DeviceEdit(MarkCancel):
+    card:int=Field(gt=0,le=32767)
+    duration:int=Field(ge=0,le=2359)
+
+
+async def _marks(db,user,month,*,site=None,code=None,payload=None):
+    from app.services import leave_external
+    from app.core.site_permission_deps import require_site_permission
+    from app.services.leave_request_service import unique_source_employee
+    try:
+        if site is not None:
+            await require_site_permission(db,user,site,"leave_requests.manage")
+            owner=await unique_source_employee(db,site,code)
+            if not owner or owner.site_id!=site:
+                raise HTTPException(404,"پرسنل در این سایت پیدا نشد.")
+        else:
+            owner=await _require_employee(db,user)
+            await AccessGateService(db).check(user,"attendance_report")
+            if payload:
+                await AccessGateService(db).check(user,"leave_request")
+        service=LeaveRequestService(db)
+        if payload:
+            return await leave_external.start(service,owner,payload,user if site is not None else None)
+        return await leave_external.listing(service,owner,month,site is not None)
+    except HTTPException:
+        raise
+    except AccessGateBlocked as exc:
+        raise HTTPException(403,str(exc)) from exc
+    except (LeaveRequestError,RequestConflictError) as exc:
+        raise HTTPException(409,str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(503,"ارتباط با سوابق کاراوب تأیید نشد. پیش از تکرار فهرست را تازه کنید.") from exc
+
+
+@router.get("/attendance/marks")
+async def attendance_marks(month:int,db:AsyncSession=Depends(get_db),current_user:User=Depends(get_current_user)):
+    return await _marks(db,current_user,month)
+
+
+@router.post("/attendance/marks/request")
+async def cancel_mark(payload:MarkCancel,db:AsyncSession=Depends(get_db),current_user:User=Depends(get_current_user)):
+    return await _marks(db,current_user,payload.month,payload=payload)
+
+
+@router.get("/sites/{site_id}/device-marks")
+async def device_marks(site_id:int,code:int,month:int,db:AsyncSession=Depends(get_db),current_user:User=Depends(get_current_user)):
+    return await _marks(db,current_user,month,site=site_id,code=code)
+
+
+@router.put("/sites/{site_id}/device-marks")
+async def edit_device_mark(site_id:int,code:int,payload:DeviceEdit,db:AsyncSession=Depends(get_db),current_user:User=Depends(get_current_user)):
+    return await _marks(db,current_user,payload.month,site=site_id,code=code,payload=payload)

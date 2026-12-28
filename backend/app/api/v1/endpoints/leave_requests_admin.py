@@ -641,17 +641,18 @@ async def export_leave_requests(
 async def admin_delete_request(
     site_id: int,
     request_id: int,
+    expected_stamp: str | None = Header(None,alias="X-Leave-Stamp"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    در کاراوب فقط درخواست پرتال پیش از تأیید اول و بدون ردیف وابسته قابل حذف است.
+    حذف درخواست با رسید معتبر و حفظ سوابق دستی.
     مجوز: leave_requests.manage. 400 اگر درخواست پیدا نشود.
     """
     await require_site_permission(db, current_user, site_id, "leave_requests.manage")
     try:
         await LeaveRequestService(db).admin_delete_request(
-            site_id, request_id, include_unknown=await _has_global_leave_access(db, current_user)
+            site_id, request_id,user=current_user,expected=expected_stamp, include_unknown=await _has_global_leave_access(db, current_user)
         )
     except LeaveRequestError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

@@ -1,3 +1,4 @@
+import AttendanceMarks from "../components/AttendanceMarks";
 import LeaveConflict from "../components/LeaveConflict";
 import { useEffect, useMemo, useState } from "react";
 import { compactTableSx, faDateTime, hideXs, onlyXs } from "../utils/dateTimeFa";
@@ -34,7 +35,7 @@ import { useAuth } from "../context/AuthContext";
 import { fetchMyAccessibleSites, fetchSites } from "../api/sites";
 import {
   adminDeleteLeaveRequest,
-  adminUpdateLeaveRequest, inspectLeaveRequest,
+  adminUpdateLeaveRequest,
   exportLeaveRequests,
   fetchAllLeaveRequestsForSite,
   fetchLeaveRequestTypes,
@@ -537,7 +538,7 @@ export default function LeaveRequestsAdminListPage() {
     const who = item.requester_name || item.emp_no;
     if (
       !window.confirm(
-        `درخواست «${item.type_title || "—"}» برای ${who} حذف شود؟ این عمل قابل بازگشت نیست.`,
+        `درخواست «${item.type_title || "—"}» برای ${who} حذف شود؟ اثر تأییدشدهٔ همین درخواست هم برداشته می‌شود. ثبت دستی و اصل تردد دستگاه حفظ می‌شود. این عمل قابل بازگشت نیست.`,
       )
     ) {
       return;
@@ -545,7 +546,7 @@ export default function LeaveRequestsAdminListPage() {
     setError("");
     setDeletingId(item.request_id);
     try {
-      await adminDeleteLeaveRequest(siteId, item.request_id);
+      await adminDeleteLeaveRequest(siteId, item.request_id, item.edit_stamp);
       setToast("درخواست حذف شد.");
       load();
     } catch (err) {
@@ -601,18 +602,6 @@ export default function LeaveRequestsAdminListPage() {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [editError,setEditError] = useState("");
-  const explanations = {
-    intact:"اثر ثبت‌شدهٔ پرتال بدون تغییر در کاراوب موجود است.",
-    changed:"کارکرد یا سابقهٔ تغییرات آن با رسید اولیه فرق دارد.",
-    missing:"رکورد اولیهٔ کارکرد در کاراوب پیدا نشد.",
-    unowned:"این درخواست قدیمی است و مالکیت کارکرد آن قابل احراز نیست. وضعیت را در کاراوب بررسی کنید.",
-    unverified:"وضعیت درخواست قابل احراز نیست. تغییری مجاز نیست.",
-    pending:"درخواست ابطال در حال بررسی است.",
-    cancelled:"درخواست ابطال شده است.", closed:"مغایرت قبلاً بسته شده است.",
-    waiting:"درخواست با کد ۸ تأیید شده و اثر مستقلی از پرتال ندارد.",
-    new:"درخواست هنوز تأیید نشده است.", rejected:"درخواست رد شده است.",
-    forwarded:"در انتظار تصمیم منابع انسانی است.", exit:"مجوز خروج، بدون اثر کارکرد است."
-  };
   useEffect(()=>{setEdit(null);},[siteId]);
 
   async function handleFieldSave(requestId,payload) {
@@ -626,15 +615,6 @@ export default function LeaveRequestsAdminListPage() {
     }
     const next={item,payload,siteId};
     setEdit(next);
-    if(payload.resolve_discrepancy){
-      setBusy(true);
-      try {
-        const report=await inspectLeaveRequest(siteId,requestId);
-        if(report.stamp!==item.edit_stamp) setEditError("درخواست تغییر کرده است. فهرست را تازه کنید.");
-        else setEdit(old=>old===next ? {...next,report} : old);
-      } catch(e){setEditError(e.response?.data?.detail || "بررسی مغایرت ممکن نشد.");}
-      finally {setBusy(false);}
-    }
   }
   async function confirmEdit(){
     if(!edit || busy || edit.siteId!==siteId || !reason.trim()) return;
@@ -646,9 +626,6 @@ export default function LeaveRequestsAdminListPage() {
     } catch(e){setEditError(e.response?.data?.detail || "نتیجهٔ ثبت تأیید نشد. وضعیت درخواست را بررسی کنید.");}
     finally {setBusy(false);}
   }
-  const inspecting=edit?.payload.resolve_discrepancy;
-  const maySave= !inspecting || (edit?.item.can_resolve && ["changed","missing","unowned"].includes(edit?.report?.state));
-
   // کلیک روی سرستون: همان ستون جهت را برعکس می‌کند، ستون جدید صعودی شروع می‌شود
   function handleSort(field) {
     if (sortField === field) {
@@ -712,27 +689,24 @@ export default function LeaveRequestsAdminListPage() {
   return (
     <Box>
       {edit && <Dialog open fullWidth maxWidth="sm" onClose={busy?undefined:()=>setEdit(null)}>
-        <DialogTitle>{inspecting?"بررسی کارکرد و سابقه تغییرات":"تأیید ویرایش درخواست"}</DialogTitle>
+        <DialogTitle>تأیید ویرایش درخواست</DialogTitle>
         <DialogContent><Stack spacing={2} sx={{pt:1}}>
           <Typography>{edit.item.requester_name} · {edit.item.type_title} · {rangeLabel(edit.item)}</Typography>
           {busy && <CircularProgress size={22} />}
-          {edit.report && <Alert severity={maySave?"warning":"info"}>{explanations[edit.report.state]}</Alert>}
-          {inspecting && maySave && <Typography>با بستن مغایرت، درخواست قبلی رد می‌شود و سابقهٔ کارکرد کاراوب دست‌نخورده می‌ماند. ثبت جدید فقط برای بازهٔ بدون تداخل ممکن است.</Typography>}
-          {!inspecting && <Typography sx={{overflowWrap:"anywhere"}}>{
+          {<Typography sx={{overflowWrap:"anywhere"}}>{
             "is_final_approved" in edit.payload
               ? "وضعیت جدید " + (edit.payload.is_final_approved == null ? "در حال بررسی" : edit.payload.is_final_approved ? "تأیید شده" : "رد شده")
               : edit.payload.leave_type_id ? "نوع جدید " + (types.find(t=>t.id===edit.payload.leave_type_id)?.title || "—")
               : edit.payload.start_date ? "زمان جدید " + rangeLabel({...edit.item,...edit.payload})
               : "متن جدید " + (edit.payload.manager_idea || edit.payload.description || "—")
           }</Typography>}
-          {!inspecting && <Typography>اثر قبلی فقط در صورت احراز مالکیت پرتال و نبود تغییر دستی اصلاح می‌شود.</Typography>}
-          {maySave && <TextField autoFocus required multiline minRows={2} inputProps={{maxLength:500}}
+          {<Typography>اثر قبلی فقط در صورت احراز مالکیت پرتال و نبود تغییر دستی اصلاح می‌شود.</Typography>}
+          {<TextField autoFocus required multiline minRows={2} inputProps={{maxLength:500}}
             label="دلیل تغییر" value={reason} onChange={e=>setReason(e.target.value)}/>}
           {editError && <LeaveConflict message={editError}/>}
-          {edit.report?.events?.map((e,i)=><Typography variant="body2" key={i}>{faDateTime(e.at)} · {e.action==="resolve"?"رفع مغایرت":"ویرایش"} · {e.reason}</Typography>)}
         </Stack></DialogContent>
         <DialogActions><Button disabled={busy} onClick={()=>setEdit(null)}>بازگشت</Button>
-          {maySave && <Button variant="contained" disabled={busy||!reason.trim()} onClick={confirmEdit}>{inspecting?"بستن مغایرت":"ثبت تغییرات"}</Button>}
+          {<Button variant="contained" disabled={busy||!reason.trim()} onClick={confirmEdit}>ثبت تغییرات</Button>}
         </DialogActions>
       </Dialog>}
       <BackLink to="/access" label="بازگشت" />
@@ -829,6 +803,7 @@ export default function LeaveRequestsAdminListPage() {
         )}
       </Stack>
 
+      {siteId && canEdit && <AttendanceMarks site={siteId} key={siteId}/> }
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
@@ -1102,7 +1077,6 @@ export default function LeaveRequestsAdminListPage() {
                     {/* حذف فقط طبق مجوز و وضعیت درخواست */}
                     {canEdit && (
                       <TableCell>
-                        {item.protected_workflow && <Button size="small" onClick={()=>handleFieldSave(item.request_id,{resolve_discrepancy:true})}>بررسی کارکرد</Button>}
                         <IconButton
                           size="small"
                           color="error"

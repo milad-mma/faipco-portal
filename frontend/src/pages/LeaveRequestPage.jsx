@@ -58,7 +58,7 @@ const STATUS_LABELS = { pending: "در حال بررسی", approved: "تائید
 const STATUS_COLORS = { pending: "warning", approved: "success", rejected: "error", cancelled: "default" };
 
 // برچسب وضعیت یک درخواست؛ تردد فراموش‌شده‌ای که سرپرست تأیید کرده و منتظر مسئول نیروی انسانی است برچسب جدا دارد
-const cancelLabels = {supervisor: "در انتظار سرپرست", hr: "در انتظار منابع انسانی", approved: "ابطال شد", rejected: "ابطال رد شد"};
+const cancelLabels = {execution:"تأیید شد، در انتظار اصلاح در کاراوب",supervisor: "در انتظار سرپرست", hr: "در انتظار منابع انسانی", approved: "ابطال شد", rejected: "ابطال رد شد"};
 function statusLabel(item) {
   if (item.cancellation_sequence) return cancelLabels[item.cancellation_stage];
   if (item.coverage === "external") return "تأیید و اعمال شده";
@@ -140,6 +140,7 @@ function formatCompactTime(compact) {
 
 // متن مدت یک درخواست: ساعت تردد (تردد فراموش‌شده)، بازه‌ی ساعتی (مرخصی ساعتی) یا تعداد روز
 function formatDuration(item) {
+  if(item.external_origin) return item.start_hour != null ? "تردد ساعت "+formatCompactTime(item.start_hour) : "روزانه تا "+new Date(item.end_date).toLocaleDateString("fa-IR");
   if (item.is_forgotten_punch) return `تردد ساعت ${formatCompactTime(item.start_hour)}`;
   if (item.is_exit_permit) return `خروج ساعت ${formatCompactTime(item.start_hour)}`;
   return item.start_hour != null
@@ -818,8 +819,12 @@ function DecideDialog({ item, onClose, onDecided }) {
           {item.requester_name ? `${item.requester_name} — ` : ""}ثبت: {faDateTime(item.submitted_at)}
         </Typography>
         {item.description && <Typography variant="body2">{item.description}</Typography>}
-        {item.cancellation_stage === "hr" && <Alert severity="warning">با تأیید نهایی، اثر ثبت‌شدهٔ پرتال از کارکرد برگشت داده می‌شود.</Alert>}
-        {item.is_forgotten_punch && (
+        {item.cancellation_stage === "hr" && <Alert severity="warning">{item.external_origin==="device"
+          ? "علامت کارت و مدت مرتبط برداشته می‌شود. اصل تردد باقی می‌ماند."
+          : item.external_origin==="manual" ? "پس از تأیید، اصلاح را در کاراوب انجام دهید و از همین کارتابل نتیجه را بررسی کنید. پرتال ثبت دستی را تغییر نمی‌دهد."
+          : "با تأیید نهایی، فقط اثر متعلق به درخواست پرتال برگشت داده می‌شود."}</Alert>}
+        {item.cancellation_stage==="execution" && <Alert severity="info">این درخواست تأیید شده است. پس از اصلاح در کاراوب، نتیجه را بررسی کنید.</Alert>}
+        {(item.is_forgotten_punch || item.external_origin) && (
           <Typography variant="body2" color="text.secondary">
             {item.start_date ? new Date(item.start_date).toLocaleDateString("fa-IR") : "—"} — {formatDuration(item)}
           </Typography>
@@ -858,7 +863,7 @@ function DecideDialog({ item, onClose, onDecided }) {
           disabled={isSubmitting}
           startIcon={pendingAction === "approve" ? <CircularProgress size={16} color="inherit" /> : null}
         >
-          {pendingAction === "approve" ? "در حال تائید..." : "تائید"}
+          {pendingAction === "approve" ? "در حال بررسی…" : item.cancellation_stage==="execution" ? "بررسی انجام اصلاح" : "تأیید"}
         </Button>
       </DialogActions>
     </Dialog>
