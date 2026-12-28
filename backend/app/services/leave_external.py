@@ -87,6 +87,64 @@ def describe(n, row, logs, proof, daily, emp, cards, prior=None):
     )
 
 
+def daily_title(cur, n, card, branch):
+    if not getattr(n.leave, "card_lookup_desc_column", None):
+        return None
+    scope = f" AND {n.c('cards','branch_code')}=%(b)s" if n.has("cards", "branch_code") else ""
+    cur.execute(
+        f"SELECT {n.cards_title} AS Title FROM {n.cards_table} WITH (HOLDLOCK) "
+        f"WHERE {n.cards_no}=%(card)s AND {n.c('cards','is_day')}=1{scope}",
+        dict(card=card, b=branch),
+    )
+    titles = {" ".join((x["Title"] or "").split()).replace("ي", "ی").replace("ك", "ک") for x in cur.fetchall()}
+    if len(titles) != 1:
+        return None
+    title = titles.pop()
+    if "غیبت" in title:
+        return "غیبت"
+    return title or None
+
+
+def manual_hourly(row, logs, cards):
+    # A mark on a real punch can be cleared. A manually entered punch never can.
+    return (
+        row["Modify"] == 0
+        and (row["DeviceNumber"] or 0) > 0
+        and row["Status"] > 0
+        and (False, row["Status"]) in cards
+        and row["ApplicationId"] in (1, 65568)
+        and bool(logs)
+    )
+
+
+def classify(cur, n, row, logs, proof, daily, emp, cards, prior=None):
+    e = describe(n, row, logs, proof, daily, emp, cards, prior)
+    if daily:
+        title = daily_title(cur, n, e["card"], row["BranchCode"])
+        if not title or not (
+            (True, e["card"]) in cards or any(word in title for word in ("غیبت", "مرخصی", "ماموریت", "مأموریت"))
+        ):
+            return None
+        e["title"] = title
+    elif e["origin"] != "device" and not manual_hourly(row, logs, cards):
+        return None
+    if not daily and e["origin"] == "manual":
+        L = lambda k: n.c("log_datafile", k)
+        cur.execute(
+            f"SELECT {L('old_time')} AS OldT,{L('new_time')} AS NewT,{L('old_status')} AS OldS,{L('new_status')} AS NewS "
+            f"FROM {n.t('log_datafile')} WITH (UPDLOCK,HOLDLOCK) WHERE {L('emp_no')}=%(e)s AND {L('io_date')}=%(d)s "
+            f"AND {L('branch_code')}=%(b)s AND ({L('old_time')}=%(t)s OR {L('new_time')}=%(t)s)",
+            dict(e=emp, d=e["day"], t=e["time"], b=row["BranchCode"]),
+        )
+        history = cur.fetchall()
+        if not history or any(r["OldT"] != e["time"] or r["NewT"] != e["time"] for r in history):
+            return None
+        if not any(r["OldS"] == 0 and r["NewS"] == e["card"] for r in history):
+            return None
+    e["qualified"] = True
+    return e
+
+
 def find(cur, n, emp, lo, hi, cards, known):
     result = []
     for daily in (True, False):
@@ -95,10 +153,10 @@ def find(cur, n, emp, lo, hi, cards, known):
         col = lambda k: n.c(group, k)
         pk = col("ref_number" if daily else "id")
         if daily:
-            test = f"{col('s_date')}<=%(hi)s AND ISNULL({col('e_date')},{col('s_date')})>=%(lo)s AND ISNULL({col('inc_type')},0) NOT IN (2,6)"
+            test = f"{col('s_date')}<=%(hi)s AND ISNULL({col('e_date')},{col('s_date')})>=%(lo)s AND ISNULL({col('inc_type')},0)=0"
             employee = col("emp_no")
         else:
-            test = f"{n.df_date} BETWEEN %(lo)s AND %(hi)s AND ({col('status')}<>0 OR {col('modify')}=1)"
+            test = f"{n.df_date} BETWEEN %(lo)s AND %(hi)s AND {col('status')}>0 AND {col('modify')}=0 AND {col('device_number')}>0"
             employee = n.df_emp_no
         cur.execute(
             f"SELECT {pk} AS K FROM {table} WHERE {employee}=%(e)s AND {col('branch_code')}=%(b)s AND {test}",
@@ -115,7 +173,9 @@ def find(cur, n, emp, lo, hi, cards, known):
                 continue
             if old and old.effect.get("stamp") == proof:
                 continue
-            e = describe(n, row, logs, proof, daily, emp, cards, old.effect.get("edited") if old else None)
+            e = classify(cur, n, row, logs, proof, daily, emp, cards, old.effect.get("edited") if old else None)
+            if not e:
+                continue
             if e["day"] <= hi and e["end"] >= lo:
                 result.append(e)
     return result
@@ -156,18 +216,38 @@ def public(e):
     return {k: e[k] for k in ("day", "end", "title", "time", "duration", "origin", "proof", "card")}
 
 
+async def display_title(c, n, e, titles):
+    # Resolve legacy captions without changing the saved evidence.
+    if e["daily"] and e["title"] == "ثبت روزانه":
+        card = e["card"]
+        if card not in titles:
+            titles[card] = await asyncio.to_thread(
+                s._run_kara_writeback_sync, c, n, daily_title, card, s._effective_branch(n.leave) or 1
+            )
+        return titles[card] or e["title"]
+    return e["title"]
+
+
 async def listing(service, owner, ym, admin=False):
     m, c, n, emp, cards, records, known = await context(service, owner)
     require(1300 <= ym // 100 <= 1550 and 1 <= ym % 100 <= 12)
     lo, hi = ym * 100 + 1, ym * 100 + 31
     rows = await asyncio.to_thread(s._run_kara_writeback_sync, c, n, find, emp, lo, hi, cards, known)
-    items = [dict(public(e), action=True) for e in rows if not admin or e["origin"] == "device"]
+    items = [
+        dict(public(e), action=True)
+        for e in rows
+        if (e["origin"] == "device" if admin else lc.current_range(e["day"], e["end"]))
+    ]
+    titles = {}
     for rec in records:
         e = rec.effect
         if rec.request_id >= 0 or not rec.history or e["day"] > hi or e["end"] < lo:
             continue
+        if not e["daily"] and not e["card"]:
+            continue
         if admin and e["origin"] != "device":
             continue
+        e = dict(e, title=await display_title(c, n, e, titles))
         items.append(
             dict(public(e), action=False, events=[{k: x[k] for k in ("stage", "note", "at")} for x in rec.history])
         )
@@ -208,7 +288,11 @@ def verify(cur, n, emp, e, cards, execution=False):
         raise RequestConflictError(
             "رکورد کاراوب تغییر کرده است. درخواست قبلی را رد کنید و گزارش را دوباره بررسی کنید."
         )
-    fresh = describe(n, row, logs, proof, daily, emp, cards, e.get("edited"))
+    if e.get("qualified"):
+        fresh = classify(cur, n, row, logs, proof, daily, emp, cards, e.get("edited"))
+        require(fresh)
+    else:
+        fresh = describe(n, row, logs, proof, daily, emp, cards, e.get("edited"))
     require(all(e[k] == v for k, v in fresh.items()))
     return row, logs
 
@@ -338,6 +422,8 @@ async def start(service, owner, payload, user=None):
         raise RequestConflictError("این ثبت تغییر کرده یا در انتظار رسیدگی است. فهرست را تازه کنید.")
     e = matches[0]
     prior = known.get((e["daily"], e["key"]))
+    if not user:
+        lc.check_month(e["day"], e["end"])
     if prior and prior.effect.get("edited") == e["proof"]:
         e["edited"] = e["proof"]
     rid = await db.scalar(text("SELECT nextval('leave_external_ref')"))
@@ -397,11 +483,81 @@ async def start(service, owner, payload, user=None):
     return dict(stage="edited")
 
 
-async def transition(service, rec, c, n, code, actor, stage, previous):
+def finish_manual(cur, n, emp, e, cards, actor):
+    # Only called from the role-checked HR decision. Never remove a DataFile row.
+    require(actor and actor != emp and e["origin"] == "manual" and e["owner"] == guard.digest(emp))
+    daily = e["daily"]
+    table = n.t("mor_mam") if daily else n.df_table
+    require(table == e["table"] and (daily or e["card"] > 0))
+    key = int(e["key"])
+    pk = n.c("mor_mam", "ref_number") if daily else n.c("datafile", "id")
+    cur.execute(f"SELECT {pk} AS K FROM {table} WITH (UPDLOCK,HOLDLOCK) WHERE {pk}=%(k)s", {"k": key})
+    if not cur.fetchall():
+        return "already_removed"
+    row, logs, proof = guard.snapshot(cur, n, "daily" if daily else "hourly", key)
+    if not daily and row["Status"] == row["Duration"] == 0:
+        verify(cur, n, emp, e, cards, True)
+        return "already_removed"
+    if proof != e["proof"]:
+        raise RequestConflictError("ثبت اولیه تغییر کرده است. ابطال خودکار انجام نشد.")
+    fresh = classify(cur, n, row, logs, proof, daily, emp, cards)
+    require(
+        fresh
+        and fresh["origin"] == "manual"
+        and fresh["card"] == e["card"]
+        and fresh["day"] == e["day"]
+        and fresh["end"] == e["end"]
+    )
+    if e.get("qualified"):
+        require(fresh == e)
+    require(n.has("log_mor_mam" if daily else "log_datafile"))
+    # Use only the mapped HR user's own active identity for this exceptional operation.
+    U = lambda k: n.c("users", k)
+    cur.execute(
+        f"SELECT {U('user_id')} AS UIDKey,{U('username')} AS LoginName FROM {n.t('users')} "
+        f"WHERE {U('emp_no')}=%(e)s AND {U('is_active')}=1",
+        dict(e=actor),
+    )
+    actors = cur.fetchall()
+    if len(actors) != 1:
+        raise RequestConflictError("برای ثبت ابطال، حساب فعال و یکتای مسئول منابع انسانی در کاراوب لازم است.")
+    uid, name = str(actors[0]["UIDKey"]), actors[0]["LoginName"]
+    app = n.leave.application_id_value
+    if daily:
+        require(row["Inc_Type"] in (None, 0))
+        cur.execute(
+            f"DELETE FROM {table} OUTPUT DELETED.{pk} AS Removed WHERE {pk}=%(k)s AND {n.c('mor_mam','emp_no')}=%(e)s",
+            dict(k=key, e=emp),
+        )
+        require(cur.fetchall() == [{"Removed": key}])
+        fields = "Emp_No S_Date S_DateStandard E_Date E_DateStandard Requested StandardRequested Issue_Date Type Babat Inc_Type BranchCode"
+        log = dict(zip("e sd sds ed eds rq sr is ty bb it b".split(), (row[k] for k in fields.split())))
+        w._log_mor_mam(cur, n, dict(log, u=uid, serial=row.get("SerialNumber")), key, 3, name, app)
+        cur.execute(f"SELECT {pk} AS K FROM {table} WHERE {pk}=%(k)s", dict(k=key))
+        require(not cur.fetchall())
+    else:
+        require(manual_hourly(row, logs, cards))
+        _, today, now = w._now_parts()
+        w._update_punch(cur, n, row, emp, date_of(e["day"]), 0, 0, uid, name, app, today, now, restore=True)
+        after, trail, _ = guard.snapshot(cur, n, "hourly", key)
+        require(
+            after == dict(row, Status=0, Duration=0, ApplicationId=row["ApplicationId"] & 65535, Checksum=0)
+            and len(trail) == len(logs) + 1
+            and set(logs).issubset(trail)
+        )
+    return "removed"
+
+
+async def transition(service, rec, c, n, code, actor, stage, previous, apply_manual=False):
     e = rec.effect
     require(rec.request_id < 0 and e["kind"] == "external")
     cards = await catalog(service.db, rec.site_id)
     if stage == "rejected":
+        return stage
+    if apply_manual:
+        require(stage == "approved" and previous in ("hr", "execution") and e["origin"] == "manual")
+        result = await asyncio.to_thread(s._run_kara_writeback_sync, c, n, finish_manual, code, e, cards, actor)
+        rec.effect = dict(e, manual_result=result)
         return stage
     if stage == "approved" and e["origin"] == "device":
         require(previous == "hr")

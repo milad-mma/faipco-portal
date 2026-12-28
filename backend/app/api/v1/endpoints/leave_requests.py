@@ -246,6 +246,7 @@ class CancellationIn(BaseModel):
 
 
 class CancellationDecision(BaseModel):
+    apply_manual:bool=False
     site_id: int
     sequence: int = Field(gt=0)
     stage: Literal["supervisor","hr","execution"]

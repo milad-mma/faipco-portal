@@ -200,10 +200,15 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
         return date_cache[jday]
     edit_key=candidate.get("_editing_key")
     extra=f"{n.c('datafile','id')} AS MarkKey, " if edit_key is not None else ""
+    from app.services.leave_effects import provenance,direct_match
+    origin=provenance(n,True) if sh is not None and not point and edit_key is None else ""
     modified = n.c("datafile","modify") if n.has("datafile","modify") else "NULL"
+    if origin and "AS Edited" in origin:
+        extra+=origin+f"{n.c('datafile','duration')} AS Duration,{n.c('datafile','branch_code')} AS BranchCode, "
+    marker="" if "AS Edited" in extra else f"{modified} AS Edited, "
     cur.execute(
-        f"SELECT {extra}{modified} AS Edited, {n.df_date} AS DateInt, {n.df_time} AS Time, {n.c('datafile', 'status')} AS Status "
-        f"FROM {n.df_table} WITH (UPDLOCK, HOLDLOCK) "
+        f"SELECT {extra}{marker} {n.df_date} AS DateInt, {n.df_time} AS Time, {n.c('datafile', 'status')} AS Status "
+        f"FROM {n.df_table} AS d WITH (UPDLOCK, HOLDLOCK) "
         f"WHERE {n.df_emp_no} = %(e)s AND {n.df_date} BETWEEN %(f)s AND %(t)s "
         f"ORDER BY {n.df_date}, {n.df_time}",
         {"e": emp, "f": jalali_int(scan_first), "t": jalali_int(scan_last)},
@@ -241,6 +246,12 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
         # is known, only the candidate's calendar dates are considered.
         lo, hi = (bounds[0] - 180, bounds[1] + 360) if bounds else (base, (last.toordinal() + 1) * 1440 - 1)
         relevant = [(t, row) for t, row in punches if lo <= t <= hi]
+        if not point and edit_key is None and isinstance(ref,tuple):
+            branch=candidate.get("_Branch") or getattr(n.leave,"branch_code_value",None) or getattr(n.leave,"_site_branch",None) or 1
+            same=direct_match(dict(candidate,_Branch=branch),[(t-base,p) for t,p in relevant],ref)
+            if same and not marked_hourly_conflict([(t,dict(p,Status=0) if p is same else p) for t,p in relevant],target,bounds):
+                candidate["_direct"]=True
+                return
         conflict = marked_hourly_conflict(relevant, target, bounds)
         if not point and not conflict and match_punch and n.can_write_hourly:
             # Also prevent two otherwise disjoint requests sharing the same

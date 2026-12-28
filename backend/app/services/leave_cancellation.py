@@ -222,7 +222,7 @@ async def notify(db, rec, target, stage, seq):
     from app.services.push_dispatch import business_event_key, enqueue_event_push
 
     labels = {
-        "execution": "تأیید شد، در انتظار اصلاح در کاراوب",
+        "execution": "نیازمند اقدام منابع انسانی",
         "supervisor": "در انتظار سرپرست",
         "hr": "در انتظار منابع انسانی",
         "approved": "تأیید و اعمال شد",
@@ -240,6 +240,25 @@ async def notify(db, rec, target, stage, seq):
         body,
         event_key=business_event_key("leave", rec.request_id, f"{rec.site_id}.{seq}.{target}", f"cancel_{stage}"),
     )
+
+
+def current_month():
+    return s.kara_wb._jalali_int(s.kara_wb.kara_now().date()) // 100
+
+
+def current_range(start, end=None):
+    if not start:
+        return False
+
+    def month(value):
+        return (value if isinstance(value, int) else s.kara_wb._jalali_int(s.kara_wb._to_date(value))) // 100
+
+    return month(start) == month(end or start) == current_month()
+
+
+def check_month(start, end=None):
+    if not current_range(start, end):
+        raise s.LeaveRequestError("درخواست ابطال فقط برای کارکرد ماه جاری مجاز است.")
 
 
 async def process(service, actor, rid, note, *, decision=None):
@@ -288,6 +307,9 @@ async def process(service, actor, rid, note, *, decision=None):
         if not external:
             row = await asyncio.to_thread(s._run_kara_writeback_sync, c, n, check, c, rec)
             require(row["EmpNo"] == code)
+            check_month(row.get("StartDate"), row.get("EndDate"))
+        else:
+            check_month(rec.effect["day"], rec.effect["end"])
         stage = "supervisor"
         target = supervisor.id
     else:
@@ -296,6 +318,7 @@ async def process(service, actor, rid, note, *, decision=None):
             require(last["actor"] != actor.id)
         stage = ("hr" if decision.stage == "supervisor" else "approved") if decision.approved else "rejected"
         target = officer.id if stage == "hr" else None
+    pending_write = False
     if external:
         from app.services import leave_external
 
@@ -303,16 +326,31 @@ async def process(service, actor, rid, note, *, decision=None):
         if previous in ("hr", "execution"):
             supervisor_event = next(x for x in reversed(rec.history) if x["stage"] == "hr")
             require(supervisor_event["actor"] != actor.id)
-        stage = await leave_external.transition(service, rec, c, n, code, hr, stage, previous)
+        manual_action = bool(getattr(decision, "apply_manual", False))
+        if manual_action:
+            require(
+                previous in ("hr", "execution")
+                and stage == "approved"
+                and actor.id == officer.id
+                and rec.effect["origin"] == "manual"
+                and supervisor_event["actor"] == supervisor.id
+            )
+        pending_write = stage == "approved" and (manual_action or rec.effect["origin"] == "device")
+        if not pending_write:
+            stage = await leave_external.transition(service, rec, c, n, code, hr, stage, previous, manual_action)
         if stage == "execution":
             target = officer.id
     event = dict(stage=stage, actor=actor.id, note=note.strip(), at=s.kara_wb.kara_now().isoformat())
+    if external and stage == "approved":
+        event["operation"] = "portal" if manual_action or rec.effect["origin"] == "device" else "verified"
     rec.history = [*rec.history, event]
     rec.reviewer_id = target
     await notify(db, rec, target or owner.id, stage, len(rec.history))
     if stage in ("hr", "execution"):
         await notify(db, rec, owner.id, stage, len(rec.history))
     await db.flush()
+    if pending_write:
+        await leave_external.transition(service, rec, c, n, code, hr, stage, previous, manual_action)
     if stage == "approved" and not external:
         rec.stamp, restored = await asyncio.to_thread(
             s._run_kara_writeback_sync, c, n, finalize, c, rec, code, hr, rec.history[-3]["at"]
@@ -339,6 +377,7 @@ async def annotate(service, employee, c, m, rows, items):
         item["can_cancel"] = bool(valid and rec.effect["kind"] in ELIGIBLE and not rec.reviewer_id)
         if not rec and legacy_kind(row) == "waiting":
             item["can_cancel"] = True
+        item["can_cancel"] = item["can_cancel"] and current_range(row.get("StartDate"), row.get("EndDate"))
         if valid and rec.history:
             item["cancellation_stage"] = rec.history[-1]["stage"]
             item["cancellation_events"] = [{k: e[k] for k in ("stage", "at", "note")} for e in rec.history]
@@ -364,7 +403,8 @@ async def inbox(service, actor, rid=None, history=False):
     for site, group in groups.items():
         m, c = await service._get_mapping_and_connection(site, user_facing=True)
         origin = source(c, m)
-        from app.services.leave_external import inbox_row
+        from app.services.leave_external import inbox_row, display_title
+        titles = {}
 
         for key, rec in group.items():
             if key >= 0 or rec.source != origin or rec.effect["kind"] != "external":
@@ -386,9 +426,14 @@ async def inbox(service, actor, rid=None, history=False):
                 ):
                     continue
                 first = rec.history[0]
+                title = rec.effect["title"]
+                if title == "ثبت روزانه":
+                    names = await service._get_kara_names(site, m, c)
+                    title = await display_title(c, names, rec.effect, titles)
                 found.append(
                     dict(
                         inbox_row(rec, owner),
+                        _title=title,
                         _cancel=(site, i + 1, event, first, history),
                         SubmittingDate=datetime.fromisoformat(first["at"]),
                         ApprovalDate=datetime.fromisoformat(event["at"]) if history else None,
@@ -441,7 +486,7 @@ def decorate(row, item):
         external_origin=row.get("_origin"),
         type_title="ابطال "
         + (row.get("_title") or item.get("type_title") or "درخواست")
-        + ({"device": " · دستگاه", "manual": " · اصلاح توسط منابع انسانی"}.get(row.get("_origin"), "")),
+        + ({"device": "", "manual": " · نیازمند اقدام منابع انسانی"}.get(row.get("_origin"), "")),
         awaiting_hr=False,
         accept_code=None,
         as_substitute_for_name=None,
@@ -486,7 +531,7 @@ async def queue_decision(service, rec, row, approved, forgotten, note):
     db = service.db
     kind = ("forgotten_" if forgotten else "") + ("approved" if approved else "rejected")
     key = "leave." + kind if forgotten else "leave.requester_" + kind
-    if rec.effect["kind"] == "waiting":
+    if rec.effect["kind"] == "waiting" and not rec.effect.get("direct"):
         key = "leave.waiting"
     try:
         async with db.begin_nested():
@@ -643,13 +688,14 @@ async def legacy(service, site, c, m, row):
     )
 
 
-async def restored_proofs(db, rec):
+async def restored_proofs(db, rec, delayed=False):
     keys = await db.scalars(
         select(Receipt.effect["restored"].as_string()).where(
             Receipt.employee_id == rec.employee_id,
             Receipt.site_id == rec.site_id,
             Receipt.source == rec.source,
             Receipt.effect["restored"].as_string().is_not(None),
+            Receipt.request_id > 0 if delayed else True,
         )
     )
     return {k for k in keys if k}

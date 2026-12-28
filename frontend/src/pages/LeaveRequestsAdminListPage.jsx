@@ -1,4 +1,5 @@
-import AttendanceMarks from "../components/AttendanceMarks";
+import {listAttendanceMarks,changeAttendanceMark} from "../api/leaveRequests";
+import {gregorianToJalali} from "../utils/jalaliDate";
 import LeaveConflict from "../components/LeaveConflict";
 import { useEffect, useMemo, useState } from "react";
 import { compactTableSx, faDateTime, hideXs, onlyXs } from "../utils/dateTimeFa";
@@ -282,8 +283,8 @@ function statusChipLabel(item) {
   if (item.cancellation_stage === "hr") return "ابطال در انتظار منابع انسانی";
   if (item.cancellation_stage === "supervisor") return "ابطال در انتظار سرپرست";
   if (item.coverage === "external") return "تأیید و اعمال شده";
-  if (item.coverage === "unverified") return "تأیید شده، نیازمند بررسی کارکرد";
-  if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، اعمال نشده";
+  if (item.coverage === "unverified") return "تأیید شده";
+  if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، در انتظار تردد";
   if (item.status === "approved" && item.accept_code === 0) return "تأیید و اعمال شده";
   return item.awaiting_hr
     ? "در انتظار منابع انسانی"
@@ -538,7 +539,7 @@ export default function LeaveRequestsAdminListPage() {
     const who = item.requester_name || item.emp_no;
     if (
       !window.confirm(
-        `درخواست «${item.type_title || "—"}» برای ${who} حذف شود؟ اثر تأییدشدهٔ همین درخواست هم برداشته می‌شود. ثبت دستی و اصل تردد دستگاه حفظ می‌شود. این عمل قابل بازگشت نیست.`,
+        `درخواست «${item.type_title || "—"}» برای ${who} حذف شود؟ فقط اثر قطعی و بدون تغییر همین درخواست برگشت می‌خورد. در صورت نبود رسید، حذف به خود درخواست در پرتال محدود می‌شود. ثبت دستی و اصل تردد دستگاه حفظ می‌شود. این عمل قابل بازگشت نیست.`,
       )
     ) {
       return;
@@ -665,11 +666,43 @@ export default function LeaveRequestsAdminListPage() {
     siteId,
   ]);
 
+  const [marks,setMarks]=useState([]);
+  const [refreshMarks,setRefreshMarks]=useState(0);
+  const markCode=debouncedSearch.replace(/[۰-۹]/g,c=>"۰۱۲۳۴۵۶۷۸۹".indexOf(c));
+  useEffect(()=>{
+    let active=true;
+    setMarks([]);
+    if(!canEdit||!siteId||!/^\d+$/.test(markCode)||statusFilter||departmentFilter)return;
+    const {jy,jm}=gregorianToJalali(dateFrom||dateTo||new Date());
+    const month=jy*100+jm;
+    listAttendanceMarks(month,siteId,markCode).then(data=>{
+      if(!active)return;
+      const entries=data.items.filter(r=>r.action && (!typeFilter || types.some(t=>t.id===Number(typeFilter)&&t.card_no===r.card))
+        && (!dateFrom || r.day>=jalaliNumber(dateFrom)) && (!dateTo || r.day<=jalaliNumber(dateTo)));
+      setMarks(entries.map(r=>({...r,siteId,code:markCode,month,options:data.options,independent:true,type_title:r.title})));
+    }).catch(e=>{if(active && e.response?.status!==404)setError("دریافت ثبت‌های مستقل تردد ممکن نشد.");});
+    return ()=>{active=false;};
+  },[siteId,canEdit,markCode,dateFrom,dateTo,statusFilter,departmentFilter,typeFilter,types,refreshMarks]);
+  function jalaliNumber(value){
+    const {jy,jm,jd}=gregorianToJalali(value);
+    return jy*10000+jm*100+jd;
+  }
+  async function correctMark(item,card){
+    if(item.siteId!==siteId || item.code!==markCode || busy)return;
+    const reason=window.prompt("دلیل تغییر نوع ثبت را وارد کنید. تاریخ و ساعت تردد حفظ می‌شود.");
+    if(!reason?.trim())return;
+    setBusy(true);setError("");
+    try{
+      await changeAttendanceMark({month:item.month,proof:item.proof,note:reason.trim(),duration:item.duration,card:Number(card)},siteId,item.code);
+      setToast("نوع ثبت تغییر کرد.");setRefreshMarks(v=>v+1);load();
+    }catch(e){setError(e.response?.data?.detail||"ویرایش ثبت ممکن نشد.");}
+    finally{setBusy(false);}
+  }
   // ردیف‌های جدول: جست‌وجوی متنی سمت سرور اعمال شده؛ این‌جا فقط مرتب‌سازی
   const visibleRequests = useMemo(() => {
     if (!requests) return [];
     // ستون‌های تاریخ به‌صورت عددی (timestamp) و بقیه به‌صورت رشته مقایسه می‌شوند
-    const sorted = [...requests].sort((a, b) => {
+    const sorted = [...marks,...requests].sort((a, b) => {
       let av = a[sortField];
       let bv = b[sortField];
       if (sortField === "start_date" || sortField === "submitted_at") {
@@ -684,7 +717,7 @@ export default function LeaveRequestsAdminListPage() {
       return 0;
     });
     return sorted;
-  }, [requests, sortField, sortDir]);
+  }, [requests, marks, sortField, sortDir]);
 
   return (
     <Box>
@@ -803,7 +836,7 @@ export default function LeaveRequestsAdminListPage() {
         )}
       </Stack>
 
-      {siteId && canEdit && <AttendanceMarks site={siteId} key={siteId}/> }
+
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
@@ -890,14 +923,14 @@ export default function LeaveRequestsAdminListPage() {
       )}
 
       {/* پیام نبودن درخواست */}
-      {requests !== null && requests.length === 0 && (
+      {requests !== null && visibleRequests.length === 0 && (
         <Typography variant="body2" color="text.secondary">
           هیچ درخواستی برای این سایت یافت نشد.
         </Typography>
       )}
 
       {/* جدول اصلی با سرستون‌های قابل مرتب‌سازی، سلول‌های قابل ویرایش درجا (با مجوز) و صفحه‌بندی */}
-      {requests !== null && requests.length > 0 && (
+      {requests !== null && visibleRequests.length > 0 && (
         <TableContainer component={Card} variant="outlined">
           <Table size="small" sx={compactTableSx}>
             <TableHead>
@@ -957,7 +990,18 @@ export default function LeaveRequestsAdminListPage() {
             <TableBody>
               {visibleRequests
                 .slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
-                .map((item) => (
+                .map((item) => item.independent ? (
+                  <TableRow key={item.proof}>
+                    <TableCell>{item.code}</TableCell><TableCell>—</TableCell>
+                    <TableCell><EditableSelect value={item.card}
+                      options={item.options.map(o=>({value:o.card,label:o.title}))}
+                      renderValue={()=>item.title} onSave={v=>correctMark(item,v)}/></TableCell>
+                    <TableCell>ثبت مستقیم تردد</TableCell><TableCell>—</TableCell>
+                    <TableCell>{String(item.day).replace(/(....)(..)(..)/,"$1/$2/$3")} · {compactTimeToString(item.time)}</TableCell>
+                    <TableCell>{item.duration?compactTimeToString(item.duration):"—"}</TableCell>
+                    <TableCell>ثبت شده</TableCell><TableCell>—</TableCell>{canEdit&&<TableCell>—</TableCell>}
+                  </TableRow>
+                ) : (
                   <TableRow key={[siteId, item.request_id, item.edit_stamp].join("-")}>
                     <TableCell>{item.requester_name || item.emp_no}</TableCell>
                     <TableCell>{item.requester_department || "—"}</TableCell>

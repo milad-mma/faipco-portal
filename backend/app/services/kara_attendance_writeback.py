@@ -402,6 +402,10 @@ def apply_on_approval(cur, n: KaraNames, request: dict, approver_emp_no: int, ap
     if is_exit_permit(request):  # مجوز خروج: مثل کاراوب فقط AcceptCode=0، بدون نوشتن در تردد/کارکرد
         _set_accept_code(cur, n, request["RequestId"], ACCEPT_APPLIED, get_sec_no(cur, n, approver_emp_no))
         return ACCEPT_APPLIED
+    if request.get("_direct"):
+        # An existing device mark is not a WF write. Preserve the native code and never mark a second punch.
+        _set_accept_code(cur,n,request["RequestId"],ACCEPT_APPROVED_NOT_APPLIED,get_sec_no(cur,n,approver_emp_no))
+        return ACCEPT_APPROVED_NOT_APPLIED
     emp_no = int(request["EmpNo"])
     card_no = int(request["CardNo"])
     hourly = request.get("StartHour") is not None  # درخواست ساعتی StartHour دارد
@@ -723,8 +727,8 @@ def _log_mor_mam(cur, n: KaraNames, row: dict, ref_number, change_type: int, use
         f"{L('s_date')}, {L('s_date_standard')}, {L('e_date')}, {L('e_date_standard')}, {L('requested')}, "
         f"{L('standard_requested')}, {L('serial_number')}, {L('issue_date')}, {L('type')}, {L('babat')}, "
         f"{L('inc_type')}, {L('branch_code')}) VALUES (%(u)s, %(ap)s, %(un)s, '', %(now)s, %(ct)s, %(ref)s, "
-        "%(e)s, %(sd)s, %(sds)s, %(ed)s, %(eds)s, %(rq)s, %(sr)s, '', %(is)s, %(ty)s, %(bb)s, %(it)s, %(b)s)",
-        {**row, "ap": app_id, "un": username, "ct": change_type, "ref": ref_number, "now": kara_now()},
+        "%(e)s, %(sd)s, %(sds)s, %(ed)s, %(eds)s, %(rq)s, %(sr)s, %(serial)s, %(is)s, %(ty)s, %(bb)s, %(it)s, %(b)s)",
+        {"serial":"", **row, "ap": app_id, "un": username, "ct": change_type, "ref": ref_number, "now": kara_now()},
     )
 
 

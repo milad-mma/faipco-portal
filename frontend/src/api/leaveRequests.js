@@ -72,10 +72,10 @@ export async function fetchApprovalInbox() {
 export const requestCancellation = (id, note) =>
   apiClient.post(`/leave-requests/${id}/cancel`, { note });
 
-export async function decideCancellation(item, approved, note) {
+export async function decideCancellation(item, approved, note, applyManual=false) {
   const { data } = await apiClient.post(`/leave-requests/${item.request_id}/cancel/decide`, {
     site_id: item.cancellation_site, stage: item.cancellation_stage,
-    sequence: item.cancellation_sequence, approved, note,
+    sequence: item.cancellation_sequence, approved, note, apply_manual:applyManual,
   });
   return data;
 }

@@ -49,7 +49,7 @@ def validate(cur, n, c, row, cards):
             for x in rows
         ):
             raise s.RequestConflictError("برای این زمان قبلاً تردد یا درخواست ثبت شده است.")
-    s._check_attendance_conflicts(cur, n, dict(row, _point=point))
+    s._check_attendance_conflicts(cur, n, dict(row, _point=True) if point else row)
 
 
 def update(cur, n, c, rid, changes):
@@ -124,7 +124,10 @@ def edit(cur, n, c, rec, expected, changes, cards, actor, note, resolve):
                 current.get("_Branch") or s._effective_branch(m) or 1,
             )
             guard.require(code in (0, 8))
-            effect = current.get("_effect") or {"kind": "waiting" if code == 8 else "exit"}
+            effect = current.get("_effect") or {
+                "kind": "waiting" if code == 8 else "exit",
+                "direct": bool(current.get("_direct")),
+            }
             guard.require(effect["kind"] != "exit" or w.is_exit_permit(current))
             if previous and state == "intact" and code == 8:
                 raise s.RequestConflictError("برای بازهٔ جدید تردد معتبری پیدا نشد. اثر قبلی حفظ شد.")

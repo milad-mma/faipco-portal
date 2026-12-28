@@ -58,12 +58,12 @@ const STATUS_LABELS = { pending: "در حال بررسی", approved: "تائید
 const STATUS_COLORS = { pending: "warning", approved: "success", rejected: "error", cancelled: "default" };
 
 // برچسب وضعیت یک درخواست؛ تردد فراموش‌شده‌ای که سرپرست تأیید کرده و منتظر مسئول نیروی انسانی است برچسب جدا دارد
-const cancelLabels = {execution:"تأیید شد، در انتظار اصلاح در کاراوب",supervisor: "در انتظار سرپرست", hr: "در انتظار منابع انسانی", approved: "ابطال شد", rejected: "ابطال رد شد"};
+const cancelLabels = {execution:"نیازمند اقدام منابع انسانی",supervisor: "در انتظار سرپرست", hr: "در انتظار منابع انسانی", approved: "ابطال شد", rejected: "ابطال رد شد"};
 function statusLabel(item) {
   if (item.cancellation_sequence) return cancelLabels[item.cancellation_stage];
   if (item.coverage === "external") return "تأیید و اعمال شده";
-  if (item.coverage === "unverified") return "تأیید شده، نیازمند بررسی کارکرد";
-  if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، اعمال نشده";
+  if (item.coverage === "unverified") return "تأیید شده";
+  if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، در انتظار تردد";
   if (item.status === "approved" && item.accept_code === 0) return "تأیید و اعمال شده";
   return item.awaiting_hr ? "در انتظار منابع انسانی" : STATUS_LABELS[item.status];
 }
@@ -793,12 +793,12 @@ function DecideDialog({ item, onClose, onDecided }) {
   const isSubmitting = pendingAction !== null;
 
   // ثبت تصمیم (تأیید یا رد) به همراه نظر و اطلاع به والد
-  async function handleDecide(approved) {
+  async function handleDecide(approved, applyManual=false) {
     setError("");
     setPendingAction(approved ? "approve" : "reject");
     try {
       const result = item.cancellation_sequence
-        ? await decideCancellation(item, approved, managerIdea)
+        ? await decideCancellation(item, approved, managerIdea, applyManual)
         : await decideLeaveRequest(item.request_id, approved, managerIdea);
       onDecided(approved, result);
     } catch (err) {
@@ -821,9 +821,9 @@ function DecideDialog({ item, onClose, onDecided }) {
         {item.description && <Typography variant="body2">{item.description}</Typography>}
         {item.cancellation_stage === "hr" && <Alert severity="warning">{item.external_origin==="device"
           ? "علامت کارت و مدت مرتبط برداشته می‌شود. اصل تردد باقی می‌ماند."
-          : item.external_origin==="manual" ? "پس از تأیید، اصلاح را در کاراوب انجام دهید و از همین کارتابل نتیجه را بررسی کنید. پرتال ثبت دستی را تغییر نمی‌دهد."
+          : item.external_origin==="manual" ? "برای برداشتن ثبت دستی اکنون «تأیید و ابطال در پرتال» را بزنید. برای اقدام جداگانه «تأیید برای اقدام در کاراوب» را انتخاب کنید."
           : "با تأیید نهایی، فقط اثر متعلق به درخواست پرتال برگشت داده می‌شود."}</Alert>}
-        {item.cancellation_stage==="execution" && <Alert severity="info">این درخواست تأیید شده است. پس از اصلاح در کاراوب، نتیجه را بررسی کنید.</Alert>}
+        {item.cancellation_stage==="execution" && <Alert severity="info">پس از اصلاح در کاراوب، نتیجه را بررسی کنید یا ابطال را همین‌جا انجام دهید.</Alert>}
         {(item.is_forgotten_punch || item.external_origin) && (
           <Typography variant="body2" color="text.secondary">
             {item.start_date ? new Date(item.start_date).toLocaleDateString("fa-IR") : "—"} — {formatDuration(item)}
@@ -844,7 +844,7 @@ function DecideDialog({ item, onClose, onDecided }) {
           minRows={2}
         />
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{flexWrap:"wrap",gap:1}}>
         <Button onClick={onClose} disabled={isSubmitting}>
           انصراف
         </Button>
@@ -856,6 +856,10 @@ function DecideDialog({ item, onClose, onDecided }) {
         >
           {pendingAction === "reject" ? "در حال رد..." : "رد"}
         </Button>
+        {item.external_origin==="manual" && ["hr","execution"].includes(item.cancellation_stage) &&
+          <Button color="warning" disabled={isSubmitting} onClick={()=>{
+            if(window.confirm("ثبت دستی انتخاب‌شده از کارکرد برداشته شود؟ اصل تردد حفظ می‌شود.")) handleDecide(true,true);
+          }}>{item.cancellation_stage==="hr"?"تأیید و ابطال در پرتال":"ابطال در پرتال"}</Button>}
         <Button
           variant="contained"
           color="success"
@@ -863,7 +867,7 @@ function DecideDialog({ item, onClose, onDecided }) {
           disabled={isSubmitting}
           startIcon={pendingAction === "approve" ? <CircularProgress size={16} color="inherit" /> : null}
         >
-          {pendingAction === "approve" ? "در حال بررسی…" : item.cancellation_stage==="execution" ? "بررسی انجام اصلاح" : "تأیید"}
+          {pendingAction === "approve" ? "در حال بررسی…" : item.cancellation_stage==="execution" ? "بررسی انجام اصلاح" : item.external_origin==="manual" && item.cancellation_stage==="hr" ? "تأیید برای اقدام در کاراوب" : "تأیید"}
         </Button>
       </DialogActions>
     </Dialog>
@@ -1211,7 +1215,7 @@ function LeaveRequestPageContent() {
           item={decidingItem}
           onClose={() => setDecidingItem(null)}
           onDecided={(approved, result) => {
-            setToast(result?.stage ? cancelLabels[result.stage] : result?.accept_code === 8 ? "تأیید شد ولی هنوز در کارکرد اعمال نشده است." : approved ? "درخواست تأیید شد." : "درخواست رد شد.");
+            setToast(result?.stage ? cancelLabels[result.stage] : result?.accept_code === 8 ? "درخواست تأیید شد." : approved ? "درخواست تأیید شد." : "درخواست رد شد.");
             setDecidingItem(null);
             loadPending();
             loadMyRequests();

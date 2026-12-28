@@ -1,3 +1,5 @@
+import EventBusyOutlinedIcon from "@mui/icons-material/EventBusyOutlined";
+import {Dialog,DialogTitle,DialogContent,DialogActions,Button} from "@mui/material";
 import AttendanceMarks from "../components/AttendanceMarks";
 import { useReadScope } from "../context/AuthContext";
 import { useEffect, useRef, useState } from "react";
@@ -30,6 +32,7 @@ export default function MonthlyAttendanceReportPage() {
 
 function ScopedPage() {
   const navigate = useNavigate();
+  const [showMarks,setShowMarks]=useState(false);
   const [params] = useSearchParams();
   const [period, setPeriod] = useState(() => {
     const year = Number(params.get("year")), month = Number(params.get("month"));
@@ -136,7 +139,7 @@ function ScopedPage() {
         />
       </Box>
 
-      {report && period.year && period.month && !gateOpen && <AttendanceMarks period={period}/> }
+
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
@@ -151,19 +154,23 @@ function ScopedPage() {
         <MonthlyAttendanceTable report={report} />
       )}
 
-      {/* فقط سرپرست‌ها: کارت ورود به گزارش تردد زیرمجموعه‌ها (هم‌شکل کارت‌های کارتابل درخواست) */}
-      {hasStaff && (
-        <Grid container spacing={2} sx={{ mt: 2 }}>
-          <Grid item xs={12} sm={6}>
-            <HubCard
-              icon={<GroupsIcon />}
-              title="تردد پرسنل من"
-              description="گزارش تردد ماهانه‌ی پرسنل واحد شما و واحدهای زیرمجموعه."
-              onClick={() => navigate("/monthly-attendance/my-staff")}
-            />
-          </Grid>
-        </Grid>
-      )}
+      <Grid container spacing={2} sx={{mt:2}}>
+        {report && period.year && period.month && !gateOpen && <Grid item xs={12} sm={6}>
+          <HubCard icon={<EventBusyOutlinedIcon/>} title="درخواست ابطال"
+            description="می‌توانید برای درخواست‌های خود، درخواست ابطال ثبت کنید."
+            onClick={()=>setShowMarks(true)}/>
+        </Grid>}
+        {hasStaff && <Grid item xs={12} sm={6}>
+          <HubCard icon={<GroupsIcon/>} title="تردد پرسنل من"
+            description="گزارش تردد ماهانه‌ی پرسنل واحد شما و واحدهای زیرمجموعه."
+            onClick={()=>navigate("/monthly-attendance/my-staff")}/>
+        </Grid>}
+      </Grid>
+      {showMarks && report && !gateOpen && <Dialog open fullWidth maxWidth="sm" onClose={()=>setShowMarks(false)}>
+        <DialogTitle>درخواست ابطال</DialogTitle>
+        <DialogContent><AttendanceMarks key={period.year+"-"+period.month} period={period}/></DialogContent>
+        <DialogActions><Button onClick={()=>setShowMarks(false)}>بستن</Button></DialogActions>
+      </Dialog>}
 
       <AccessGateDialog
         open={gateOpen}

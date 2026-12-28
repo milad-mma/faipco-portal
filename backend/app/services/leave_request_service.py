@@ -834,7 +834,7 @@ def _decide_kara_ordinary_sync(conn, mapping, names, expected, updates, approver
                     lc.require(final.get("AcceptCode") == result)
                     effect = current.get("_effect")
                     if result == 8:
-                        effect = {"kind":"waiting"}
+                        effect = {"kind":"waiting","direct":bool(current.get("_direct"))}
                     elif kara_wb.is_exit_permit(current) and not forgotten:
                         effect = {"kind":"exit"}
                     lc.require(effect)
@@ -870,6 +870,8 @@ def _apply_pending_kara_hourly_checked(conn, names, request, app_id, forgotten_c
                 return False
             assert_no_request_overlap(rows, current, forgotten_cards, exclude_id=current["RequestId"])
             _check_attendance_conflicts(cur, names, current)
+            if current.get("_direct") or (receipt and receipt.effect.get("direct")):
+                return False
             if receipt:
                 lc.require(lc.check(cur,names,conn,receipt) == current)
             current["_proofs"]=proofs
@@ -1826,7 +1828,7 @@ class LeaveRequestService:
                     receipt = await lc.locked(self,site_id,row["RequestId"],site_connection,mapping,row)
                     if receipt.effect["kind"] == "waiting":
                         proof = await asyncio.to_thread(_apply_pending_kara_hourly_checked,site_connection,
-                            kara_names,row,mapping.application_id_value,forgotten_cards,receipt,await lc.restored_proofs(self.db,receipt))
+                            kara_names,row,mapping.application_id_value,forgotten_cards,receipt,await lc.restored_proofs(self.db,receipt,delayed=True))
                         if proof:
                             receipt.stamp,receipt.effect = proof
                             applied += 1
@@ -2140,9 +2142,9 @@ class LeaveRequestService:
             from app.services import leave_removal
             if not user or len(rows)!=1 or not expected or expected!=lc.stamp(rows[0]):
                 raise LeaveRequestError("درخواست تغییر کرده است. فهرست را تازه کنید.")
-            rec=await lc.locked(self,site_id,request_id,site_connection,mapping,rows[0],admin=True)
             n=await self._get_kara_names(site_id,mapping,site_connection)
             try:
+                rec=await leave_removal.admin_receipt(self,site_id,site_connection,mapping,n,rows[0])
                 await leave_removal.apply(self,site_connection,n,rec,user)
             except RequestConflictError as exc:
                 raise LeaveRequestError(str(exc)) from exc
@@ -2558,7 +2560,7 @@ class LeaveRequestService:
                 item["can_edit"]=bool((rec and rec.stamp==lc.stamp(row) and not rec.reviewer_id and rec.effect["kind"] not in ("closed","cancelled","deleted"))
                                       or (not rec and lc.legacy_kind(row)))
                 item["can_resolve"]=bool(item["can_edit"] and row.get("IsFinalApproved") and row.get("AcceptCode")==0)
-                item["can_delete"] = bool(leave_removal.allowed(rec) and rec.stamp == lc.stamp(row))
+                item["can_delete"] = True
                 if rec and rec.stamp == lc.stamp(row) and rec.history:
                     item["cancellation_stage"] = rec.history[-1]["stage"]
             # محدودیت مجوز به نوع‌های خاص

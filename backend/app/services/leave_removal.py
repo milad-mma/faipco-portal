@@ -20,6 +20,41 @@ def allowed(rec):
     )
 
 
+def admin_allowed(rec):
+    return bool(rec and rec.request_id > 0 and rec.effect["kind"] not in ("external", "deleted"))
+
+
+async def admin_receipt(service, site, c, m, n, row):
+    db = service.db
+    rid = row["RequestId"]
+    require(rid > 0)
+    rec = await db.scalar(
+        select(R)
+        .where(R.site_id == site, R.request_id == rid)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not rec and lc.legacy_kind(row):
+        rec = await lc.legacy(service, site, c, m, row)
+    if not rec:
+        # Without evidence of submission, only archive the exact portal listing.
+        owner = await s.unique_source_employee(db, site, row["EmpNo"])
+        require(owner and owner.site_id == site)
+        rec = R(
+            site_id=site,
+            request_id=rid,
+            employee_id=owner.id,
+            source=lc.source(c, m),
+            stamp=lc.stamp(row),
+            effect={"kind": "listing", "legacy": True},
+            history=[],
+        )
+        db.add(rec)
+        await db.flush()
+    require(rec.stamp == lc.stamp(row) and rec.source == lc.source(c, m))
+    return rec
+
+
 def dependent(cur, n, c, rid):
     m = n.leave
     q = lambda k: s._quote(c.db_type, k)
@@ -57,8 +92,14 @@ def cleared(cur, n, rec, row):
 
 
 def remove(cur, n, c, rec, owner_code, actor=None):
-    require(allowed(rec))
+    require(allowed(rec) if actor is None else admin_allowed(rec))
     m = n.leave
+    if rec.effect["kind"] in ("cancelled", "listing"):
+        require(actor is not None)
+        lc.wf_stamp(cur, n, rec.request_id)
+        row = lc.read(cur, c, m, rec.request_id)
+        require(lc.stamp(row) == rec.stamp and row["EmpNo"] == owner_code)
+        return rec.stamp, "listing", None, True
     row = lc.check(cur, n, c, rec)
     require(row["EmpNo"] == owner_code)
     if rec.effect["kind"] in admin.EFFECTS:
@@ -72,10 +113,12 @@ def remove(cur, n, c, rec, owner_code, actor=None):
         if state != "missing" and not (state == "changed" and cleared(cur, n, rec, row)):
             return None
     elif state == "intact":
+        if not actor or actor == owner_code:
+            raise s.LeaveRequestError("برای برگشت کارکرد، حساب مدیر باید به پرسنل مجاز دیگری متصل باشد.")
         guard.reverse(cur, n, row, actor, m.application_id_value, rec.effect)
         restored = row.get("_restored")
     rid = rec.request_id
-    if dependent(cur, n, c, rid):
+    if rec.effect.get("legacy") or dependent(cur, n, c, rid):
         # Keep the parent of existing reviews/attachments intact, but release the interval.
         admin.update(
             cur, n, c, rid, {m.is_final_approved_column: False, n.raw("wf_requests", "accept_code"): None}
@@ -96,7 +139,7 @@ def remove(cur, n, c, rec, owner_code, actor=None):
 
 async def apply(service, c, n, rec, user=None):
     db = service.db
-    require(allowed(rec) and rec.source == lc.source(c, n.leave))
+    require((admin_allowed(rec) if user else allowed(rec)) and rec.source == lc.source(c, n.leave))
     owner = await db.get(s.Employee, rec.employee_id)
     require(owner and owner.site_id == rec.site_id)
     code = s._to_personnel_code_int(owner)
@@ -104,16 +147,28 @@ async def apply(service, c, n, rec, user=None):
     actor = None
     if user:
         person = await db.get(s.Employee, user.employee_id) if user.employee_id else None
+        actor = 0
         if (
-            not person
-            or not person.is_enabled
-            or not person.is_active
-            or person.id == owner.id
-            or person.site_id not in await service._same_source_site_ids(rec.site_id)
+            person
+            and person.is_active
+            and person.is_enabled
+            and person.site_id in await service._same_source_site_ids(rec.site_id)
         ):
-            raise s.LeaveRequestError("برای حذف، مدیر باید به پرسنل مجاز دیگری متصل باشد.")
-        actor = s._to_personnel_code_int(person)
-        require(await s.unique_source_employee(db, rec.site_id, actor) == person)
+            actor = s._to_personnel_code_int(person)
+            require(await s.unique_source_employee(db, rec.site_id, actor) == person)
+        if rec.reviewer_id:
+            require(actor and actor != code)
+            rec.reviewer_id = None
+            rec.history = [
+                *rec.history,
+                dict(
+                    stage="rejected",
+                    actor=person.id,
+                    note="حذف مدیریتی درخواست اصلی",
+                    at=s.kara_wb.kara_now().isoformat(),
+                ),
+            ]
+            await lc.notify(db, rec, rec.employee_id, "rejected", len(rec.history))
         db.add(
             LeaveAdminChange(
                 site_id=rec.site_id,

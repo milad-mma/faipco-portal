@@ -163,8 +163,9 @@ def test_approval_preserves_hourly_restore_and_ignores_only_derived_legacy(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("device", [False, True])
-async def test_external_chain_pg(monkeypatch, device):
+@pytest.mark.parametrize("device,portal", [(False, False), (False, True), (True, False)])
+async def test_external_chain_pg(monkeypatch, device, portal):
+    monkeypatch.setattr(lc, "current_month", lambda: 140401)
     url = os.getenv("I18_URL")
     if not url:
         pytest.skip("isolated PG only")
@@ -199,7 +200,7 @@ async def test_external_chain_pg(monkeypatch, device):
                 _get_hr_officer_emp_no=AsyncMock(return_value=903),
                 _same_source_site_ids=AsyncMock(return_value=[site.id]),
             )
-            row = raw(Modify=0 if device else 1)
+            row = raw() if device else raw(ApplicationId=65568)
             e = x.describe(names(), row, [], "test", False, 901, cards)
             monkeypatch.setattr(x, "catalog", AsyncMock(return_value=cards))
             writes = []
@@ -209,7 +210,7 @@ async def test_external_chain_pg(monkeypatch, device):
                     return [] if any(r.reviewer_id for r in args[-1].values()) else [e]
                 if fn == x.verify:
                     return None
-                assert fn == x.change_device and device
+                assert (fn == x.change_device and device) or (fn == x.finish_manual and portal)
                 writes.append(args)
                 return "new"
 
@@ -221,24 +222,29 @@ async def test_external_chain_pg(monkeypatch, device):
             with pytest.raises(RequestConflictError):
                 await x.start(svc, people[0], payload)
 
-            async def decide(i, stage, seq):
+            async def decide(i, stage, seq, manual=False):
                 return (
                     await lc.process(
                         svc,
                         people[i],
                         rec.request_id,
                         "",
-                        decision=N(site_id=site.id, stage=stage, sequence=seq, approved=True),
+                        decision=N(site_id=site.id, stage=stage, sequence=seq, approved=True, apply_manual=manual),
                     )
                 )["stage"]
 
             with pytest.raises(RequestConflictError):
                 await decide(2, "supervisor", 1)
+            monkeypatch.setattr(lc, "current_month", lambda: 140402)
+            with pytest.raises(RequestConflictError):
+                await decide(1, "supervisor", 1, True)
             assert await decide(1, "supervisor", 1) == "hr"
             assert len(await lc.inbox(svc, people[2])) == 1
             assert not writes
-            if device:
-                assert await decide(2, "hr", 2) == "approved"
+            if device or portal:
+                with pytest.raises(RequestConflictError):
+                    await decide(1, "hr", 2, True)
+                assert await decide(2, "hr", 2, portal) == "approved"
                 assert len(writes) == 1
             else:
                 assert await decide(2, "hr", 2) == "execution"
@@ -309,3 +315,114 @@ def test_legacy_or_pending_cannot_remove():
         ({"kind": "external"}, None),
     ]:
         assert not rm.allowed(N(request_id=7, effect=effect, reviewer_id=reviewer))
+
+
+@pytest.mark.parametrize(
+    "start,end,allowed",
+    [
+        (14040101, 14040130, True),
+        (14040131, None, True),
+        (14031230, 14040101, False),
+        (14040201, None, False),
+        (14040101, 14040201, False),
+    ],
+)
+def test_jalali_month_gate(monkeypatch, start, end, allowed):
+    monkeypatch.setattr(lc, "current_month", lambda: 140401)
+    assert lc.current_range(start, end) == allowed
+    if not allowed:
+        with pytest.raises(lc.s.LeaveRequestError):
+            lc.check_month(start, end)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        dict(Status=0, Modify=1),
+        dict(Modify=1),
+        dict(ApplicationId=1, DeviceNumber=None),
+        dict(ApplicationId=65537),
+    ],
+)
+def test_manual_punch_never_offered(fields):
+    cur = Mock()
+    assert x.classify(cur, names(), raw(**fields), ["manual"], "test", False, 901, cards) is None
+    cur.execute.assert_not_called()
+
+
+def test_manual_hourly_insertion_not_edit():
+    cur = Mock()
+    cur.fetchall.return_value = [dict(OldT=None, NewT=705, OldS=None, NewS=17)]
+    assert not x.classify(cur, names(), raw(ApplicationId=1), ["manual"], "test", False, 901, cards)
+    cur.fetchall.return_value = [dict(OldT=705, NewT=705, OldS=0, NewS=17)]
+    assert (
+        x.classify(cur, names(), raw(ApplicationId=65568), ["manual"], "test", False, 901, cards)["origin"]
+        == "manual"
+    )
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "changed", "ambiguous_user", "self"])
+def test_hr_daily_only_exact_original(monkeypatch, case):
+    n = names()
+    n.leave.card_lookup_desc_column = "Title"
+    cur = Mock()
+    cur.fetchall.return_value = [{"Title": "غیبت ثبت شده"}]
+    row = dict(
+        Emp_No=901,
+        RefNumber=66,
+        BranchCode=1,
+        Type=5,
+        Inc_Type=None,
+        S_Date=14040101,
+        E_Date=None,
+        S_DateStandard=None,
+        E_DateStandard=None,
+        Requested=1,
+        StandardRequested=0,
+        Issue_Date=14040101,
+        Babat="",
+        SerialNumber=None,
+    )
+    e = x.classify(cur, n, row, [], "test", True, 901, cards)
+    assert e["title"] == "غیبت"
+    monkeypatch.setattr(g, "snapshot", lambda *a: (row, [], "changed" if case == "changed" else "test"))
+    cur.fetchall.side_effect = [
+        [] if case == "missing" else [{"K": 66}],
+        [{"Title": "غیبت"}],
+        [] if case == "ambiguous_user" else [dict(UIDKey="actor", LoginName="actor")],
+        [{"Removed": 66}],
+        [],
+    ]
+    if case in ("changed", "ambiguous_user", "self"):
+        with pytest.raises(RequestConflictError):
+            x.finish_manual(cur, n, 901, e, cards, 901 if case == "self" else 903)
+    else:
+        assert x.finish_manual(cur, n, 901, e, cards, 903) == ("removed" if case == "valid" else "already_removed")
+    sql = [a.args[0] for a in cur.execute.call_args_list]
+    assert sum(q.startswith("DELETE") for q in sql) == int(case == "valid")
+    assert sum(q.startswith("INSERT") for q in sql) == int(case == "valid")
+    assert not any("DataFile" in q for q in sql)
+
+
+@pytest.mark.parametrize("t,expected", [(351, False), (401, True), (450, True), (510, True), (515, True)])
+def test_marked_gap_not_constrained_by_tolerance(t, expected):
+    from app.services.leave_effects import direct_match
+
+    request = dict(CardNo=17, StartHour=630, EndHour=815, _Branch=1)
+    punch = dict(Status=17, Duration=0, DeviceNumber=2, ApplicationId=32, Edited=0, HasLog=0, BranchCode=1)
+    assert bool(direct_match(request, [(t, punch)], (390, 900))) == expected
+    for changes in [dict(HasLog=1), dict(Edited=1), dict(BranchCode=2), dict(Status=9)]:
+        assert not direct_match(request, [(t, dict(punch, **changes))], (390, 900))
+    assert not direct_match(request, [(t, punch), (t, punch)], (390, 900))
+
+
+def test_device_already_marked_does_not_write_second_punch(monkeypatch):
+    w = x.w
+    monkeypatch.setattr(w, "_apply_hourly", lambda *a: pytest.fail("double write"))
+    monkeypatch.setattr(w, "get_sec_no", lambda *a: None)
+    cur = Mock()
+    assert (
+        w.apply_on_approval(cur, names(), dict(_direct=True, RequestId=1, StartHour=700, EndHour=900), 903, 4, 1)
+        == 8
+    )
+    assert cur.execute.call_count == 1 and "WF_Requests" in cur.execute.call_args.args[0]

@@ -43,6 +43,60 @@ def covered(row, punches, ref):
     return False
 
 
+def direct_match(row, punches, ref):
+    """Match one independently marked gap, never a merely nearby clock time."""
+    if not isinstance(ref, tuple) or row.get("CardNo") not in (9, 17):
+        return None
+    start, end = map(w._hhmm_to_minutes, (row["StartHour"], row["EndHour"]))
+    if end < start:
+        end += 1440
+    start, end = max(start, ref[0]), min(end, ref[1])
+    if start >= end:
+        return None
+    ordered = sorted(((t, p) for t, p in punches if ref[0] - 180 <= t <= ref[1] + 360), key=lambda x: x[0])
+    if len(set(t for t, p in ordered)) != len(ordered):
+        return None
+    found = []
+    for i, (t, p) in enumerate(ordered):
+        if not p.get("Status"):
+            continue
+        a, b = (
+            (t, ordered[i + 1][0] if i + 1 < len(ordered) else ref[1])
+            if i % 2
+            else (ordered[i - 1][0] if i else ref[0], t)
+        )
+        if max(a, start) >= min(b, end):
+            continue
+        if not (
+            p["Status"] == row["CardNo"]
+            and p.get("ApplicationId") == 32
+            and p.get("Edited") == 0
+            and p.get("Duration") == 0
+            and (p.get("DeviceNumber") or 0) > 0
+            and p.get("BranchCode") == row.get("_Branch", 1)
+            and p.get("HasLog") == 0
+        ):
+            return None
+        found.append(p)
+    return found[0] if len(found) == 1 else None
+
+
+def provenance(n, locked=False):
+    D = lambda k: n.c("datafile", k)
+    L = lambda k: n.c("log_datafile", k)
+    lock = " WITH (UPDLOCK,HOLDLOCK)" if locked else ""
+    if not n.has("log_datafile") or not all(
+        n.has("datafile", k) for k in ("application_id", "device_number", "modify")
+    ):
+        return "1 AS HasLog,"
+    return (
+        f"d.{D('application_id')} AS ApplicationId,d.{D('device_number')} AS DeviceNumber,d.{D('modify')} AS Edited,"
+        f"CASE WHEN d.{D('status')}<>0 AND EXISTS (SELECT 1 FROM {n.t('log_datafile')} AS l{lock} "
+        f"WHERE l.{L('emp_no')}=d.{n.df_emp_no} AND l.{L('io_date')}=d.{n.df_date} "
+        f"AND (l.{L('old_time')}=d.{n.df_time} OR l.{L('new_time')}=d.{n.df_time})) THEN 1 ELSE 0 END AS HasLog,"
+    )
+
+
 def observe(cur, n, rows):
     groups = defaultdict(list)
     for row in rows:
@@ -59,9 +113,10 @@ def observe(cur, n, rows):
             params.update({f"e{i}": emp, f"d{i}": j})
             conditions.append(f"({n.df_emp_no}=%(e{i})s AND {n.df_date}=%(d{i})s)")
         cur.execute(
-            f"SELECT {n.df_emp_no} AS EmpNo,{n.df_date} AS JDay,{n.df_time} AS PunchTime,"
+            f"SELECT {provenance(n)} {n.df_emp_no} AS EmpNo,{n.df_date} AS JDay,{n.df_time} AS PunchTime,"
             f"{n.c('datafile','status')} AS Status,{n.c('datafile','duration')} AS Duration,"
-            f"{n.c('datafile','branch_code')} AS BranchCode FROM {n.df_table} WHERE " + " OR ".join(conditions),
+            f"{n.c('datafile','branch_code')} AS BranchCode FROM {n.df_table} AS d WHERE "
+            + " OR ".join(conditions),
             params,
         )
         for p in cur.fetchall():
@@ -79,7 +134,17 @@ def observe(cur, n, rows):
             start, end = map(w._hhmm_to_minutes, (row["StartHour"], row["EndHour"]))
             ref = w._shift_ref(cur, n, emp, day, start, end + (1440 if end < start else 0))
             scoped = [(t, p) for t, p in punches if p["BranchCode"] == row.get("_Branch", 1)]
-            row["_coverage"] = "external" if covered(row, scoped, ref) else "unverified"
+            matched = direct_match(row, scoped, ref)
+            # Only use full interval matching for older feeds or a previously logged workflow mark.
+            compatible = not any(
+                p.get("Status") == row["CardNo"]
+                and "ApplicationId" in p
+                and (p["ApplicationId"] in (1, 32, 65568) or p.get("Edited"))
+                for _, p in scoped
+            )
+            row["_coverage"] = (
+                "external" if matched or (compatible and covered(row, scoped, ref)) else "unverified"
+            )
 
 
 async def enrich(service, site, c, m, rows):

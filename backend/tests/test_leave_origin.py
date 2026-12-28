@@ -163,7 +163,7 @@ async def test_pg_duplicate_decisions_roles_and_rejection(monkeypatch):
 
         def external(c, n, fn, *args):
             if fn == lc.check:
-                return {"EmpNo": 901}
+                return {"EmpNo": 901,"StartDate":w.kara_now()}
             assert fn == lc.finalize
             writes.append(args)
             return "cancelled",None

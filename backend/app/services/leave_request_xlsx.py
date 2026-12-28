@@ -123,8 +123,8 @@ def build_leave_requests_xlsx(items: list[dict], site_name: str = "") -> bytes:
                 "در انتظار منابع انسانی"  # وضعیت ویژه تردد فراموش‌شده بعد از تأیید سرپرست
                 if item.get("awaiting_hr")
                 else "تأیید و اعمال شده" if item.get("coverage")=="external"
-                else "تأیید شده، نیازمند بررسی کارکرد" if item.get("coverage")=="unverified"
-                else "تأیید شده، اعمال نشده" if item.get("accept_code") == 8
+                else "تأیید شده" if item.get("coverage")=="unverified"
+                else "تأیید شده، در انتظار تردد" if item.get("accept_code") == 8
                 else "تأیید و اعمال شده" if item.get("accept_code") == 0 and item.get("status") == "approved"
                 else _STATUS_LABELS.get(item.get("status"), item.get("status") or ""),
                 item.get("manager_idea") or "",

@@ -275,3 +275,15 @@ def test_manual_ordinary_punch_at_requested_minute(names):
     with pytest.raises(RequestConflictError):
         check(Cursor(punches=[dict(punch(800),Edited=True)]),names,
               request(start_hour=800,end_hour=0,_point=True))
+
+@pytest.mark.parametrize("status,logs,allowed", [(17,0,True), (9,0,False), (17,1,False)])
+def test_independent_mark_outside_tolerance(names,status,logs,allowed):
+    row=request(start_hour=900,end_hour=1200,CardNo=17,OperationsID=5)
+    cur=Cursor(punches=[punch(730),dict(punch(1001,status),Duration=0,ApplicationId=32,
+        Edited=0,HasLog=logs,BranchCode=1,DeviceNumber=4),punch(1150)])
+    if allowed:
+        check(cur,names,row,shift_ref=lambda *a:(420,960))
+        assert row["_direct"]
+    else:
+        with pytest.raises(RequestConflictError):
+            check(cur,names,row,shift_ref=lambda *a:(420,960))
