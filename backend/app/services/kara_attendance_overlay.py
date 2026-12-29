@@ -17,7 +17,7 @@
     روی خودِ تردد: DataFile.Status = شماره کارت (مثلاً ۱۷ مرخصی شخصی،
     ۹ ماموریت). این علامت یا از خودِ دستگاه (کارت مرخصی/ماموریت) می‌آید یا
     از تأیید درخواست. بازه‌ی آن به «ورود» یا «خروج» بودن تردد بستگی دارد
-    (مطابق محاسبه‌ی کارکرد روزانه‌ی کاراوب، ستون S_Sha):
+    مدت نمایش از فاصلهٔ ترددها به دست می‌آید و معادل کسر از مانده نیست.
       - تردد ورود (اول، سوم، ... روز): از خروج قبلی - یا شروع شیفت اگر اولین
         تردد است - تا همین تردد. مثال: ورود ۰۸:۱۳ با کارت مرخصی، شیفت ۰۶:۳۰
         -> مرخصی ۰۶:۳۰ تا ۰۸:۱۳ (۱:۴۳)
@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 
 import jdatetime
 import pymssql
@@ -86,13 +87,17 @@ def _is_thursday(date_int: int) -> bool:
     return j.togregorian().weekday() == 3  # weekday: دوشنبه=0 ... پنجشنبه=3
 
 
-def next_jalali_date(date_int: int) -> int:
-    """تاریخ شمسی فشرده (YYYYMMDD) روز بعد را برمی‌گرداند."""
-    j = jdatetime.date(date_int // 10000, (date_int // 100) % 100, date_int % 100) + jdatetime.timedelta(days=1)
+def adjacent_date(date_int: int, offset: int) -> int:
+    """تاریخ شمسی فشرده (YYYYMMDD) روز مورد نظر را با رعایت مرز ماه و سال برمی‌گرداند."""
+    j = jdatetime.date(date_int // 10000, (date_int // 100) % 100, date_int % 100) + jdatetime.timedelta(days=offset)
     return j.year * 10000 + j.month * 100 + j.day
 
 
-def hourly_interval(times: list[int], index: int, bounds: tuple[int, int] | None) -> tuple[int | None, int | None]:
+def next_jalali_date(date_int: int) -> int:
+    return adjacent_date(date_int, 1)
+
+
+def hourly_interval(times: list[int | None], index: int, bounds: tuple[int, int] | None) -> tuple[int | None, int | None]:
     """
     بازه‌ی مرخصی/ماموریت ساعتیِ کارتِ زده‌شده روی times[index] را برمی‌گرداند.
     ورودی: لیست ترددهای روز (HHMM، ممکن است از ۲۴۰۰ بیشتر باشد = روز بعد)، اندیس تردد و بازه‌ی شیفت (شروع، پایان) یا None.
@@ -105,6 +110,111 @@ def hourly_interval(times: list[int], index: int, bounds: tuple[int, int] | None
     # تردد خروج
     end = times[index + 1] if index + 1 < len(times) else (bounds[1] if bounds else None)
     return times[index], end
+
+
+def _civil_key(day: int, clock: int) -> tuple[int, int]:
+    return (next_jalali_date(day) if clock >= 2400 else day, clock % 2400)
+
+
+def _raw_owner(day, clock, previous, bounds, prev_flag):
+    """Only unassigned punches enter this path. Never flip a known CardN."""
+    today, prior = bounds.get(day), bounds.get(previous)
+    if prev_flag:
+        return previous, clock + 2400
+    in_previous = prior and prior[0] <= clock + 2400 <= prior[1]
+    in_today = today and today[0] <= clock <= today[1]
+    if in_previous and in_today:
+        return None
+    if in_previous:
+        return previous, clock + 2400
+    if in_today:
+        return day, clock
+    if today and clock < today[0]:
+        # In a roster gap, use an early arrival only on the start side
+        # of the gap. A morning exit after overtime stays out of the evening.
+        def minutes(value):
+            return value // 100 * 60 + value % 100
+
+        prior_end = max(0, minutes(prior[1]) - 1440) if prior else 0
+        if minutes(today[0]) - minutes(clock) < minutes(clock) - prior_end:
+            return day, clock
+    return None
+
+
+def report_intervals(rows_by_date: dict, overlay: dict) -> dict:
+    """Map a unique physical punch to (shift day, from, to) for display only.
+
+    DailyWork slots are authoritative, including times expressed as 24xx..47xx.
+    Unmatched raw records may extend an unfinished shift but never renumber its
+    existing slots. Unknown ownership leaves a label without a guessed duration.
+    """
+    bounds = dict(overlay.get("shift_times") or {})
+    previous_flags = overlay.get("previous_day", set())
+    ambiguous = set(overlay.get("ambiguous", ()))
+    slots = {}
+    assigned = set()
+    for day, info in (overlay.get("shift_days") or {}).items():
+        if info.get("bounds"):
+            bounds[day] = info["bounds"]
+        times = list(info.get("slots", info["cards"]))
+        slots[day] = times
+        for t in times:
+            if t is None:
+                continue
+            key = _civil_key(day, t)
+            if key in assigned:
+                ambiguous.add(key)
+            assigned.add(key)
+
+    pending = defaultdict(list)
+    for day, rows in rows_by_date.items():
+        previous = adjacent_date(day, -1)
+        for t, count in Counter(r["AttendanceTime"] for r in rows).items():
+            key = day, t
+            if count > 1:
+                ambiguous.add(key)
+            if key in assigned:
+                continue
+            owner = _raw_owner(day, t, previous, bounds, key in previous_flags)
+            if owner:
+                shift, clock = owner
+                pending[shift].append(clock)
+
+    # A missing or ambiguous raw punch can invalidate parity only for the
+    # unconfirmed tail, never for a different shift or an earlier known card.
+    for day, extras in pending.items():
+        times = slots.setdefault(day, [])
+        last = max((x for x in times if x is not None), default=-1)
+        for clock in sorted(extras):
+            if clock <= last:
+                continue
+            if _civil_key(day, clock) in ambiguous:
+                break
+            if bounds.get(day) and clock > bounds[day][1]:
+                # Overtime cannot extend a provisional leave past shift end.
+                break
+            if clock >= 2400 and not times:
+                # A lone morning punch is not evidence of an evening entry.
+                break
+            times.append(clock)
+
+    result = {}
+    for day, times in slots.items():
+        window = bounds.get(day)
+        for i, t in enumerate(times):
+            if t is None:
+                continue
+            key = _civil_key(day, t)
+            if key in ambiguous or key not in overlay["punch_status"]:
+                continue
+            start, end = hourly_interval(times, i, window)
+            if start is None or end is None or start >= end or any(
+                _civil_key(day, x) in ambiguous or not (0 <= x < 4800 and x % 100 < 60)
+                for x in (start, end)
+            ):
+                start = end = None
+            result[key] = (day, start, end)
+    return result
 
 
 def _kind_for_card_type(card_type) -> str:
@@ -134,6 +244,8 @@ def fetch_overlay_sync(
     """
     M = lambda role: n.c("mor_mam", role)  # noqa: E731  # نام ستون جدول Mor_Mam بر اساس نقش
     punch_status: dict = {}
+    previous_day = set()
+    ambiguous = set()
     daily_rows: list = []
     work_calendar: dict[int, bool] = {}
     shift_times: dict[int, tuple[int, int]] = {}
@@ -145,13 +257,27 @@ def fetch_overlay_sync(
             # ساعتی: علامت مرخصی/ماموریت روی خودِ تردد (ستون Status جدول تردد)
             if not calendar_only and n.can_read_hourly_marks:
                 status_col = n.c("datafile", "status")
+                # PrevDay applies even to an ordinary (unmarked) exit. Keep all
+                # occurrences to detect duplicate timestamps without choosing a row.
+                prev = n.c("datafile", "prev_day") if n.has("datafile", "prev_day") else "0"
                 cur.execute(
-                    f"SELECT {n.df_date} AS DateInt, {n.df_time} AS TimeInt, {status_col} AS Status "
-                    f"FROM {n.df_table} WHERE {n.df_emp_no} = %(e)s AND {n.df_date} BETWEEN %(f)s AND %(t)s "
-                    f"AND {status_col} <> 0",
+                    f"SELECT {n.df_date} AS DateInt, {n.df_time} AS TimeInt, "
+                    f"{status_col} AS Status, {prev} AS PrevDay "
+                    f"FROM {n.df_table} WHERE {n.df_emp_no} = %(e)s AND {n.df_date} BETWEEN %(f)s AND %(t)s",
                     {"e": emp_no, "f": from_date, "t": to_date},
                 )
-                punch_status = {(r["DateInt"], r["TimeInt"]): int(r["Status"]) for r in cur.fetchall()}
+                seen = set()
+                for r in cur.fetchall():
+                    key = (r["DateInt"], r["TimeInt"])
+                    if key in seen:
+                        ambiguous.add(key)
+                    seen.add(key)
+                    if r.get("PrevDay"):
+                        previous_day.add(key)
+                    if r["Status"]:
+                        punch_status[key] = int(r["Status"])
+                for key in ambiguous:
+                    punch_status.pop(key, None)
 
             # روزانه: جدول مرخصی/ماموریت روزانه (فقط کارت‌های روزانه و ردیف‌های مصرف)
             if not calendar_only and n.can_read_daily_marks:
@@ -215,6 +341,12 @@ def fetch_overlay_sync(
                     if with_cards:
                         times = [int(r[f"C{i}"]) for i in range(1, DAILY_WORK_CARDS + 1) if r.get(f"C{i}") is not None]
                         shift_days[date_int] = {"bounds": bounds, "cards": times}
+                        if not calendar_only:
+                            # Preserve CardN parity even when an intermediate card is NULL.
+                            slots = [r.get(f"C{i}") for i in range(1, DAILY_WORK_CARDS + 1)]
+                            while slots and slots[-1] is None:
+                                slots.pop()
+                            shift_days[date_int]["slots"] = [int(x) if x is not None else None for x in slots]
 
             # عنوان و نوع کارت‌هایی که در علامت‌های ساعتی یا روزانه دیده شدند
             card_nos = set(punch_status.values()) | {int(r["CardNo"]) for r in daily_rows}
@@ -247,13 +379,17 @@ def fetch_overlay_sync(
     daily: dict[int, int] = {}
     for r in daily_rows:
         start, end = int(r["SDate"]), int(r["EDate"])
-        # تاریخ‌ها فشرده (YYYYMMDD) هستند؛ شمارش عددی، اعداد نامعتبر (ماه/روز خارج از محدوده) را رد می‌کند
-        for date_int in range(max(start, from_date), min(end, to_date) + 1):
-            if 1 <= date_int % 100 <= 31 and 1 <= (date_int // 100) % 100 <= 12:
-                daily[date_int] = int(r["CardNo"])
+        # The report can now span Nowruz. Iterate valid Jalali dates only.
+        date_int, last = max(start, from_date), min(end, to_date)
+        while date_int <= last:
+            daily[date_int] = int(r["CardNo"])
+            if date_int == last:
+                break
+            date_int = next_jalali_date(date_int)
 
     return {
         "punch_status": punch_status,
+        **({} if calendar_only else {"previous_day": previous_day, "ambiguous": ambiguous}),
         "daily": daily,
         "cards": cards,
         "work_calendar": work_calendar,

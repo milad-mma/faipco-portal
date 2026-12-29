@@ -1,4 +1,4 @@
-import { useReadScope } from "../context/AuthContext";
+import { useAuth, useReadScope } from "../context/AuthContext";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Grid, CircularProgress, Typography } from "@mui/material";
 import GroupsIcon from "@mui/icons-material/Groups";
@@ -28,6 +28,8 @@ export default function MonthlyAttendanceReportPage() {
 }
 
 function ScopedPage() {
+  const { user } = useAuth();
+  const siteName = user?.site_name?.trim() || "محل خدمت شما";
   const navigate = useNavigate();
   const [period, setPeriod] = useState({ year: null, month: null }); // ماه انتخابی؛ مقدار اولیه از پاسخ سرور (ماه جاری) پر می‌شود
   const [report, setReport] = useState(null); // پاسخ سرور: { year, month, days, max_transits_in_month }
@@ -110,7 +112,7 @@ function ScopedPage() {
 
       <Alert severity="info" sx={{ mb: 3 }}>
         همکار گرامی، گزارش حاضر بر اساس اطلاعات ثبت‌شده مربوط به ورود و خروج
-        شما، از طریق دستگاه‌های ثبت و کنترل تردد مستقر در محوطه کارخانه، تهیه و
+        شما، از طریق دستگاه‌های ثبت و کنترل تردد مستقر در <bdi>{siteName}</bdi>، تهیه و
         تنظیم گردیده است.
       </Alert>
 

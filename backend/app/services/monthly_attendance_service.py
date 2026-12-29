@@ -355,6 +355,12 @@ async def _fetch_month_sources(
     می‌شود؛ شکست دو لایه‌ی اختیاری فقط لاگ می‌شود.
     """
 
+    # Include the previous night's roster and the next morning's exits.
+    # Only the requested month is emitted. Holiday and cache keys stay month-local.
+    if kara_names is not None and kara_names.can_read_hourly_marks:
+        from_date = kara_attendance_overlay.adjacent_date(from_date, -1)
+        to_date = kara_attendance_overlay.next_jalali_date(to_date)
+
     async def _raw():
         # حالت نشستی به تردد منفرد نرمال می‌شود
         if mapping.mapping_mode == AttendanceMappingMode.enter_exit_columns:
@@ -469,40 +475,27 @@ async def get_monthly_attendance(
         mark["minutes"] = _minutes_between(start, end)
         return mark
 
-    def _mark_once(seen: dict, card_no: int, start: int | None, end: int | None) -> dict:
-        """
-        علامت ساعتی برای یک بازه می‌سازد و بازه‌ی تکراری را دوباره نمی‌سازد.
-        اگر هم روی خروج و هم روی ورودِ برگشت کارت زده شود، هر دو به همان بازه اشاره می‌کنند و
-        مثل کاراوب فقط یک‌بار حساب می‌شود. علامت تازه‌ساخته با کلید موقت "_new" مشخص می‌شود.
-        """
-        key = (start, end)
-        if key in seen:
-            return seen[key]
-        mark = _mark(card_no, start, end)
-        mark["_new"] = True
-        seen[key] = mark
-        return mark
-
-    # علامت‌های ساعتی بر اساس شیفت‌بندی کارکرد روزانه‌ی کاراوب:
-    # ترتیب ورود/خروج از کارکرد روزانه خوانده می‌شود تا شیفت شب (خروج بعد از نیمه‌شب با
-    # تاریخ روز بعد) هم درست محاسبه شود؛ علامت کارت (Status) از خودِ جدول تردد (زنده) می‌آید
-    seen_by_shift: dict[int, dict] = {}  # روز شیفت -> بازه‌های دیده‌شده
-    shift_punch_marks: dict[tuple[int, int], dict | None] = {}  # (تاریخ واقعی، ساعت) -> علامت یا None
-    shift_hourly: dict[int, list[dict]] = {}  # روز شیفت -> لیست علامت‌های ساعتی یکتا
-    for shift_date, info in ((overlay or {}).get("shift_days") or {}).items():
-        times = info["cards"]
-        for index, kara_time in enumerate(times):
-            # ساعت >= ۲۴۰۰ یعنی تردد در تاریخ روز بعد ثبت شده
-            actual_date = shift_date if kara_time < 2400 else kara_attendance_overlay.next_jalali_date(shift_date)
-            actual_time = kara_time % 2400
-            status_code = overlay["punch_status"].get((actual_date, actual_time))
-            mark = None
-            if status_code:
-                start, end = kara_attendance_overlay.hourly_interval(times, index, info["bounds"])
-                mark = _mark_once(seen_by_shift.setdefault(shift_date, {}), status_code, start, end)
-                if mark.pop("_new", False):
-                    shift_hourly.setdefault(shift_date, []).append(mark)
-            shift_punch_marks[(actual_date, actual_time)] = mark
+    transit_map = {}
+    shift_hourly = {}
+    if overlay and overlay["punch_status"]:
+        intervals = kara_attendance_overlay.report_intervals(rows_by_date, overlay)
+        seen = {}
+        for key, code in sorted(overlay["punch_status"].items()):
+            shift_day, start, end = intervals.get(key, (None, None, None))
+            mark = _mark(code, start, end)
+            transit_map[key] = mark
+            if shift_day is None:
+                continue  # Uncertain ownership: retain the transit label only.
+            identity = (shift_day, start, end) if mark["minutes"] else (shift_day, key)
+            if identity not in seen:
+                seen[identity] = mark
+                shift_hourly.setdefault(shift_day, []).append(mark)
+            elif seen[identity]["code"] != code:
+                # Two different statuses for the same gap cannot establish a duration.
+                prior = seen[identity]
+                for conflict in (prior, mark):
+                    conflict.update(minutes=None, **{"from": None, "to": None})
+                shift_hourly[shift_day].append(mark)
 
     today_int = _today_jalali_int()
     days_in_month = to_date % 100  # عدد روزِ to_date، چون to_date آخرین روز واقعی ماه است
@@ -516,34 +509,12 @@ async def get_monthly_attendance(
         transits = [_format_time(r["AttendanceTime"]) for r in day_rows]
         max_transits = max(max_transits, len(transits))
 
-        # علامت مرخصی/ماموریت ساعتی روی هر تردد (مثل محاسبه‌ی کاراوب، ستون S_Sha):
-        # تردد ورود = از خروج قبلی یا شروع شیفت تا همین تردد؛ تردد خروج = از همین تردد تا ورود بعدی یا پایان شیفت
-        transit_marks: list[dict | None] = []
-        hourly: list[dict] = []
+        # Keep raw times on their civil date. Summaries belong to the shift start.
+        transit_marks = []
+        hourly = shift_hourly.get(date_int, [])
         daily_mark = None
         if overlay is not None:
-            covered = all((date_int, t) in shift_punch_marks for t in (r["AttendanceTime"] for r in day_rows))  # همه‌ی ترددهای روز در کارکرد روزانه هستند؟
-            if covered:
-                # ترددهای این روز در کارکرد روزانه‌ی کاراوب شیفت‌بندی شده‌اند؛ علامت‌های آماده استفاده می‌شوند
-                for r in day_rows:
-                    mark = shift_punch_marks[(date_int, r["AttendanceTime"])]
-                    transit_marks.append(mark)
-                hourly.extend(shift_hourly.get(date_int, []))
-            else:
-                # هنوز در کارکرد روزانه محاسبه نشده؛ همان قاعده روی ترددهای خام همین تاریخ اعمال می‌شود
-                shift = (overlay.get("shift_times") or {}).get(date_int)
-                times = [r["AttendanceTime"] for r in day_rows]
-                seen_raw: dict = {}
-                for index, r in enumerate(day_rows):
-                    status_code = overlay["punch_status"].get((date_int, r["AttendanceTime"]))
-                    if not status_code:
-                        transit_marks.append(None)
-                        continue
-                    start, end = kara_attendance_overlay.hourly_interval(times, index, shift)
-                    mark = _mark_once(seen_raw, status_code, start, end)
-                    transit_marks.append(mark)
-                    if mark.pop("_new", False):
-                        hourly.append(mark)
+            transit_marks = [transit_map.get((date_int, r["AttendanceTime"])) for r in day_rows]
             # مرخصی/ماموریت روزانه (در روز تعطیل نمایش داده نمی‌شود)
             daily_code = overlay["daily"].get(date_int)
             if daily_code and day not in holidays:
