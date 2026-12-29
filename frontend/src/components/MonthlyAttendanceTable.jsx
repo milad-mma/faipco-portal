@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Box,
   Chip,
+  ClickAwayListener,
   Paper,
   Stack,
   Table,
@@ -40,7 +41,7 @@ function formatMinutes(minutes) {
 }
 
 // متن چیپ/تولتیپ یک غیبت ساعتی: عنوان به همراه مدت در پرانتز
-function hourlyText(mark) {
+function markText(mark) {
   return mark.minutes
     ? `${mark.label} (${formatMinutes(mark.minutes)})`
     : mark.label;
@@ -57,6 +58,53 @@ const compactChipSx = {
     lineHeight: 1.35,
   },
 };
+
+const priorLabel = "تردد ماه قبل";
+
+function PreviousMonthTime({ time, mark }) {
+  const [open, setOpen] = useState(false);
+  const title = mark ? `${priorLabel} · ${markText(mark)}` : priorLabel;
+  return (
+    <ClickAwayListener onClickAway={() => setOpen(false)}>
+      <Tooltip
+        arrow
+        title={title}
+        open={open}
+        onOpen={() => setOpen(true)}
+        onClose={() => setOpen(false)}
+        disableTouchListener
+        describeChild
+      >
+        <Box
+          component="button"
+          type="button"
+          dir="ltr"
+          aria-label={`${time}، ${title}`}
+          onClick={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setOpen(false);
+          }}
+          sx={(theme) => ({
+            font: "inherit",
+            fontWeight: 700,
+            color: theme.palette.mode === "dark" ? "#d8b4fe" : "#6b21a8",
+            backgroundColor: alpha("#a855f7", 0.1),
+            border: 0,
+            borderRadius: 1,
+            minHeight: 32,
+            px: 0.5,
+            cursor: "help",
+            textDecoration: "underline dotted",
+            textUnderlineOffset: "3px",
+          })}
+        >
+          {time}
+        </Box>
+      </Tooltip>
+    </ClickAwayListener>
+  );
+}
 
 export default function MonthlyAttendanceTable({ report }) {
   const theme = useTheme();
@@ -77,6 +125,8 @@ export default function MonthlyAttendanceTable({ report }) {
   function rowBackground(day) {
     if (day.day_status === "not_employed")
       return alpha(theme.palette.text.disabled, 0.08);
+    if (day.daily_absence?.is_absence)
+      return alpha(theme.palette.warning.main, 0.14);
     if (day.is_holiday) return "rgba(211, 47, 47, 0.08)";
     if (day.daily_absence)
       return alpha(theme.palette[KIND_COLOR[day.daily_absence.kind]].main, 0.1);
@@ -219,8 +269,8 @@ export default function MonthlyAttendanceTable({ report }) {
                       {day.daily_absence ? (
                         <Chip
                           size="small"
-                          color={KIND_COLOR[day.daily_absence.kind]}
-                          label={day.daily_absence.label}
+                          color={day.daily_absence.is_absence ? "warning" : KIND_COLOR[day.daily_absence.kind]}
+                          label={markText(day.daily_absence)}
                           sx={compactChipSx}
                         />
                       ) : (
@@ -239,7 +289,7 @@ export default function MonthlyAttendanceTable({ report }) {
                           size="small"
                           variant="outlined"
                           color={KIND_COLOR[mark.kind]}
-                          label={hourlyText(mark)}
+                          label={markText(mark)}
                           sx={compactChipSx}
                         />
                       ))}
@@ -248,6 +298,13 @@ export default function MonthlyAttendanceTable({ report }) {
                 )}
                 {Array.from({ length: transitColumnCount }, (_, i) => {
                   const mark = day.transit_marks?.[i];
+                  if (day.previous_month?.[i] && day.transits[i]) {
+                    return (
+                      <TableCell key={i} align="center" sx={{ fontFamily: "monospace" }}>
+                        <PreviousMonthTime time={day.transits[i]} mark={mark} />
+                      </TableCell>
+                    );
+                  }
                   const cell = (
                     <TableCell
                       key={i}
@@ -266,7 +323,7 @@ export default function MonthlyAttendanceTable({ report }) {
                     </TableCell>
                   );
                   return mark ? (
-                    <Tooltip key={i} title={hourlyText(mark)} arrow>
+                    <Tooltip key={i} title={markText(mark)} arrow>
                       {cell}
                     </Tooltip>
                   ) : (

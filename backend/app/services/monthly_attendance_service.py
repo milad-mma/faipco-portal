@@ -475,6 +475,9 @@ async def get_monthly_attendance(
         mark["minutes"] = _minutes_between(start, end)
         return mark
 
+    previous_times = kara_attendance_overlay.previous_month_times(
+        from_date, rows_by_date.get(from_date, []), overlay or {}
+    )
     transit_map = {}
     shift_hourly = {}
     if overlay and overlay["punch_status"]:
@@ -519,6 +522,11 @@ async def get_monthly_attendance(
             daily_code = overlay["daily"].get(date_int)
             if daily_code and day not in holidays:
                 daily_mark = _label(daily_code)
+                title = overlay.get("cards", {}).get(daily_code, {}).get("title") or ""
+                if any("غیبت" in name.replace("ي", "ی").replace("ـ", "") for name in (title, daily_mark["label"])):
+                    daily_mark["is_absence"] = True
+                elif daily_code == 57 and (amount := overlay.get("daily_minutes", {}).get(date_int)):
+                    daily_mark["minutes"] = amount
 
         # وضعیت روز:
         #   holiday = تعطیل تقویمی یا روز غیرکاری شیفت خودِ فرد (کارکرد روزانه)
@@ -546,6 +554,8 @@ async def get_monthly_attendance(
                 "day": day,
                 "weekday": jalali_weekday_name(year, month, day),
                 "transits": transits,
+                **({"previous_month": [r["AttendanceTime"] in previous_times for r in day_rows]}
+                   if day == 1 and previous_times else {}),
                 "is_holiday": is_off,
                 "day_status": day_status,
                 "transit_marks": transit_marks,

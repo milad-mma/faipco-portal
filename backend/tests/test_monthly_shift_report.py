@@ -283,3 +283,81 @@ async def test_ordinary_day_without_overlay(monkeypatch):
     assert result["days"][0]["transits"] == ["06:30", "15:20"]
     assert result["days"][1]["day_status"] == "holiday"
     assert not result["days"][0]["hourly_absences"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cards,flag,expected", [([3005], False, True), ([], True, True), ([], False, False)])
+async def test_new_year_colour(monkeypatch, cards, flag, expected):
+    first = 14050101
+    days = await monthly(monkeypatch, {first: [605, 1900]}, {14041229: (NIGHT, cards)}, {},
+                         [(first, 605)] if flag else [], month=1)
+    assert days[0].get("previous_month") == ([True, False] if expected else None)
+    assert days[0]["transits"] == ["06:05", "19:00"]
+
+
+@pytest.mark.parametrize("times,current,amb", [([610, 610], [], set()), ([610], [610], set()), ([610], [], {(DAY, 610)})])
+def test_no_guess(times, current, amb):
+    extra = dict(previous_day={(DAY, 610)}, shift_days={DAY: dict(cards=current)}, ambiguous=amb)
+    assert not kara.previous_month_times(DAY, raw({DAY: times}), extra)
+
+
+@pytest.mark.parametrize("minutes,amount,expected", [
+    (-480, -800, 480), (-240, -400, 240), (-393, -633, 393), (None, -730, 450),
+    (-378, None, 378), (-480, -400, None), (400, 640, None), (None, -260, None), (0, 0, None),
+])
+def test_exact_consumption(minutes, amount, expected):
+    assert kara._amount_minutes(dict(Minutes=minutes, Amount=amount)) == expected
+
+
+@pytest.mark.parametrize("shifts,expected", [
+    ({PREV: 360, DAY: 240}, {PREV: 360, DAY: 240}),
+    ({PREV: 480, DAY: 120}, {PREV: 480, DAY: 120}),
+    ({PREV: 480, DAY: 240}, {}), ({DAY: 600}, {}), ({PREV: None, DAY: 600}, {}),
+])
+def test_no_repeat_across_month(shifts, expected):
+    span = dict(FirstDay=PREV, LastDay=DAY, Minutes=-600, Amount=-1000)
+    assert kara._allocate([span], shifts) == expected
+    assert kara._allocate([span, span], shifts) == {}
+
+
+@pytest.mark.asyncio
+async def test_manual_colour_and_minutes_do_not_change_status(monkeypatch):
+    extra = dict(daily={DAY: 57, NEXT: 80}, daily_minutes={DAY: 393},
+                 cards={57: dict(title="مرخصی روزانه استحقاقی", kind="leave"),
+                        80: dict(title="غيبت روزانه", kind="leave")})
+    first, second, *_ = await monthly(monkeypatch, {}, {}, {}, extra=extra)
+    assert first["daily_absence"]["minutes"] == 393
+    assert second["daily_absence"]["is_absence"]
+    assert second["day_status"] == first["day_status"] == "leave"
+
+
+def test_read_only_per_site_thursday():
+    class Names:
+        def has(self, *args):
+            return True
+
+        can_read_work_calendar = True
+
+        def c(self, group, role):
+            return f"[{role}]"
+
+        def t(self, group):
+            return f"[{group}]"
+
+    thu = next(d for d in range(DAY, DAY + 7) if kara._is_thursday(d))
+    wed = kara.adjacent_date(thu, -1)
+
+    class Cursor:
+        def execute(self, sql, params):
+            assert sql.startswith("SELECT")
+            if "mor_mam" in sql:
+                assert params["b"] == 3 and "[inc_type] = 0" in sql
+                self.rows = [dict(FirstDay=wed, LastDay=thu, Minutes=-690, Amount=-1130)]
+            else:
+                assert params == dict(e=101, f=wed, t=thu)
+                self.rows = [dict(WorkDay=d, Regular=730, ThursdayAmount=400) for d in (wed, thu)]
+
+        def fetchall(self):
+            return self.rows
+
+    assert kara._daily_minutes(Cursor(), Names(), 101, thu, thu, 3) == {wed: 450, thu: 240}

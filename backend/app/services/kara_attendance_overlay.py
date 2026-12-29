@@ -226,6 +226,101 @@ def _kind_for_card_type(card_type) -> str:
     return KIND_OTHER
 
 
+def previous_month_times(first, rows, overlay):
+    """Only explicit evidence can colour a punch. Never infer ownership from clock time."""
+    prior = adjacent_date(first, -1)
+    owners = defaultdict(list)
+    for day, info in overlay.get("shift_days", {}).items():
+        if day in (prior, first):
+            for clock in info["cards"]:
+                if 0 <= clock < 4800 and clock % 100 < 60:
+                    owners[_civil_key(day, clock)].append(day)
+    result = set()
+    for clock, count in Counter(r["AttendanceTime"] for r in rows).items():
+        key = first, clock
+        if count != 1 or key in overlay.get("ambiguous", ()):
+            continue
+        if owners[key] == [prior] or (not owners[key] and key in overlay.get("previous_day", ())):
+            result.add(clock)
+    return result
+
+
+def _amount_minutes(row):
+    # Card 57 consumption only. StandardRequested is signed minutes, Requested signed HHMM.
+    standard, raw = row.get("Minutes"), row.get("Amount")
+    if standard is not None and standard > 0:
+        return None
+    if raw:
+        if raw > 0 or -raw % 100 >= 60:
+            return None
+        hours, minutes = divmod(-raw, 100)
+        total = hours * 60 + minutes
+        if standard and -standard != total:
+            return None
+        return total
+    return -standard if standard else None
+
+
+def _allocate(amounts, shifts):
+    parts = defaultdict(list)
+    for row in amounts:
+        start, end = row["FirstDay"], row["LastDay"]
+        total = _amount_minutes(row)
+        if start == end:
+            parts[start].append(total)
+            continue
+        if end < start or end > adjacent_date(start, 366):
+            continue
+        split = {}
+        day = start
+        while day <= end:
+            split[day] = shifts.get(day)
+            day = next_jalali_date(day)
+        valid = total and None not in split.values() and sum(split.values()) == total
+        for day, minutes in split.items():
+            parts[day].append(minutes if valid else None)
+    return {d: values[0] for d, values in parts.items() if len(values) == 1 and values[0]}
+
+
+def _daily_minutes(cur, n, emp, lo, hi, branch):
+    """Optional read after r28 queries. Preserve the original overlay on incomplete site mappings."""
+    m = lambda key: n.c("mor_mam", key)
+    standard = m("standard_requested") if n.has("mor_mam", "standard_requested") else "NULL"
+    raw = m("requested") if n.has("mor_mam", "requested") else "NULL"
+    if standard == raw == "NULL":
+        return {}
+    params = dict(e=emp, f=lo, t=hi)
+    scope = ""
+    if branch is not None and n.has("mor_mam", "branch_code"):
+        scope = f" AND {m('branch_code')} = %(b)s"
+        params["b"] = branch
+    end = f"ISNULL({m('e_date')}, {m('s_date')})"
+    cur.execute(
+        f"SELECT {m('s_date')} AS FirstDay, {end} AS LastDay, {standard} AS Minutes, {raw} AS Amount "
+        f"FROM {n.t('mor_mam')} WHERE {m('emp_no')} = %(e)s AND {m('type')} = 57 "
+        f"AND {m('inc_type')} = 0 AND {m('s_date')} <= %(t)s AND {end} >= %(f)s{scope}", params,
+    )
+    amounts = list(cur.fetchall())
+    spans = [r for r in amounts if r["FirstDay"] < r["LastDay"] <= adjacent_date(r["FirstDay"], 366)]
+    shifts = {}
+    if spans and n.can_read_work_calendar and n.has("shifts", "kasr_gh"):
+        w = lambda key: n.c("daily_work", key)
+        s = lambda key: n.c("shifts", key)
+        thu = f"s.{s('kasr_gh5')}" if n.has("shifts", "kasr_gh5") else "NULL"
+        cur.execute(
+            f"SELECT w.{w('date')} AS WorkDay, s.{s('kasr_gh')} AS Regular, {thu} AS ThursdayAmount "
+            f"FROM {n.t('daily_work')} w LEFT JOIN {n.t('shifts')} s ON s.{s('shift_no')} = w.{w('shift_no')} "
+            f"WHERE w.{w('emp_no')} = %(e)s AND w.{w('date')} BETWEEN %(f)s AND %(t)s",
+            dict(e=emp, f=min(r["FirstDay"] for r in spans), t=max(r["LastDay"] for r in spans)),
+        )
+        for r in cur.fetchall():
+            d = r["WorkDay"]
+            value = r["ThursdayAmount" if _is_thursday(d) else "Regular"]
+            shifts[d] = (value // 100 * 60 + value % 100
+                         if d not in shifts and value is not None and 0 <= value <= 2400 and value % 100 < 60 else None)
+    return _allocate(amounts, shifts)
+
+
 def fetch_overlay_sync(
     conn: SiteConnection, n: KaraNames, emp_no: int, from_date: int, to_date: int, branch_value: int | None = None, *, calendar_only: bool = False
 ) -> dict:
@@ -372,6 +467,13 @@ def fetch_overlay_sync(
                         "title": _clean_title(r.get("Title")),
                         "kind": _kind_for_card_type(r.get("CardType")),
                     }
+            minutes = {}
+            if any(int(r["CardNo"]) == 57 for r in daily_rows):
+                try:
+                    minutes = _daily_minutes(cur, n, emp_no, from_date, to_date, branch_value)
+                except (pymssql.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
+                    # A site without optional columns still gets the original report.
+                    minutes = {}
     finally:
         connection.close()
 
@@ -391,6 +493,7 @@ def fetch_overlay_sync(
         "punch_status": punch_status,
         **({} if calendar_only else {"previous_day": previous_day, "ambiguous": ambiguous}),
         "daily": daily,
+        **({"daily_minutes": minutes} if minutes else {}),
         "cards": cards,
         "work_calendar": work_calendar,
         "shift_times": shift_times,
