@@ -147,7 +147,8 @@ async def pg():
         with pytest.raises(HTTPException):
             await run(p["token"])
         await check(R.STATUS_SETTLED, [True, True])
-        assert (await report(s.id, key, "1405/08", "", 1, False, db, u))["total"] == 2
+        assert (await report(s.id, key, "1405/08", "", 1, False, db, u))["total"] == 0
+        assert (await report(s.id, key, "1405/08", "", 1, False, db, u, history=True))["total"] == 1
         assert (await report(s.id, key, "", "", 1, True, db, u)).body[:2] == b"PK"
         service = LoanService(db)
         with patch.object(service, "serialize", AsyncMock(return_value={})):

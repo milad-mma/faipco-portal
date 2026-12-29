@@ -3,14 +3,16 @@
 import asyncio, hmac, io, json, time
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import select, func, or_
+from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
+from app.services.payroll_batch import scoped, worklist, commit_batch, current_month
+from app.core.loan_rules import parse_month
 from app.core.config import get_settings
 from app.core.deps import get_current_user
 from app.core.family_rules import to_english_digits
 from app.core.payroll_loans import project
 from app.db.session import get_db
-from app.models.employee import Employee
-from app.models.notice import Notice, NoticeType
+from app.models.notice import Notice
 from app.models.payroll_receipt import PayrollReceipt as Receipt
 from app.services.loan_service import LoanService
 from app.services.payroll_matching import LABELS, evaluate, snapshot
@@ -25,18 +27,21 @@ async def authorize(db, user, site_id):
     await _require(db, user, site_id, "loans.finance")
 
 
-def scoped(site_id):
-    return (
-        select(Receipt, Notice.is_deleted)
-        .join(Employee, Employee.id == Receipt.employee_id)
-        .join(Notice, Notice.id == Receipt.notice_id)
-        .where(
-            Employee.site_id == site_id,
-            Employee.personnel_code == Receipt.source_personnel_code,
-            or_(Receipt.loan_site == site_id, Receipt.loan_site.is_(None)),
-            Notice.notice_type == NoticeType.payroll,
-        )
-    )
+def filters(code, month, notices):
+    code = to_english_digits(code.strip())
+    month = to_english_digits(month.strip())
+    if month:
+        period = parse_month(month)
+        if not period:
+            raise HTTPException(400, "دوره باید سال و ماه شمسی باشد")
+        month = "%04d/%02d" % period
+    try:
+        selected = sorted(set(int(x) for x in notices.split(",") if x))
+        if any(n < 1 or n > 2147483647 for n in selected):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400, "شناسه اطلاعیه نامعتبر است")
+    return code, month, selected
 
 
 @router.get("/admin/sites/{site_id}/payroll-review")
@@ -49,65 +54,143 @@ async def report(
     export: bool = False,
     db=Depends(get_db),
     user=Depends(get_current_user),
+    notices: str = "",
+    history: bool = False,
 ):
     await authorize(db, user, site_id)
-    q = scoped(site_id).where(or_(Receipt.loan_result.is_(None), Receipt.loan_result != "empty"))
-    if code:
-        q = q.where(Receipt.source_personnel_code.startswith(to_english_digits(code.strip()), autoescape=True))
-    if state:
-        q = q.where(func.coalesce(Receipt.loan_result, "old") == state)
-    if month:
-        q = q.where(or_(Receipt.loan_month == to_english_digits(month), Receipt.loan_data.is_(None)))
-    # Old periods only exist inside variable-format fields_json. Parse in bounded chunks.
-    q = q.order_by(Receipt.created_at, Receipt.id)
-    if not month:
-        total = await db.scalar(select(func.count()).select_from(q.order_by(None).subquery()))
-        if not export:
-            q = q.offset((page - 1) * 25).limit(25)
-    else:
-        total = 0
-    items = []
-    stream = await db.stream(q.execution_options(yield_per=100))
-    async for rec, deleted in stream:
-        d = snapshot(rec)
-        if month:
-            if d["month"] != to_english_digits(month):
-                continue
-            total += 1
-            if not export and not (page - 1) * 25 < total <= page * 25:
-                continue
-        status = rec.loan_result or "old"
-        items.append(
-            dict(
-                id=rec.id,
-                notice=rec.notice_id,
-                deleted=deleted,
-                code=rec.source_personnel_code,
-                month=d["month"],
-                rows=d["rows"],
-                state=status,
-                label=LABELS[status],
-            )
-        )
+    code, month, selected = filters(code, month, notices)
+    result, _ = await worklist(db, site_id, code, month, [] if history else selected, history)
+    rows = [r for r in result["items"] if not state or r["state"] == state]
     if export:
         import openpyxl
 
         wb = openpyxl.Workbook(write_only=True)
         ws = wb.create_sheet("اقساط")
-        ws.append(["کد پرسنلی", "اطلاعیه", "دوره", "وضعیت", "مبلغ قسط", "مانده", "حذف شده"])
-        for x in items:
-            for a, b in x["rows"] or [[None, None]]:
-                code_cell = openpyxl.cell.WriteOnlyCell(ws, value=x["code"])
-                code_cell.data_type = "s"
-                ws.append([code_cell, x["notice"], x["month"], x["label"], a, b, x["deleted"]])
-        out = io.BytesIO()
-        wb.save(out)
+        keys = [
+            "code",
+            "name",
+            "month",
+            "loan",
+            "seq",
+            "count",
+            "amount",
+            "expected",
+            "deduction",
+            "balance",
+            "notice",
+            "label",
+        ]
+        ws.append(
+            [
+                "کد پرسنلی",
+                "نام",
+                "دوره",
+                "وام",
+                "قسط",
+                "تعداد",
+                "مبلغ",
+                "مانده جدول",
+                "کسر فیش",
+                "مانده فیش",
+                "اطلاعیه",
+                "وضعیت",
+            ]
+        )
+        for row in rows:
+            values = []
+            for key in keys:
+                v = row[key]
+                if isinstance(v, str):
+                    v = openpyxl.cell.WriteOnlyCell(ws, value=v)
+                    v.data_type = "s"
+                values.append(v)
+            ws.append(values)
+        buf = io.BytesIO()
+        wb.save(buf)
         return Response(
-            out.getvalue(),
+            buf.getvalue(),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Cache-Control": "no-store", "Content-Disposition": "attachment; filename=loan-review.xlsx"},
         )
-    return dict(items=items, total=total, labels=LABELS)
+    return dict(result, total=len(rows), items=rows[(page - 1) * 25 : page * 25])
+
+
+@router.post("/admin/sites/{site_id}/payroll-review/batch/preview")
+async def preview_batch(
+    site_id: int,
+    code: str = Form(""),
+    month: str = Form(""),
+    notices: str = Form(""),
+    file_ids: str = Form(""),
+    originals: list[UploadFile] | None = File(None),
+    db=Depends(get_db),
+    user=Depends(get_current_user),
+):
+    await authorize(db, user, site_id)
+    code, month, selected = filters(code, month, notices)
+    if not selected and not month:
+        raise HTTPException(400, "دوره یا اطلاعیه را انتخاب کنید")
+    files = {}
+    try:
+        ids = [int(x) for x in file_ids.split(",") if x]
+        if len(set(ids)) != len(ids) or len(ids) != len(originals or []) or not set(ids) <= set(selected):
+            raise ValueError("فایل‌ها را به اطلاعیه مربوط وصل کنید")
+        if ids:
+            allowed = set(
+                (
+                    await db.scalars(
+                        scoped(site_id)
+                        .with_only_columns(Receipt.notice_id)
+                        .where(Notice.is_deleted.is_(False), Receipt.notice_id.in_(ids))
+                        .distinct()
+                    )
+                ).all()
+            )
+            if allowed != set(ids):
+                raise HTTPException(403, "فایل به اطلاعیه مجاز این سایت تعلق ندارد")
+        for nid, file in zip(ids, originals or []):
+            raw = await file.read(32 * 1024 * 1024 + 1)
+            if len(raw) > 32 * 1024 * 1024:
+                raise HTTPException(413, "حجم فایل زیاد است")
+            items = await asyncio.to_thread(parse_payroll_file, file.filename or "", raw)
+            files[nid] = {}
+            for item in items:
+                files[nid][item.code] = item if item.code not in files[nid] else None
+        result, actions = await worklist(db, site_id, code, month, selected, False, files)
+    except PayrollParseError as exc:
+        raise HTTPException(400, "خواندن فایل اصلی ممکن نشد") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if set(selected) - {x["id"] for x in result["notices"]}:
+        raise HTTPException(409, "یک اطلاعیه دیگر در محدوده اقساط انتخابی نیست. فهرست را تازه کنید.")
+    ts = int(time.time())
+    proof = signature(["batch", user.id, site_id, actions], ts) if actions else None
+    return dict(result, actions=actions, stamp=ts, proof=proof)
+
+
+class Confirmation(BaseModel):
+    stamp: int
+    actions: list[dict]
+    proof: str
+
+
+@router.post("/admin/sites/{site_id}/payroll-review/batch/confirm")
+async def confirm_batch(site_id: int, payload: Confirmation, db=Depends(get_db), user=Depends(get_current_user)):
+    await authorize(db, user, site_id)
+    actions = payload.actions
+    if (
+        not actions
+        or not 0 <= int(time.time()) - payload.stamp <= 600
+        or not payload.proof.isascii()
+        or not hmac.compare_digest(payload.proof, signature(["batch", user.id, site_id, actions], payload.stamp))
+    ):
+        raise HTTPException(409, "پیش‌نمایش معتبر نیست یا منقضی شده است")
+    try:
+        count = await commit_batch(db, site_id, user.id, actions)
+    except (ValueError, IntegrityError) as exc:
+        await db.rollback()
+        raise HTTPException(409, "اطلاعات تغییر کرد. هیچ پرداختی از این گروه ثبت نشد. دوباره بررسی کنید.") from exc
+    return {"paid": count, "receipts": len(actions)}
 
 
 def signature(body, stamp):
@@ -155,6 +238,8 @@ async def review(
         raise HTTPException(409, "محدوده فیش تغییر کرده است")
     if rec.loan_data:
         data = snapshot(rec)
+    if data.get("month") and data["month"] > current_month():
+        raise HTTPException(409, "سررسید قسط نرسیده است")
     service = LoanService(db)
     state, pairs = await evaluate(service, rec, data, user.id)
     body = [user.id, site_id, rec.id, rec.notice_id, data, pairs, state]

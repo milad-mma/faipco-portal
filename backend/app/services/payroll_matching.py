@@ -98,10 +98,28 @@ async def evaluate(service, rec, data, actor, apply=False):
             .where(Receipt.employee_id == emp.id, Match.month == month, Match.reversed_at.is_(None))
         )
     ).all()
+    blocked = set(
+        (
+            await db.scalars(select(Match.installment_id).where(Match.request_id.in_(ids), Match.manual.is_(True)))
+        ).all()
+    )
+    state, pairs = assess(requests, rec, data, active, blocked)
+    details = [[q.id, i.id, i.seq] for q, i in pairs]
+    if not apply or not pairs:
+        return state, details
+    record(service, rec, data, pairs, actor)
+    await db.flush()
+    return "paid", details
+
+
+def assess(requests, rec, data, active, blocked):
+    month = data.get("month")
+    if data["state"] != "ready":
+        return data["state"], []
     if active:
         if any(m.manual for m in active):
             return "manual", []
-        if any(m.request_id not in ids for m in active):
+        if any(m.request_id not in {req.id for req in requests} for m in active):
             return "scope", []
         same = sorted((m.amount, m.balance) for m in active) == sorted(map(tuple, data["rows"]))
         return ("paid" if all(m.receipt_id == rec.id for m in active) else "duplicate" if same else "conflict"), []
@@ -117,15 +135,12 @@ async def evaluate(service, rec, data, actor, apply=False):
         for i in req.installments
     ):
         return "legacy", []
-    blocked = set(
-        (
-            await db.scalars(select(Match.installment_id).where(Match.request_id.in_(ids), Match.manual.is_(True)))
-        ).all()
-    )
-    state, pairs = plan(requests, data, blocked)
-    details = [[q.id, i.id, i.seq] for q, i in pairs]
-    if not apply or not pairs:
-        return state, details
+    return plan(requests, data, blocked)
+
+
+def record(service, rec, data, pairs, actor):
+    db = service.db
+    month = data["month"]
     for n, (req, inst) in enumerate(pairs, 1):
         amount, balance = data["rows"][n - 1]
         stamp = now()
@@ -152,8 +167,6 @@ async def evaluate(service, rec, data, actor, apply=False):
             f"قسط {inst.seq}، دوره {month}، اطلاعیه {rec.notice_id}، فیش {rec.id}",
         )
         service._sync_settled(req, "فیش حقوقی", actor)
-    await db.flush()
-    return "paid", details
 
 
 async def process(db, notice_id):
@@ -261,6 +274,11 @@ LABELS = {
     "reversed": "برگشت خورد",
     "error": "خطای پردازش",
     "pending": "در انتظار بررسی",
-    "old": "فیش قبلی",
+    "absent": "فیش حقوقی یافت نشد",
+    "empty_due": "قسط در فیش کسر نشده",
+    "multiple": "چند فیش برای این ماه، یک اطلاعیه انتخاب کنید",
+    "paid_manual": "پرداخت‌شده دستی",
+    "paid_auto": "پرداخت‌شده از طریق فیش",
+    "unmatched": "ردیف متناظر در فیش یافت نشد",
     "deleted": "اطلاعیه حذف شده",
 }

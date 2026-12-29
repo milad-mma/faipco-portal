@@ -1,5 +1,5 @@
 {
-  "count": 625,
+  "count": 627,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -449,6 +449,8 @@
     "POST /api/v1/loans/admin/requests/{request_id}/reject",
     "POST /api/v1/loans/admin/requests/{request_id}/settle",
     "POST /api/v1/loans/admin/sites/{site_id}/manual",
+    "POST /api/v1/loans/admin/sites/{site_id}/payroll-review/batch/confirm",
+    "POST /api/v1/loans/admin/sites/{site_id}/payroll-review/batch/preview",
     "POST /api/v1/loans/admin/sites/{site_id}/payroll-review/{receipt_id}",
     "POST /api/v1/loans/admin/sites/{site_id}/policies",
     "POST /api/v1/loans/admin/sites/{site_id}/reassign-approvers",

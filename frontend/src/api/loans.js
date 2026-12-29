@@ -186,3 +186,22 @@ export async function reviewReceipt(site, id, token, original, signal) {
     { signal, timeout: 120000, headers: { "Content-Type": "multipart/form-data" } });
   return data;
 }
+
+export async function previewInstallments(site, { code, month, notices }, files, signal) {
+  const form = new FormData();
+  form.append("code", code);
+  form.append("month", month);
+  form.append("notices", notices);
+  const ids = notices.split(",").filter(id => files[id]);
+  form.append("file_ids", ids.join(","));
+  ids.forEach(id => form.append("originals", files[id]));
+  const { data } = await apiClient.post(`/loans/admin/sites/${site}/payroll-review/batch/preview`, form,
+    { signal, timeout: 240000, headers: { "Content-Type": "multipart/form-data" } });
+  return data;
+}
+
+export async function confirmInstallments(site, { actions, stamp, proof }, signal) {
+  const { data } = await apiClient.post(`/loans/admin/sites/${site}/payroll-review/batch/confirm`,
+    { actions, stamp, proof }, { signal, timeout: 240000 });
+  return data;
+}
