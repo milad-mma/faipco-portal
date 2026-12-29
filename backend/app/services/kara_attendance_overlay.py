@@ -245,80 +245,150 @@ def previous_month_times(first, rows, overlay):
     return result
 
 
-def _amount_minutes(row):
-    # Card 57 consumption only. StandardRequested is signed minutes, Requested signed HHMM.
-    standard, raw = row.get("Minutes"), row.get("Amount")
-    if standard is not None and standard > 0:
+def _hhmm(value, *, monthly=False):
+    """KaraWeb durations are HHMM, including totals above 24 hours."""
+    if not isinstance(value, int) or value <= 0 or value % 100 >= 60:
         return None
-    if raw:
-        if raw > 0 or -raw % 100 >= 60:
-            return None
-        hours, minutes = divmod(-raw, 100)
-        total = hours * 60 + minutes
-        if standard and -standard != total:
-            return None
-        return total
-    return -standard if standard else None
+    if not monthly and value > 2400:
+        return None
+    return value // 100 * 60 + value % 100
 
 
-def _allocate(amounts, shifts):
-    parts = defaultdict(list)
-    for row in amounts:
-        start, end = row["FirstDay"], row["LastDay"]
-        total = _amount_minutes(row)
-        if start == end:
-            parts[start].append(total)
+def _group_minutes(row):
+    # The group policy, not the debit in Mor_Mam, determines reported hours.
+    if row["Policy"] == 4:
+        return _hhmm(row["FixedTime"])
+    if row["Policy"] == 1:
+        return _hhmm(row["ThursdayTime" if _is_thursday(row["WorkDay"]) else "RegularTime"])
+    return None
+
+
+def _daily_minutes(cur, n, emp, lo, hi, branch, daily_rows):
+    """Read only the dates in the report, including both adjacent shift boundaries.
+
+    Recheck consumption and branch at source. Joining on MAX(Date) retains
+    conflicting ties so we can suppress ambiguous days instead of picking one.
+    """
+    dates = set()
+    for r in daily_rows:
+        if int(r["CardNo"]) != 57:
             continue
-        if end < start or end > adjacent_date(start, 366):
-            continue
-        split = {}
-        day = start
+        day, end = max(lo, int(r["SDate"])), min(hi, int(r["EDate"]))
         while day <= end:
-            split[day] = shifts.get(day)
+            dates.add(day)
+            if day == end:
+                break
             day = next_jalali_date(day)
-        valid = total and None not in split.values() and sum(split.values()) == total
-        for day, minutes in split.items():
-            parts[day].append(minutes if valid else None)
-    return {d: values[0] for d, values in parts.items() if len(values) == 1 and values[0]}
+    if not dates or not n.has("mor_mam", "branch_code"):
+        return {}, {}
 
-
-def _daily_minutes(cur, n, emp, lo, hi, branch):
-    """Optional read after r28 queries. Preserve the original overlay on incomplete site mappings."""
+    params = {f"d{i}": day for i, day in enumerate(sorted(dates))}
+    calendar = " UNION ALL ".join(f"SELECT %({key})s AS WorkDay" for key in params)
+    params["emp"] = emp
     m = lambda key: n.c("mor_mam", key)
-    standard = m("standard_requested") if n.has("mor_mam", "standard_requested") else "NULL"
-    raw = m("requested") if n.has("mor_mam", "requested") else "NULL"
-    if standard == raw == "NULL":
-        return {}
-    params = dict(e=emp, f=lo, t=hi)
+    site = f"m.{m('branch_code')}"
     scope = ""
-    if branch is not None and n.has("mor_mam", "branch_code"):
-        scope = f" AND {m('branch_code')} = %(b)s"
-        params["b"] = branch
-    end = f"ISNULL({m('e_date')}, {m('s_date')})"
-    cur.execute(
-        f"SELECT {m('s_date')} AS FirstDay, {end} AS LastDay, {standard} AS Minutes, {raw} AS Amount "
-        f"FROM {n.t('mor_mam')} WHERE {m('emp_no')} = %(e)s AND {m('type')} = 57 "
-        f"AND {m('inc_type')} = 0 AND {m('s_date')} <= %(t)s AND {end} >= %(f)s{scope}", params,
-    )
-    amounts = list(cur.fetchall())
-    spans = [r for r in amounts if r["FirstDay"] < r["LastDay"] <= adjacent_date(r["FirstDay"], 366)]
-    shifts = {}
-    if spans and n.can_read_work_calendar and n.has("shifts", "kasr_gh"):
+    if branch is not None:
+        params["branch"] = branch
+        scope = f" AND {site} = %(branch)s"
+
+    # Existing sites may predate the optional EmpGrps mapping.
+    history = n.t("emp_grps") if n.has("emp_grps") else "[EmpGrps]"
+    def hist(key, default):
+        return n.c("emp_grps", key) if n.has("emp_grps", key) else default
+
+    person = hist("emp_no", "[Emp_No]")
+    effective = hist("date", "[Date]")
+    group = hist("new_grp_no", "[NewGrp_No]")
+    shift_join = ""
+    regular = thursday = "NULL"
+    if n.can_read_work_calendar:
         w = lambda key: n.c("daily_work", key)
         s = lambda key: n.c("shifts", key)
-        thu = f"s.{s('kasr_gh5')}" if n.has("shifts", "kasr_gh5") else "NULL"
-        cur.execute(
-            f"SELECT w.{w('date')} AS WorkDay, s.{s('kasr_gh')} AS Regular, {thu} AS ThursdayAmount "
-            f"FROM {n.t('daily_work')} w LEFT JOIN {n.t('shifts')} s ON s.{s('shift_no')} = w.{w('shift_no')} "
-            f"WHERE w.{w('emp_no')} = %(e)s AND w.{w('date')} BETWEEN %(f)s AND %(t)s",
-            dict(e=emp, f=min(r["FirstDay"] for r in spans), t=max(r["LastDay"] for r in spans)),
+        shift_join = (
+            f" LEFT JOIN {n.t('daily_work')} w ON w.{w('emp_no')} = %(emp)s "
+            f"AND w.{w('date')} = d.WorkDay AND w.[BranchCode] = {site} "
+            f"LEFT JOIN {n.t('shifts')} s ON s.{s('shift_no')} = w.{w('shift_no')} "
         )
-        for r in cur.fetchall():
-            d = r["WorkDay"]
-            value = r["ThursdayAmount" if _is_thursday(d) else "Regular"]
-            shifts[d] = (value // 100 * 60 + value % 100
-                         if d not in shifts and value is not None and 0 <= value <= 2400 and value % 100 < 60 else None)
-    return _allocate(amounts, shifts)
+        if n.has("shifts", "kasr_gh"):
+            regular = f"s.{s('kasr_gh')}"
+        if n.has("shifts", "kasr_gh5"):
+            thursday = f"s.{s('kasr_gh5')}"
+
+    cur.execute(
+        f"SELECT d.WorkDay, {site} AS SiteCode, h.{group} AS HistoryGroup, "
+        f"k.[Grp_No] AS MonthGroup, k.[R_Esth] AS DayCount, k.[R2T_Esth] AS MonthTime, "
+        f"g.[Kasr_EsthType] AS [Policy], g.[Kasr_Esth] AS FixedTime, "
+        f"{regular} AS RegularTime, {thursday} AS ThursdayTime "
+        f"FROM ({calendar}) d JOIN {n.t('mor_mam')} m ON m.{m('emp_no')} = %(emp)s "
+        f"AND m.{m('type')} = 57 AND m.{m('inc_type')} = 0{scope} "
+        f"AND d.WorkDay BETWEEN m.{m('s_date')} AND COALESCE(m.{m('e_date')}, m.{m('s_date')}) "
+        f"LEFT JOIN {history} h ON h.{person} = %(emp)s AND h.{effective} = "
+        f"(SELECT MAX(p.{effective}) FROM {history} p WHERE p.{person} = %(emp)s "
+        f"AND p.{effective} <= d.WorkDay) "
+        f"LEFT JOIN [Karkerd] k ON k.[Emp_No] = %(emp)s AND k.[BranchCode] = {site} "
+        f"AND k.[Year] = d.WorkDay / 10000 AND k.[Month] = d.WorkDay / 100 - (d.WorkDay / 10000) * 100 "
+        f"LEFT JOIN [Groups] g ON g.[BranchCode] = {site} "
+        f"AND g.[Grp_No] = COALESCE(h.{group}, k.[Grp_No]) {shift_join}",
+        params,
+    )
+    by_day = defaultdict(list)
+    for row in cur.fetchall():
+        by_day[row["WorkDay"]].append(row)
+
+    amounts, checks = {}, {}
+    for day, rows in by_day.items():
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        if row["HistoryGroup"] is None and row["MonthGroup"] is None:
+            # Employee is a snapshot, never proof of a historical or future group.
+            from app.services.monthly_attendance_service import _today_jalali_int
+
+            if day != _today_jalali_int():
+                continue
+            try:
+                cur.execute(
+                    f"SELECT g.[Kasr_EsthType] AS [Policy], g.[Kasr_Esth] AS FixedTime "
+                    f"FROM {n.employee_table} e JOIN [Groups] g ON g.[Grp_No] = e.[Grp_No] "
+                    f"AND g.[BranchCode] = e.[BranchCode] WHERE e.{n.employee_emp_no} = %(emp)s "
+                    f"AND e.[BranchCode] = %(branch)s",
+                    {"emp": emp, "branch": row["SiteCode"]},
+                )
+                current = list(cur.fetchall())
+            except (pymssql.Error, RuntimeError):
+                continue
+            if len(current) != 1:
+                continue
+            row = {**row, **current[0]}
+        amount = _group_minutes(row)
+        if amount:
+            amounts[day] = amount
+        if row["DayCount"] and row["MonthTime"]:
+            checks[day] = (row["SiteCode"], row["DayCount"], _hhmm(row["MonthTime"], monthly=True))
+    return amounts, checks
+
+
+def check_month(days, checks):
+    """Compare only complete, comparable months. Never allocate a monthly total."""
+    if not checks:
+        return
+    marks = []
+    evidence = set()
+    for day in days:
+        mark = day["daily_absence"]
+        if not mark or mark["code"] != 57 or day["is_holiday"]:
+            continue
+        date = int(day["date"].replace("/", ""))
+        if date not in checks or not mark.get("minutes"):
+            return
+        evidence.add(checks[date])
+        marks.append(mark)
+    if len(evidence) == 1:
+        _, count, total = evidence.pop()
+        if total and count == len(marks) and sum(m["minutes"] for m in marks) != total:
+            for mark in marks:
+                mark.pop("minutes", None)
 
 
 def fetch_overlay_sync(
@@ -467,10 +537,10 @@ def fetch_overlay_sync(
                         "title": _clean_title(r.get("Title")),
                         "kind": _kind_for_card_type(r.get("CardType")),
                     }
-            minutes = {}
+            minutes, checks = {}, {}
             if any(int(r["CardNo"]) == 57 for r in daily_rows):
                 try:
-                    minutes = _daily_minutes(cur, n, emp_no, from_date, to_date, branch_value)
+                    minutes, checks = _daily_minutes(cur, n, emp_no, from_date, to_date, branch_value, daily_rows)
                 except (pymssql.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError):
                     # A site without optional columns still gets the original report.
                     minutes = {}
@@ -493,6 +563,7 @@ def fetch_overlay_sync(
         "punch_status": punch_status,
         **({} if calendar_only else {"previous_day": previous_day, "ambiguous": ambiguous}),
         "daily": daily,
+        **({"daily_checks": checks} if checks else {}),
         **({"daily_minutes": minutes} if minutes else {}),
         "cards": cards,
         "work_calendar": work_calendar,

@@ -525,7 +525,7 @@ async def get_monthly_attendance(
                 title = overlay.get("cards", {}).get(daily_code, {}).get("title") or ""
                 if any("غیبت" in name.replace("ي", "ی").replace("ـ", "") for name in (title, daily_mark["label"])):
                     daily_mark["is_absence"] = True
-                elif daily_code == 57 and (amount := overlay.get("daily_minutes", {}).get(date_int)):
+                elif daily_code == 57 and not overlay.get("work_calendar", {}).get(date_int) and (amount := overlay.get("daily_minutes", {}).get(date_int)):
                     daily_mark["minutes"] = amount
 
         # وضعیت روز:
@@ -564,4 +564,5 @@ async def get_monthly_attendance(
             }
         )
 
+    kara_attendance_overlay.check_month(days_out, (overlay or {}).get("daily_checks"))
     return {"year": year, "month": month, "max_transits_in_month": max_transits, "days": days_out}
