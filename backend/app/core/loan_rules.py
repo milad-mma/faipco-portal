@@ -246,10 +246,8 @@ _MONTH_NAMES = ("فروردین", "اردیبهشت", "خرداد", "تیر", "�
 
 def _to_int(value) -> int | None:
     """«۲۰,۰۰۰,۰۰۰» یا «20000000» → 20000000؛ غیرعددی → None."""
-    from app.core.family_rules import to_english_digits
-
-    text = to_english_digits(value).replace(",", "").replace("٬", "").replace("،", "").strip()
-    return int(text) if text.isdigit() else None
+    from app.core.payroll_loans import money
+    return money(value)
 
 
 def payslip_month(fields: list[dict]) -> str | None:
@@ -271,7 +269,7 @@ def payslip_month(fields: list[dict]) -> str | None:
             if m and 1 <= m <= 12:
                 month = m
             else:
-                month = next((i for i, n in enumerate(_MONTH_NAMES, start=1) if n in value), None)
+                month = next((i for i, n in enumerate(_MONTH_NAMES, start=1) if value in (n, n + " ماه", n + "ماه")), None)
     return f"{year:04d}/{month:02d}" if year and month else None
 
 

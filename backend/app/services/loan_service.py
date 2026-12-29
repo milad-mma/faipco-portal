@@ -1479,7 +1479,10 @@ class LoanService:
             raise LoanError("اقساط این درخواست قابل تغییر نیست")
         inst = next(i for i in req.installments if i.id == installment_id)
         actor = await self._actor(user)
+        from app.services.payroll_matching import preserve_manual
+        await preserve_manual(self.db,req.id,inst.id)
         inst.paid_at = None if inst.paid_at else _now()
+        inst.manual_override = True
         inst.paid_source = None  # تیک/لغو دستی مالی
         self._event(
             req, "installment_paid" if inst.paid_at else "installment_unpaid", actor, user.id, f"قسط {inst.seq} ({inst.due_month})"
@@ -1501,70 +1504,11 @@ class LoanService:
             req.settled_at = None
             self._event(req, "unsettled", actor, user_id, "یک قسط پرداخت‌نشده شد؛ وام دوباره باز است")
 
-    async def apply_payslips(self, notice_id: int, notice_title: str, receipts: dict[int, list[dict]]) -> int:
-        """
-        تیک خودکار اقساط از روی فیش حقوقی (Migration 108). receipts: {employee_id: fields فیش}.
-        برای هر وام «در حال بازپرداخت» پرسنل: اولین قسط پرداخت‌نشده (که موعدش تا ماه فیش رسیده) اگر مبلغش در بخش
-        «وام» فیش کسر شده باشد (و اگر فیش «مانده» دارد، مانده‌اش با مانده‌ی پرتال بعد از همین قسط برابر باشد)
-        «پرداخت شد» می‌شود. هر وام از هر فیش‌ماه حداکثر یک قسط (بارگذاری دوباره‌ی فیش همان
-        ماه دوباره تیک نمی‌زند). اگر «عنوان وام در فیش» سایت تنظیم شده باشد، فقط ردیف‌های همان وام بررسی می‌شوند.
-        خروجی: تعداد اقساط تیک‌خورده.
-        """
-        if not receipts:
-            return 0
-        request_ids = (
-            await self.db.execute(
-                select(LoanRequest.id)
-                .where(LoanRequest.employee_id.in_(list(receipts)), LoanRequest.status == R.STATUS_ACTIVE)
-                .order_by(LoanRequest.paid_at, LoanRequest.id)
-            )
-        ).scalars().all()
-        if not request_ids:
-            return 0
-        titles: dict[int, str | None] = {}
-        used: dict[int, set[int]] = {}  # employee_id → اندیس ردیف‌های وام فیش که به قسطی نسبت داده شده‌اند
-        marked = 0
-        actor = "فیش حقوقی"
-        for rid in request_ids:
-            req = await self._load_request(rid, lock=True)
-            if req.status != R.STATUS_ACTIVE:
-                continue
-            fields = receipts.get(req.employee_id) or []
-            month = R.payslip_month(fields)
-            source = f"payslip:{month}" if month else f"payslip-notice:{notice_id}"
-            if any(i.paid_source == source for i in req.installments):
-                continue
-            pending = sorted((i for i in req.installments if not i.paid_at), key=lambda i: i.seq)
-            if not pending or (month and pending[0].due_month > month):
-                continue
-            inst = pending[0]
-            if req.site_id not in titles:
-                settings = await self.site_settings(req.site_id)
-                titles[req.site_id] = (settings.payslip_loan_title or "").strip() if settings else ""
-            title = titles[req.site_id]
-            taken = used.setdefault(req.employee_id, set())
-            remaining_after = sum(i.amount for i in pending) - inst.amount
-            match = R.match_payslip_row(R.payslip_loans(fields), taken, inst.amount, remaining_after, title)
-            if match is None:
-                continue
-            taken.add(match)
-            inst.paid_at = _now()
-            inst.paid_source = source
-            self._event(
-                req,
-                "installment_paid",
-                actor,
-                None,
-                f"قسط {inst.seq} ({inst.due_month}) از روی فیش حقوقی «{notice_title}»" + (f" ماه {month}" if month else ""),
-            )
-            self._sync_settled(req, actor, None)
-            marked += 1
-        await self._commit()
-        return marked
-
     async def finance_settle(self, req: LoanRequest, user: User, note) -> dict:
         if req.status != R.STATUS_ACTIVE:
             raise LoanError("فقط وام در حال بازپرداخت قابل تسویه است")
+        from app.services.payroll_matching import preserve_manual
+        await preserve_manual(self.db,req.id)
         now = _now()
         for inst in req.installments:
             if not inst.paid_at:

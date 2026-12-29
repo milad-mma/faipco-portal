@@ -328,6 +328,11 @@ def parse_salary_receipt_items_xlsx(file_bytes: bytes) -> list[ParsedReceiptItem
         )
 
         # عنوان گزارش برای همه‌ی بلوک‌ها یکسان است
+        from app.core.payroll_loans import excel_table
+        try:
+            loan_table = excel_table(ws, data_start_row, block_end, ranges)
+        except Exception:
+            loan_table = ([None], [])
         items.append(
             ParsedReceiptItem(
                 code=code,
@@ -335,6 +340,7 @@ def parse_salary_receipt_items_xlsx(file_bytes: bytes) -> list[ParsedReceiptItem
                 header_rows=header_rows,
                 sections=sections,
                 footer_rows=footer_rows,
+                loan_table=loan_table,
             )
         )
 

@@ -38,7 +38,7 @@ import { monoFontSx } from "../theme";
 import NoteDialog from "./NoteDialog";
 import { useAuth, useReadScope } from "../context/AuthContext";
 import { cacheGeneration } from "../api/swrCache";
-import { deleteNotice } from "../api/notices";
+import { deleteNotice, payrollImpact } from "../api/notices";
 import NoticeReadersDialog from "./NoticeReadersDialog";
 import NoticeAttachments from "./NoticeAttachments";
 import LinkifiedText from "./LinkifiedText";
@@ -255,6 +255,16 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
   const active = useRef(null);
   const deleting = useRef(false);
   const [candidate, setCandidate] = useState(null);
+  const [impact, setImpact] = useState(null);
+  useLayoutEffect(() => {
+    setImpact(null);
+    if (candidate?.notice_type !== "payroll") return () => {};
+    const c = new AbortController();
+    payrollImpact(candidate.id, siteId, c.signal).then(x => {
+      if (!c.signal.aborted) setImpact(x);
+    }).catch(() => { if (!c.signal.aborted) setImpact({failed:true}); });
+    return () => c.abort();
+  }, [candidate, siteId]);
   const [readerList, setReaderList] = useState(null); // اطلاعیه‌ای که دیالوگ خوانندگانش باز است
   const [bodyNotice, setBodyNotice] = useState(null); // اطلاعیه‌ای که دیالوگ متن کاملش باز است
   const [targetsNotice, setTargetsNotice] = useState(null); // اطلاعیه‌ای که دیالوگ فهرست کامل مقصدهایش باز است
@@ -294,6 +304,7 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
   const selected = items.find(n => n.id === readerList?.id);
 
   async function confirmDelete() {
+    if (candidate?.notice_type === "payroll" && (!impact || impact.failed)) return;
     if (deleting.current || !allowDelete || !candidate || !valid(candidate)) return;
     deleting.current = true;
     setDeletingId(candidate.id);
@@ -310,8 +321,8 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
   }
 
   const dialogs = <>
-    {candidate && <NoteDialog open hideNote title="حذف اطلاعیه" confirmLabel="حذف اطلاعیه"
-      warning={`اطلاعیه «${candidate.title}» از پنل همهٔ دریافت‌کنندگان در تمام سایت‌ها حذف می‌شود. پیوست‌ها برای همیشه پاک می‌شوند و آمار بازدید باقی می‌ماند. ادامه می‌دهید؟`}
+    {candidate && <NoteDialog open hideNote confirmDisabled={candidate.notice_type === "payroll" && (!impact || !!impact.failed)} title="حذف اطلاعیه" confirmLabel="حذف اطلاعیه"
+      warning={`${candidate.notice_type === "payroll" ? (!impact ? "در حال بررسی اثر مالی… " : impact.failed ? "بررسی مالی انجام نشد. برای تلاش دوباره پنجره را ببندید. " : `برگشت ${impact.count} پرداخت خودکار، بازگشایی ${impact.reopen} وام و حفظ ${impact.manual} تصمیم دستی. `) : ""}اطلاعیه «${candidate.title}» از پنل همهٔ دریافت‌کنندگان در تمام سایت‌ها حذف می‌شود. پیوست‌ها برای همیشه پاک می‌شوند و آمار بازدید باقی می‌ماند. ادامه می‌دهید؟`}
       onClose={() => setCandidate(null)} onConfirm={confirmDelete} />}
     {selected && <NoticeReadersDialog key={selected.id + ":" + Boolean(readerList.unread)}
       noticeId={selected.id} unread={Boolean(readerList.unread)} siteId={siteId}

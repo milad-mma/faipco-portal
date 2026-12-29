@@ -18,6 +18,7 @@
 (که در Endpoint چک می‌شود) برای ارسال به هر پرسنلی که در فایل باشد کافی است،
 چون مخاطبان از روی داده تعیین می‌شوند نه انتخاب دستی Site/Department.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -45,6 +46,7 @@ _XLSX_EXTENSIONS = (".xlsx", ".xlsm")  # پسوندهایی که با Parser ا�
 
 logger = logging.getLogger(__name__)
 
+
 def parse_payroll_file(filename: str, file_bytes: bytes) -> list[ParsedReceiptItem]:
     """
     ورودی: نام و بایت‌های فایل. Parser را بر اساس پسوند انتخاب می‌کند (پسوند ناشناخته = XML).
@@ -59,16 +61,23 @@ def parse_payroll_file(filename: str, file_bytes: bytes) -> list[ParsedReceiptIt
 @dataclass
 class PayrollNoticeResult:
     """نتیجه‌ی ساخت اطلاعیه فیش: اطلاعیه، تعداد پرسنل منطبق، کدهای پیدانشده و تعداد ردیف‌های بدون کد."""
+
     notice: Notice
     matched_employee_count: int
     missing_codes: list[str] = field(default_factory=list)  # کدهای موجود در فایل که پرسنلی با آن‌ها پیدا نشد
     invalid_row_count: int = 0  # ردیف‌هایی که اصلاً کد پرسنلی نداشتند
-    out_of_scope_codes: list[str] = field(default_factory=list)  # کدهایی که فقط در سایت‌های غیرمجاز فرستنده پرسنل دارند
+    out_of_scope_codes: list[str] = field(
+        default_factory=list
+    )  # کدهایی که فقط در سایت‌های غیرمجاز فرستنده پرسنل دارند
+    loan_review: int = 0
+    loan_duplicates: int = 0
+    loan_failed: bool = False
     loan_installments_paid: int = 0  # اقساط وامی که از روی همین فیش خودکار «پرداخت شد» شدند
 
 
 class PayrollNoticeService:
     """ساخت اطلاعیه‌ی فیش حقوقی از روی فایل و واکشی فیش خودِ پرسنل."""
+
     def __init__(self, db: AsyncSession):
         """ورودی: Session دیتابیس async."""
         self.db = db
@@ -110,6 +119,7 @@ class PayrollNoticeService:
                     out_of_scope.add(emp.personnel_code)
                     continue
                 code_to_employees.setdefault(emp.personnel_code, []).append(emp)
+        ambiguous_codes = out_of_scope.copy()
         out_of_scope -= set(code_to_employees)  # کدی که در سایت مجاز هم پرسنل دارد «خارج از محدوده» نیست
 
         # ساخت اطلاعیه منتشرشده از نوع payroll
@@ -143,7 +153,16 @@ class PayrollNoticeService:
             for employee in employees:
                 employee_receipt_data[employee.id] = (item.code, item.fields)
 
+        from app.core.payroll_loans import project
+        from collections import Counter
+
+        counts = Counter(i.code for i in items)
+        projections = {i.code: project(i) for i in items if i.code in code_to_employees}
+        sites = {e.id: e.site_id for group in code_to_employees.values() for e in group}
         for employee_id, (code, fields) in employee_receipt_data.items():
+            data = projections[code]
+            if counts[code] != 1 or len(code_to_employees[code]) != 1 or code in ambiguous_codes:
+                data = dict(data, state="scope")
             # NoticeTarget مستقیماً با notice_id به Session اضافه می‌شود (نه notice.targets.append)
             # چون دسترسی به Relationship بارگذاری‌نشده در AsyncSession باعث MissingGreenlet می‌شود.
             self.db.add(
@@ -154,32 +173,38 @@ class PayrollNoticeService:
                     notice_id=notice.id,
                     employee_id=employee_id,
                     source_personnel_code=code,
+                    loan_site=sites[employee_id],
+                    loan_data=json.dumps(data),
+                    loan_month=data["month"],
+                    loan_result="empty" if data["state"] == "empty" else "pending",
                     fields_json=json.dumps(fields, ensure_ascii=False),
                     created_at=now,
                 )
             )
 
         from app.services.push_dispatch import enqueue_notice_push
+
         await enqueue_notice_push(self.db, notice)
         await self.db.commit()
 
-        # وام: تیک خودکار اقساطی که در این فیش کسر شده‌اند (Migration 108). خطای این بخش ارسال فیش را خراب نمی‌کند.
-        loan_installments_paid = 0
-        # Session جدا: خطا/rollback آن روی اطلاعیه‌ی ثبت‌شده و پاسخ همین درخواست اثر نمی‌گذارد
+        loan_installments_paid = review = duplicates = 0
+        failed = False
         try:
             from app.db.session import AsyncSessionLocal
-            from app.services.loan_service import LoanService
+            from app.services.payroll_matching import process
 
             async with AsyncSessionLocal() as loan_db:
-                loan_installments_paid = await LoanService(loan_db).apply_payslips(
-                    notice.id, title, {eid: fields for eid, (_code, fields) in employee_receipt_data.items()}
-                )
-        except Exception:  # noqa: BLE001
+                loan_installments_paid, review, duplicates = await process(loan_db, notice.id)
+        except Exception:
+            failed = True
             logger.exception("تطبیق اقساط وام با فیش حقوقی ناموفق بود")
 
         return PayrollNoticeResult(
             notice=notice,
             loan_installments_paid=loan_installments_paid,
+            loan_review=review,
+            loan_duplicates=duplicates,
+            loan_failed=failed,
             matched_employee_count=len(employee_receipt_data),
             missing_codes=sorted(set(missing_codes)),
             invalid_row_count=invalid_row_count,

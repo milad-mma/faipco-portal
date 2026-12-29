@@ -38,6 +38,7 @@ from app.api.v1.endpoints import (
     leave_requests,
     leave_requests_admin,
     loans,
+    payroll_reconciliation,
     login_security,
     mapping_suggestions,
     mobile,
@@ -100,6 +101,7 @@ api_router.include_router(leave_requests.router, prefix="/leave-requests", tags=
 api_router.include_router(leave_requests_admin.router, prefix="/leave-requests", tags=["leave-requests"])
 # وام: پرسنل، کارتابل تأیید و مدیریت (مقررات/مالی) زیر /loans
 api_router.include_router(loans.router, prefix="/loans", tags=["loans"])
+api_router.include_router(payroll_reconciliation.router, prefix="/loans", tags=["loans"])
 # مساعده: پرسنل، کارتابل تأیید (گروهی) و مدیریت (تنظیمات/مالی) زیر /advances
 api_router.include_router(certificates.router, prefix="/certificates", tags=["certificates"])
 api_router.include_router(advances.router, prefix="/advances", tags=["advances"])

@@ -1,5 +1,5 @@
 {
-  "count": 622,
+  "count": 625,
   "routes": [
     "DELETE /api/v1/attendance/logs/{log_id}",
     "DELETE /api/v1/auth/me/sessions/{session_id}",
@@ -213,6 +213,7 @@
     "GET /api/v1/loans/admin/sites",
     "GET /api/v1/loans/admin/sites/{site_id}/employees",
     "GET /api/v1/loans/admin/sites/{site_id}/notification-templates",
+    "GET /api/v1/loans/admin/sites/{site_id}/payroll-review",
     "GET /api/v1/loans/admin/sites/{site_id}/policies",
     "GET /api/v1/loans/admin/sites/{site_id}/requests",
     "GET /api/v1/loans/admin/sites/{site_id}/service-overrides",
@@ -258,6 +259,7 @@
     "GET /api/v1/notices/{notice_id:int}",
     "GET /api/v1/notices/{notice_id}/attendance-card/mine",
     "GET /api/v1/notices/{notice_id}/attendance-card/mine/print-data",
+    "GET /api/v1/notices/{notice_id}/payroll-impact",
     "GET /api/v1/notices/{notice_id}/payroll/mine",
     "GET /api/v1/notices/{notice_id}/payroll/mine/print-data",
     "GET /api/v1/notices/{notice_id}/readers",
@@ -447,6 +449,7 @@
     "POST /api/v1/loans/admin/requests/{request_id}/reject",
     "POST /api/v1/loans/admin/requests/{request_id}/settle",
     "POST /api/v1/loans/admin/sites/{site_id}/manual",
+    "POST /api/v1/loans/admin/sites/{site_id}/payroll-review/{receipt_id}",
     "POST /api/v1/loans/admin/sites/{site_id}/policies",
     "POST /api/v1/loans/admin/sites/{site_id}/reassign-approvers",
     "POST /api/v1/loans/{request_id}/cancel",

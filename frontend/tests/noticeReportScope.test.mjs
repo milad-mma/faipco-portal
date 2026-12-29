@@ -14,7 +14,7 @@ const data = (id, sender_id=1) => ({total:31, items:[{id, title:"N"+id, sender_i
 
 // Run the actual table's keyed scope and page with isolated hook slots.
 // Test transports deliberately ignore abort to exercise the late-result guard.
-function mount({mobile=false, showSender=false, remove=async()=>{}}={}) {
+function mount({mobile=false, showSender=false, impact, remove=async()=>{}}={}) {
   let index, effects, scopeKey, pageKey;
   const slots = [];
   const hooks = {
@@ -38,7 +38,7 @@ function mount({mobile=false, showSender=false, remove=async()=>{}}={}) {
     "@mui/material":new Proxy({useTheme:()=>({breakpoints:{down:()=>""}}),useMediaQuery:()=>mobile},
       {get:(obj,key)=>obj[key]??key}),
     "../context/AuthContext":{useAuth:()=>({user:{id:1}}),useReadScope:()=>1},
-    "../api/swrCache":{cacheGeneration:()=>1}, "../api/notices":{deleteNotice:remove}
+    "../api/swrCache":{cacheGeneration:()=>1}, "../api/notices":{deleteNotice:remove,payrollImpact:impact}
   };
   new Function("module","require",code)(mod, k=>imports[k]??k);
   function reset(start) { for(const slot of slots.splice(start)) slot?.cleanup?.(); }
@@ -178,4 +178,26 @@ test("mobile retains cards without desktop column constraints",async()=>{
   const view=render(1,read);
   assert.equal(view("SentNoticeCard").length,1);
   assert.equal(view("colgroup").length,0);
+});
+
+for (const mobile of [false,true]) test("payroll reversal shows counts before confirmation, mobile="+mobile,async()=>{
+  const writes=[];
+  const render=mount({mobile,impact:async()=>({count:62,reopen:3,manual:2}),remove:async(...a)=>writes.push(a)});
+  const fetch=async()=>({total:1,items:[{...data(7).items[0],notice_type:"payroll"}]});
+  render(1,fetch);await tick();
+  const nodes=render(1,fetch);
+  if(mobile){
+    const card=nodes("SentNoticeCard")[0];
+    card.onDelete(card.notice);
+  }else nodes("IconButton",p=>p.color==="error")[0].onClick();
+  const pending=render(1,fetch)("./NoteDialog")[0];
+  assert.equal(pending.confirmDisabled,true);
+  await pending.onConfirm();
+  assert.equal(writes.length,0);
+  await tick();
+  const dialog=render(1,fetch)("./NoteDialog")[0];
+  assert.equal(dialog.confirmDisabled,false);
+  assert.match(dialog.warning,/62.*3.*2/);
+  await dialog.onConfirm();
+  assert.deepEqual(writes,[[7,1]]);
 });

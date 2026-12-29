@@ -190,3 +190,8 @@ export async function fetchReceivedNotice(id, signal) {
   }
   return data;
 }
+
+export async function payrollImpact(id, siteId, signal) {
+  const { data } = await apiClient.get(`/notices/${id}/payroll-impact`, { params: { site_id: siteId }, signal });
+  return data;
+}

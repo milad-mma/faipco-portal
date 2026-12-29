@@ -164,6 +164,8 @@ class LoanInstallment(Base):
     due_month: Mapped[str] = mapped_column(String(7), nullable=False)  # YYYY/MM
     amount: Mapped[int] = mapped_column(BigInteger, nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    manual_override: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # receipt:<id> identifies the exact receipt. Older sources remain historical.
     # منبع پرداخت: "payslip:YYYY/MM" یا "payslip-notice:ID" (Migration 108)؛ خالی = تیک دستی مالی
     paid_source: Mapped[str | None] = mapped_column(String(50), nullable=True)
 

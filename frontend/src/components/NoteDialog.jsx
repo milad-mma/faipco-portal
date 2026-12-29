@@ -19,6 +19,7 @@ export default function NoteDialog({
   open,
   title,
   confirmLabel,
+  confirmDisabled = false,
   maxLength = 2000,
   required,
   warning,
@@ -117,7 +118,7 @@ export default function NoteDialog({
             <Button
               variant="contained"
               onClick={confirm}
-              disabled={saving || (required && !note.trim())}
+              disabled={saving || confirmDisabled || (required && !note.trim())}
             >
               {confirmLabel}
             </Button>

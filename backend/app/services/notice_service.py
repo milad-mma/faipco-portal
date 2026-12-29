@@ -718,6 +718,9 @@ class NoticeService:
         await self._check_report_site(notice_id, current_user, report_site_id)
         if notice.is_deleted:
             return notice  # از قبل حذف شده — اجرای دوباره بی‌اثر است
+        if getattr(notice, "notice_type", None) == NoticeType.payroll:
+            from app.services.payroll_matching import reverse
+            await reverse(self.db,notice,current_user)
         notice.is_deleted = True
         notice.deleted_at = datetime.now(timezone.utc)
         # Retain the report and read receipts. All attachments, including published

@@ -170,3 +170,19 @@ export async function fetchLoanInboxHistory(kind, { q, page = 1, pageSize = 10 }
   });
   return data;
 }
+
+export async function payrollReview(site, params, signal) {
+  const { data } = await apiClient.get(`/loans/admin/sites/${site}/payroll-review`, {
+    params, signal, responseType: params.export ? "blob" : "json", timeout: 120000,
+  });
+  return data;
+}
+
+export async function reviewReceipt(site, id, token, original, signal) {
+  const form = new FormData();
+  if (token) form.append("token", token);
+  if (original) form.append("original", original);
+  const { data } = await apiClient.post(`/loans/admin/sites/${site}/payroll-review/${id}`, form,
+    { signal, timeout: 120000, headers: { "Content-Type": "multipart/form-data" } });
+  return data;
+}

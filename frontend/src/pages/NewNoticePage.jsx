@@ -425,9 +425,9 @@ export default function NewNoticePage() {
         file: payrollForm.file,
       });
       setPayrollResult(uploadResult);
-      const loanPaid = uploadResult.loan_installments_paid
-        ? ` — ${uploadResult.loan_installments_paid} قسط وام از روی همین فیش «پرداخت شد» ثبت شد`
-        : "";
+      const loanPaid = uploadResult.loan_failed
+        ? " — بررسی اقساط ناموفق بود. از مدیریت وام پیگیری کنید."
+        : ` — اقساط ثبت‌شده: ${uploadResult.loan_installments_paid ?? 0}، فیش تکراری: ${uploadResult.loan_duplicates ?? 0}، نیازمند بررسی مالی: ${uploadResult.loan_review ?? 0}`;
       const message = `اطلاعیه فیش حقوقی ارسال شد. تعداد پرسنل منطبق (دریافت‌کننده): ${uploadResult.matched_employee_count}${loanPaid}`;
       setResult({ success: true, message });
     } catch (err) {

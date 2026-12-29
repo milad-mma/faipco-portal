@@ -86,6 +86,7 @@ class ParsedReceiptItem:
     header_rows: list[dict] = field(default_factory=list)  # مشخصات فیش (نام، کد، مرکز هزینه، سال، ماه)
     sections: list[ReceiptSection] = field(default_factory=list)  # ستون‌های نامدار (وام/کسور/مزایا/سایر)
     footer_rows: list[dict] = field(default_factory=list)  # جمع‌بندی‌های پایین فیش؛ هر ردیف می‌تواند "column" داشته باشد (زیر کدام یک از ۴ ستون اصلی قرار می‌گیرد)
+    loan_table: tuple | None = field(default=None, repr=False, compare=False)
 
     @property
     def default_rows(self) -> list[dict]:

@@ -159,6 +159,9 @@ class PayrollNoticeResultOut(BaseModel):
     missing_codes: list[str]
     invalid_row_count: int
     out_of_scope_codes: list[str] = []  # کدهایی که فقط در سایت‌های خارج از مجوز فرستنده پرسنل دارند (ارسال نشد)
+    loan_review: int = 0
+    loan_duplicates: int = 0
+    loan_failed: bool = False
     loan_installments_paid: int = 0  # اقساط وامی که از روی این فیش خودکار «پرداخت شد» شدند
 
 

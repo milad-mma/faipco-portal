@@ -1,3 +1,4 @@
+import PayrollReview from "../components/loans/PayrollReview";
 /**
  * مدیریت وام (مسیر /loans/admin؛ docs/loans.md). تب‌ها بر اساس دسترسی کاربر در سایت انتخابی:
  * - «صف و پرداخت» (loans.finance): صف نوبت، خارج از نوبت، پرداخت و تعیین اقساط، ثبت دستی نوبت‌های قبلی،
@@ -1072,15 +1073,12 @@ function SettingsTab({ site, onSaved }) {
   const [hr, setHr] = useState(
     site.hr_employee_id ? { id: site.hr_employee_id, label: site.hr } : null,
   );
-  const [payslipTitle, setPayslipTitle] = useState(
-    site.payslip_loan_title || "",
-  );
   const [allowSubstitute, setAllowSubstitute] = useState(!!site.allow_kara_substitute);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     setEnabled(site.is_enabled);
-    setPayslipTitle(site.payslip_loan_title || "");
+
     setAllowSubstitute(!!site.allow_kara_substitute);
     setManager(
       site.site_manager_employee_id
@@ -1099,7 +1097,7 @@ function SettingsTab({ site, onSaved }) {
         is_enabled: enabled,
         site_manager_employee_id: manager?.id ?? null,
         hr_employee_id: hr?.id ?? null,
-        payslip_loan_title: payslipTitle.trim() || null,
+        payslip_loan_title: site.payslip_loan_title || null,
         allow_kara_substitute: allowSubstitute,
       });
       onSaved(res);
@@ -1139,13 +1137,6 @@ function SettingsTab({ site, onSaved }) {
             «واحد مالی» = دارندگان مجوز loans.finance این سایت.
           </Typography>
           <SubstituteSwitch checked={allowSubstitute} onChange={setAllowSubstitute} />
-          <TextField
-            label="نام وام در فیش حقوقی (اختیاری)"
-            value={payslipTitle}
-            onChange={(e) => setPayslipTitle(e.target.value)}
-            placeholder="مثلاً: وام کارخانه"
-            helperText="با بارگذاری فیش حقوقی، قسطی که در بخش «وام» فیش کسر شده خودکار «پرداخت شد» می‌شود. اگر پر شود فقط ردیف وامی که نامش شامل این متن است بررسی می‌شود (تا قسط وام بانکی هم‌مبلغ اشتباه گرفته نشود)."
-          />
           {error && <Alert severity="error">{error}</Alert>}
           <Button
             variant="contained"
@@ -1337,6 +1328,7 @@ export default function LoansAdminPage() {
       site.can_policy && { key: "policy", label: "مقررات" },
       site.can_policy && { key: "settings", label: "تنظیمات سایت" },
       site.can_policy && { key: "notify", label: "متن اعلان‌ها" },
+      site.can_finance && { key: "payroll", label: "تطبیق اقساط" },
       site.can_finance && { key: "service", label: "اصلاح سابقه" },
     ].filter(Boolean);
   }, [site]);
@@ -1419,6 +1411,7 @@ export default function LoansAdminPage() {
               }}
             />
           )}
+          {activeTab === "payroll" && site.can_finance && <PayrollReview key={site.site_id} site={site.site_id} />}
           {activeTab === "service" && (
             <ServiceTab siteId={site.site_id} toast={toast} />
           )}

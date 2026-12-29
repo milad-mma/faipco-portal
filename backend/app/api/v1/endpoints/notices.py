@@ -588,6 +588,7 @@ async def create_payroll_notice(
 
     return PayrollNoticeResultOut(
         notice_id=result.notice.id,
+        loan_review=result.loan_review, loan_duplicates=result.loan_duplicates, loan_failed=result.loan_failed,
         loan_installments_paid=result.loan_installments_paid,
         matched_employee_count=result.matched_employee_count,
         missing_codes=result.missing_codes,
@@ -821,3 +822,23 @@ async def received_notice(notice_id: int, db: AsyncSession = Depends(get_db),
         if item is not None:
             return item
     raise HTTPException(status_code=404, detail="این اطلاعیه دیگر در دسترس نیست.")
+
+@router.get("/{notice_id}/payroll-impact")
+async def payroll_impact(notice_id:int, site_id:int|None=None, db:AsyncSession=Depends(get_db), current_user:User=Depends(get_current_user)):
+    from app.models.payroll_receipt import PayrollMatch, PayrollReceipt
+    from app.models.loan import LoanRequest
+    from app.core.loan_rules import STATUS_SETTLED
+    notice=await db.get(Notice,notice_id)
+    if not notice or notice.notice_type!=NoticeType.payroll or notice.is_deleted:
+        raise HTTPException(404,"فیش فعال یافت نشد")
+    if not current_user.is_superuser and notice.sender_id!=current_user.id:
+        raise HTTPException(403,"دسترسی ندارید")
+    try:
+        await NoticeService(db)._check_report_site(notice_id,current_user,site_id)
+    except NoticePermissionError as exc:
+        raise HTTPException(403,str(exc)) from exc
+    rows=(await db.execute(select(PayrollMatch.manual,LoanRequest.status).join(
+        PayrollReceipt,PayrollMatch.receipt_id==PayrollReceipt.id).join(LoanRequest,PayrollMatch.request_id==LoanRequest.id)
+        .where(PayrollReceipt.notice_id==notice_id,PayrollMatch.reversed_at.is_(None)))).all()
+    return dict(count=sum(not m for m,s in rows),reopen=sum(not m and s==STATUS_SETTLED for m,s in rows),
+                manual=sum(m for m,s in rows))
