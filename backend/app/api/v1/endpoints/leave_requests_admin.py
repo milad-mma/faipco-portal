@@ -641,18 +641,18 @@ async def export_leave_requests(
 async def admin_delete_request(
     site_id: int,
     request_id: int,
-    expected_stamp: str | None = Header(None,alias="X-Leave-Stamp"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    حذف درخواست با رسید معتبر و حفظ سوابق دستی.
+    حذف مدیریتی یک درخواست در هر مرحله‌ای (برخلاف حذف پرسنلی که فقط درخواست خودِ فرد و
+    قبل از تصمیم‌گیری است)؛ ردیف‌های وابسته در WF_Reviews و جدول‌های فرزند هم حذف می‌شوند.
     مجوز: leave_requests.manage. 400 اگر درخواست پیدا نشود.
     """
     await require_site_permission(db, current_user, site_id, "leave_requests.manage")
     try:
         await LeaveRequestService(db).admin_delete_request(
-            site_id, request_id,user=current_user,expected=expected_stamp, include_unknown=await _has_global_leave_access(db, current_user)
+            site_id, request_id, include_unknown=await _has_global_leave_access(db, current_user)
         )
     except LeaveRequestError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -667,7 +667,7 @@ async def admin_update_request(
     current_user: User = Depends(get_current_user),
 ):
     """
-    ویرایش مدیریتی و رفع مغایرت با ثبت دلیل و کنترل رسید کارکرد.
+    ویرایش مدیریتی فیلدهای یک درخواست (وضعیت نهایی، تاریخ/ساعت، نوع، نظر تأییدکننده، توضیحات).
     مجوز: leave_requests.manage. 400 برای خطای منطقی سرویس.
     """
     await require_site_permission(db, current_user, site_id, "leave_requests.manage")
@@ -675,7 +675,7 @@ async def admin_update_request(
     # (is_final_approved=None یعنی برگرداندن به «در حال بررسی») و نباید فیلتر شود
     try:
         await LeaveRequestService(db).admin_update_request(
-            site_id, request_id, payload.model_dump(exclude_unset=True),user=current_user,
+            site_id, request_id, payload.model_dump(exclude_unset=True),
             include_unknown=await _has_global_leave_access(db, current_user),
         )
     except LeaveRequestError as e:
@@ -716,16 +716,3 @@ async def put_leave_notification_templates(
         return await notification_templates.save_templates(db, "leave", site_id, payload.texts)
     except notification_templates.TemplateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-
-
-@router.get("/sites/{site_id}/requests/{request_id}/inspection")
-async def inspect_leave_request(site_id:int,request_id:int,db:AsyncSession=Depends(get_db),
-                                current_user:User=Depends(get_current_user)):
-    from app.services.leave_admin import inspect_request
-    await require_site_permission(db,current_user,site_id,"leave_requests.manage")
-    try:
-        return await inspect_request(LeaveRequestService(db),site_id,request_id)
-    except LeaveRequestError as exc:
-        raise HTTPException(400,str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(503,"بررسی کارکرد ممکن نشد. هیچ تغییری ثبت نشد.") from exc

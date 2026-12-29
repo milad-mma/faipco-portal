@@ -1,12 +1,9 @@
-import EventBusyOutlinedIcon from "@mui/icons-material/EventBusyOutlined";
-import {Dialog,DialogTitle,DialogContent,DialogActions,Button} from "@mui/material";
-import AttendanceMarks from "../components/AttendanceMarks";
 import { useReadScope } from "../context/AuthContext";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Grid, CircularProgress, Typography } from "@mui/material";
 import GroupsIcon from "@mui/icons-material/Groups";
 import HubCard from "../components/HubCard";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import JalaliMonthYearFilter from "../components/JalaliMonthYearFilter";
 import BackLink from "../components/BackLink";
 import MonthlyAttendanceTable from "../components/MonthlyAttendanceTable";
@@ -32,13 +29,7 @@ export default function MonthlyAttendanceReportPage() {
 
 function ScopedPage() {
   const navigate = useNavigate();
-  const [showMarks,setShowMarks]=useState(false);
-  const [params] = useSearchParams();
-  const [period, setPeriod] = useState(() => {
-    const year = Number(params.get("year")), month = Number(params.get("month"));
-    return Number.isInteger(year) && year>=1300 && year<=1600 && Number.isInteger(month) && month>=1 && month<=12
-      ? {year,month} : {year:null,month:null};
-  }); // ماه انتخابی؛ مقدار اولیه از پاسخ سرور (ماه جاری) پر می‌شود
+  const [period, setPeriod] = useState({ year: null, month: null }); // ماه انتخابی؛ مقدار اولیه از پاسخ سرور (ماه جاری) پر می‌شود
   const [report, setReport] = useState(null); // پاسخ سرور: { year, month, days, max_transits_in_month }
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
@@ -139,7 +130,6 @@ function ScopedPage() {
         />
       </Box>
 
-
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
@@ -154,23 +144,19 @@ function ScopedPage() {
         <MonthlyAttendanceTable report={report} />
       )}
 
-      <Grid container spacing={2} sx={{mt:2}}>
-        {report && period.year && period.month && !gateOpen && <Grid item xs={12} sm={6}>
-          <HubCard icon={<EventBusyOutlinedIcon/>} title="درخواست ابطال"
-            description="می‌توانید برای درخواست‌های خود، درخواست ابطال ثبت کنید."
-            onClick={()=>setShowMarks(true)}/>
-        </Grid>}
-        {hasStaff && <Grid item xs={12} sm={6}>
-          <HubCard icon={<GroupsIcon/>} title="تردد پرسنل من"
-            description="گزارش تردد ماهانه‌ی پرسنل واحد شما و واحدهای زیرمجموعه."
-            onClick={()=>navigate("/monthly-attendance/my-staff")}/>
-        </Grid>}
-      </Grid>
-      {showMarks && report && !gateOpen && <Dialog open fullWidth maxWidth="sm" onClose={()=>setShowMarks(false)}>
-        <DialogTitle>درخواست ابطال</DialogTitle>
-        <DialogContent><AttendanceMarks key={period.year+"-"+period.month} period={period}/></DialogContent>
-        <DialogActions><Button onClick={()=>setShowMarks(false)}>بستن</Button></DialogActions>
-      </Dialog>}
+      {/* فقط سرپرست‌ها: کارت ورود به گزارش تردد زیرمجموعه‌ها (هم‌شکل کارت‌های کارتابل درخواست) */}
+      {hasStaff && (
+        <Grid container spacing={2} sx={{ mt: 2 }}>
+          <Grid item xs={12} sm={6}>
+            <HubCard
+              icon={<GroupsIcon />}
+              title="تردد پرسنل من"
+              description="گزارش تردد ماهانه‌ی پرسنل واحد شما و واحدهای زیرمجموعه."
+              onClick={() => navigate("/monthly-attendance/my-staff")}
+            />
+          </Grid>
+        </Grid>
+      )}
 
       <AccessGateDialog
         open={gateOpen}

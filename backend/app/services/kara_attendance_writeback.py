@@ -27,7 +27,7 @@
     StandardRequested همان به دقیقه. بقیه انواع روزانه (ماموریت ۵۱،
     استعلاجی ۶۰، ...) Requested = تعداد روز تقویمی و Inc_Type = NULL.
 
-لغو اثر فقط با رسید معتبر پس از تأیید ابطال در leave_guard:
+لغو اثر (رد/حذف/تغییر مدیریتی یک درخواستِ قبلاً تأییدشده):
     ساعتی: Status تردد اعمال‌شده به ۰ برمی‌گردد + LogDataFile
     روزانه: ردیف Mor_Mam حذف + LogMorMam (ChangeType=3)
 
@@ -41,12 +41,10 @@ Checksum: الگوریتم محاسبه‌ی آن در دسترس نیست؛ ۰ 
 """
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import jdatetime
-from app.services import leave_guard as guard
 
 from app.services.kara_schema import KaraNames, quote_mssql
 
@@ -402,10 +400,6 @@ def apply_on_approval(cur, n: KaraNames, request: dict, approver_emp_no: int, ap
     if is_exit_permit(request):  # مجوز خروج: مثل کاراوب فقط AcceptCode=0، بدون نوشتن در تردد/کارکرد
         _set_accept_code(cur, n, request["RequestId"], ACCEPT_APPLIED, get_sec_no(cur, n, approver_emp_no))
         return ACCEPT_APPLIED
-    if request.get("_direct"):
-        # An existing device mark is not a WF write. Preserve the native code and never mark a second punch.
-        _set_accept_code(cur,n,request["RequestId"],ACCEPT_APPROVED_NOT_APPLIED,get_sec_no(cur,n,approver_emp_no))
-        return ACCEPT_APPROVED_NOT_APPLIED
     emp_no = int(request["EmpNo"])
     card_no = int(request["CardNo"])
     hourly = request.get("StartHour") is not None  # درخواست ساعتی StartHour دارد
@@ -418,7 +412,6 @@ def apply_on_approval(cur, n: KaraNames, request: dict, approver_emp_no: int, ap
 
     # ساعتی: علامت روی تردد؛ روزانه: ردیف Mor_Mam
     if hourly:
-        request["_branch"] = branch_code
         accept = _apply_hourly(cur, n, request, emp_no, card_no, start, user_id, username, app_id, today_j, now_hhmm)
     else:
         end = _to_date(request.get("EndDate")) or start  # درخواست یک‌روزه EndDate ندارد
@@ -567,8 +560,6 @@ def _match_hourly_punch(cur, n: KaraNames, emp_no: int, day: date, s_min: int, e
         t = (d - day).days * 1440 + _hhmm_to_minutes(int(row["Time"]))
         if lo <= t <= hi:
             punches.append((t, row, d))
-    if len({x[0] for x in punches}) != len(punches):
-        return None, day
     punches.sort(key=lambda x: x[0])
     exits = [(abs(t - s_min), t, row, d) for i, (t, row, d) in enumerate(punches) if i % 2 == 1 and abs(t - s_min) <= tol]
     entries = [(abs(t - e_min), t, row, d) for i, (t, row, d) in enumerate(punches) if i % 2 == 0 and abs(t - e_min) <= tol]
@@ -608,32 +599,13 @@ def _apply_hourly(cur, n, request, emp_no, card_no, day, user_id, username, app_
     punch, day = _match_hourly_punch(cur, n, emp_no, day, s_min, e_min, ref)
     if not punch or int(punch.get("Status") or 0) != 0:
         return ACCEPT_APPROVED_NOT_APPLIED
-    before, trail, live = guard.snapshot(cur, n, "hourly", punch["Id"])
-    # A previous reversal can be reused only while its full row AND audit trail still match.
-    verified = live in request.get("_proofs",()) or live==request.get("_restored")
-    reader=False
-    # Application 1 is also used for manual input. Never infer its origin
-    # from device number or historical traffic alone.
-    source = f"{getattr(n.leave,'site_id',None)}:{request['_branch']}:{before['DeviceNumber']}"
-    authorized = source in os.getenv("FAIPCO_KARA_APP1_READERS", "").split(",")
-    if authorized and before["ApplicationId"]==1 and before["Modify"]==0 and before["DeviceNumber"]:
-        D=lambda k:n.c("datafile",k)
-        cur.execute(f"SELECT TOP 1 1 AS Known FROM {n.df_table} WHERE {D('device_number')}=%(reader)s "
-                    f"AND {D('branch_code')}=%(b)s AND {D('application_id')}=32 AND {D('modify')}=0",
-                    {"reader":before["DeviceNumber"],"b":request["_branch"]})
-        reader=bool(cur.fetchone())
-    if not guard.device(before, [] if verified else trail, emp_no, _jalali_int(day), punch["Time"], request["_branch"],trusted_reader=reader):
-        return ACCEPT_APPROVED_NOT_APPLIED
     _update_punch(cur, n, punch, emp_no, day, card_no, new_duration, user_id, username, app_id, today_j, now_hhmm)
-    guard.record(cur, n, request, "hourly", punch["Id"], original=guard.digest(before),
-                 checksum=before["Checksum"], offset=(day - _to_date(request["StartDate"])).days,
-                 duration=new_duration,prior_logs=len(trail))
     _set_io_time(cur, n, request["RequestId"], int(punch["Time"]), punch_tolerance(n))
     return ACCEPT_APPLIED
 
 
 def _update_punch(
-    cur, n, punch, emp_no, day, new_status, new_duration, user_id, username, app_id, today_j, now_hhmm, restore=False, checksum=0
+    cur, n, punch, emp_no, day, new_status, new_duration, user_id, username, app_id, today_j, now_hhmm, restore=False
 ):
     """
     Status/Duration/ApplicationId یک تردد را تغییر می‌دهد و یک ردیف LogDataFile می‌نویسد.
@@ -646,9 +618,9 @@ def _update_punch(
     punch_app_id = source_app_id if restore else log_app_id
     cur.execute(
         f"UPDATE {n.df_table} SET {n.c('datafile', 'status')} = %(st)s, {n.c('datafile', 'duration')} = %(du)s, "
-        f"{n.c('datafile', 'application_id')} = %(ap)s, {n.c('datafile', 'checksum')} = %(cs)s "
+        f"{n.c('datafile', 'application_id')} = %(ap)s, {n.c('datafile', 'checksum')} = 0 "
         f"WHERE {n.c('datafile', 'id')} = %(id)s",
-        {"cs": checksum, "st": new_status, "du": new_duration, "ap": punch_app_id, "id": punch["Id"]},
+        {"st": new_status, "du": new_duration, "ap": punch_app_id, "id": punch["Id"]},
     )
     if not n.has("log_datafile"):
         return  # لاگ تغییر تردد نگاشت نشده
@@ -713,7 +685,6 @@ def _insert_mor_mam(cur, n, request, emp_no, card_no, start, end, user_id, usern
     )
     ref_number = cur.fetchone()["RefNumber"]  # شناسه‌ی ردیف تازه از OUTPUT INSERTED
     _log_mor_mam(cur, n, row, ref_number, change_type=1, username=username, app_id=app_id)
-    guard.record(cur, n, request, "daily", ref_number)
 
 
 def _log_mor_mam(cur, n: KaraNames, row: dict, ref_number, change_type: int, username: str, app_id: int) -> None:
@@ -727,8 +698,8 @@ def _log_mor_mam(cur, n: KaraNames, row: dict, ref_number, change_type: int, use
         f"{L('s_date')}, {L('s_date_standard')}, {L('e_date')}, {L('e_date_standard')}, {L('requested')}, "
         f"{L('standard_requested')}, {L('serial_number')}, {L('issue_date')}, {L('type')}, {L('babat')}, "
         f"{L('inc_type')}, {L('branch_code')}) VALUES (%(u)s, %(ap)s, %(un)s, '', %(now)s, %(ct)s, %(ref)s, "
-        "%(e)s, %(sd)s, %(sds)s, %(ed)s, %(eds)s, %(rq)s, %(sr)s, %(serial)s, %(is)s, %(ty)s, %(bb)s, %(it)s, %(b)s)",
-        {"serial":"", **row, "ap": app_id, "un": username, "ct": change_type, "ref": ref_number, "now": kara_now()},
+        "%(e)s, %(sd)s, %(sds)s, %(ed)s, %(eds)s, %(rq)s, %(sr)s, '', %(is)s, %(ty)s, %(bb)s, %(it)s, %(b)s)",
+        {**row, "ap": app_id, "un": username, "ct": change_type, "ref": ref_number, "now": kara_now()},
     )
 
 
@@ -765,12 +736,149 @@ def apply_pending_hourly(cur, n: KaraNames, request: dict, app_id: int) -> bool:
     return True
 
 
+def revert_effects(cur, n: KaraNames, request: dict, actor_emp_no: int | None, app_id: int) -> None:
+    """
+    اثر یک درخواستِ تأییدشده را از کارکرد کاراوب برمی‌دارد (هنگام رد، حذف یا ویرایش مدیریتی).
+    ساعتی: Status تردد به مقدار قبل از اعمال برمی‌گردد + لاگ؛ روزانه: ردیف Mor_Mam حذف + لاگ (ChangeType=3).
+    اگر اثری ثبت نشده بود یا جدول‌ها نگاشت نشده باشند، کاری نمی‌کند.
+    """
+    if is_exit_permit(request):  # مجوز خروج اثری روی تردد/کارکرد نگذاشته بود
+        return
+    emp_no = int(request["EmpNo"])
+    card_no = int(request["CardNo"])
+    start = _to_date(request["StartDate"])
+    hourly = request.get("StartHour") is not None
+    if (hourly and not n.can_write_hourly) or (not hourly and not n.can_write_daily):
+        return
+    user_id, username = _log_user(cur, n, emp_no, [actor_emp_no, request.get("ApprovalByManagerEmpNo")])
+    now, today_j, now_hhmm = _now_parts()
+
+    if hourly:
+        # فقط اگر درخواست واقعاً روی ترددی اعمال شده بود (AcceptCode = 0)
+        if n.has("wf_requests", "accept_code"):
+            cur.execute(
+                f"SELECT {n.c('wf_requests', 'accept_code')} AS AcceptCode FROM {n.requests_table} "
+                f"WHERE {n.requests_id} = %(r)s",
+                {"r": request["RequestId"]},
+            )
+            state = cur.fetchone()
+            if not state or state.get("AcceptCode") != ACCEPT_APPLIED:
+                return  # روی ترددی اعمال نشده بود
+        # ترددی در بازه‌ی درخواست که علامت همین کارت را دارد
+        punch, punch_day = _find_hourly_punch(
+            cur, n, emp_no, start, int(request["StartHour"]), int(request["EndHour"]),
+            f"AND {n.c('datafile', 'status')} = %(c)s ", {"c": card_no},
+        )
+        if punch:
+            # وضعیت/مدتِ قبل از اعمال از آخرین لاگ همین پرتال (پرچم گردش کار) خوانده می‌شود؛
+            # اگر تردد از اول با کارت مرخصی/ماموریت از خودِ دستگاه زده شده بود، آن علامت واقعی پاک نمی‌شود
+            before = {}
+            if n.has("log_datafile"):
+                L = lambda role: n.c("log_datafile", role)  # noqa: E731
+                cur.execute(
+                    f"SELECT TOP 1 {L('old_status')} AS OldStatus, {L('old_duration')} AS OldDuration "
+                    f"FROM {n.t('log_datafile')} WHERE {L('emp_no')} = %(e)s AND {L('io_date')} = %(d)s "
+                    f"AND {L('old_time')} = %(t)s AND {L('new_time')} = %(t)s AND {L('new_status')} = %(c)s "
+                    f"AND ({L('application_id')} & %(flag)s) <> 0 ORDER BY {L('id')} DESC",
+                    {
+                        "e": emp_no,
+                        "d": _jalali_int(punch_day),
+                        "t": punch["Time"],
+                        "c": card_no,
+                        "flag": app_id << _EDITOR_SHIFT,
+                    },
+                )
+                before = cur.fetchone() or {}
+            _update_punch(
+                cur, n, punch, emp_no, punch_day, before.get("OldStatus") or 0, before.get("OldDuration") or 0,
+                user_id, username, app_id, today_j, now_hhmm, restore=True,
+            )
+            _set_io_time(cur, n, request["RequestId"], None, None)
+        return
+
+    # روزانه: ردیف Mor_Mam همین درخواست (همان پرسنل، بازه و کارت؛ ردیف با همان توضیح مقدم است)
+    end = _to_date(request.get("EndDate")) or start
+    M = lambda role: n.c("mor_mam", role)  # noqa: E731
+    cur.execute(
+        f"SELECT TOP 1 {M('ref_number')} AS RefNumber, {M('emp_no')} AS EmpNo, {M('s_date')} AS SDate, "
+        f"{M('s_date_standard')} AS SDateStandard, {M('e_date')} AS EDate, {M('e_date_standard')} AS EDateStandard, "
+        f"{M('requested')} AS Requested, {M('standard_requested')} AS StandardRequested, "
+        f"{M('issue_date')} AS IssueDate, {M('type')} AS Type, {M('babat')} AS Babat, {M('inc_type')} AS IncType, "
+        f"{M('branch_code')} AS BranchCode FROM {n.t('mor_mam')} "
+        f"WHERE {M('emp_no')} = %(e)s AND {M('s_date')} = %(sd)s AND ISNULL({M('e_date')}, {M('s_date')}) = %(ed)s "
+        f"AND {M('type')} = %(ty)s ORDER BY CASE WHEN {M('babat')} = %(bb)s THEN 0 ELSE 1 END, {M('ref_number')} DESC",
+        {
+            "e": emp_no,
+            "sd": _jalali_int(start),
+            "ed": _jalali_int(end),
+            "ty": card_no,
+            "bb": request.get("Description") or "",
+        },
+    )
+    mor = cur.fetchone()
+    if not mor:
+        return
+    # حذف ردیف و ثبت لاگ حذف با مقادیر همان ردیف
+    cur.execute(f"DELETE FROM {n.t('mor_mam')} WHERE {M('ref_number')} = %(r)s", {"r": mor["RefNumber"]})
+    log_row = {
+        "u": user_id,
+        "e": mor["EmpNo"],
+        "sd": mor["SDate"],
+        "sds": mor["SDateStandard"],
+        "ed": mor["EDate"],
+        "eds": mor["EDateStandard"],
+        "rq": mor["Requested"],
+        "sr": mor["StandardRequested"],
+        "is": mor["IssueDate"],
+        "ty": mor["Type"],
+        "bb": mor["Babat"],
+        "it": mor["IncType"],
+        "b": mor["BranchCode"],
+    }
+    _log_mor_mam(cur, n, log_row, mor["RefNumber"], change_type=3, username=username, app_id=app_id)
+
+
+def clear_accept_code(cur, n: KaraNames, request_id: int) -> None:
+    """AcceptCode درخواست را NULL می‌کند (برگشت به وضعیت «در انتظار»)؛ اگر ستون نگاشت نشده کاری نمی‌کند."""
+    if not n.has("wf_requests", "accept_code"):
+        return
+    accept_col = n.c("wf_requests", "accept_code")
+    cur.execute(f"UPDATE {n.requests_table} SET {accept_col} = NULL WHERE {n.requests_id} = %(r)s", {"r": request_id})
+    _set_io_time(cur, n, request_id, None, None)
+
+
+def delete_request_state_rows(cur, n: KaraNames, request_id: int) -> None:
+    """ردیف‌های وضعیت یک درخواست را حذف می‌کند؛ WF_RequestState به جدول درخواست کلید خارجی ندارد و باید دستی پاک شود."""
+    if not n.has("wf_request_state"):
+        return
+    cur.execute(
+        f"DELETE FROM {n.t('wf_request_state')} WHERE {n.c('wf_request_state', 'request_id')} = %(r)s",
+        {"r": request_id},
+    )
+
+
+# ---------- تردد فراموش‌شده ----------
+#
+# رفتار کاراوب:
+#   ثبت: یک ردیف درخواست به‌ازای هر تردد - StartDate = تاریخ تردد،
+#        StartHour = ساعت تردد، EndHour = ۰، EndDate = NULL، Duration = '0'
+#   تأیید نهایی: یک ردیف تازه در جدول تردد (Status 0، Modify 1، Direction 0،
+#        ApplicationId = شناسه برنامه، DeviceNumber صریحاً NULL، Duration 0،
+#        PrevDay 0، VT 0، AC 0) + یک ردیف لاگ «درج» (همه ستون‌های Old* خالی)؛
+#        AcceptCode = 0
+#   حذف تردد (در کاراوب): لاگ با همه ستون‌های New* خالی و ApplicationId =
+#        (شناسه ویرایشگر << 16) | منبع تردد
+#
+# PrevDay همیشه ۰ نوشته می‌شود (مثل کاراوب) - شیفت شب با تاریخ واقعی هر
+# تردد ثبت می‌شود و محاسبه کارکرد را خودِ کاراوب انجام می‌دهد.
+
+
 def punch_exists(cur, n: KaraNames, emp_no: int, date_int: int, time_int: int) -> bool:
     """آیا همین تردد (همان روز و همان دقیقه) از قبل در جدول تردد هست؟"""
     if not n.has_punch_table:
         return False
     cur.execute(
-        f"SELECT TOP 1 1 AS X FROM {n.df_table} WITH (UPDLOCK,HOLDLOCK) WHERE {n.df_emp_no} = %(e)s AND {n.df_date} = %(d)s "
+        f"SELECT TOP 1 1 AS X FROM {n.df_table} WHERE {n.df_emp_no} = %(e)s AND {n.df_date} = %(d)s "
         f"AND {n.df_time} = %(t)s",
         {"e": emp_no, "d": date_int, "t": time_int},
     )
@@ -780,7 +888,7 @@ def punch_exists(cur, n: KaraNames, emp_no: int, date_int: int, time_int: int) -
 def apply_forgotten_punch(cur, n: KaraNames, request: dict, approver_emp_no: int, app_id: int, branch_code: int):
     """
     اثر تأیید نهایی تردد فراموش‌شده: درج تردد در جدول تردد + لاگ درج + AcceptCode = ۰.
-    تردد تکراری مانع تأیید است. خروجی: ACCEPT_APPLIED.
+    اگر همان تردد از قبل وجود داشته باشد فقط AcceptCode به‌روز می‌شود. خروجی: ACCEPT_APPLIED.
     """
     if not n.can_write_punch:
         raise RuntimeError("ستون‌های لازم جدول تردد برای ثبت تردد فراموش‌شده در تنظیمات سایت نگاشت نشده‌اند")
@@ -792,25 +900,64 @@ def apply_forgotten_punch(cur, n: KaraNames, request: dict, approver_emp_no: int
     _, today_j, now_hhmm = _now_parts()
 
     # درج تردد فقط اگر تکراری نباشد
-    guard.require(not punch_exists(cur, n, emp_no, date_int, time_int))
-    D = lambda role: n.c("datafile", role)  # noqa: E731
-    cur.execute(
-        f"INSERT INTO {n.df_table} ({n.df_emp_no}, {n.df_date}, {n.df_time}, {D('status')}, {D('modify')}, "
-        f"{D('direction')}, {D('application_id')}, {D('device_number')}, {D('duration')}, {D('prev_day')}, "
-        f"{D('vt')}, {D('ac')}, {D('checksum')}, {D('branch_code')}) OUTPUT INSERTED.{D('id')} AS NewId VALUES "
-        # DeviceNumber صریحاً NULL (مثل کاراوب) - پیش‌فرض دیتابیس با کلید خارجی دستگاه‌ها تداخل دارد
-        "(%(e)s, %(d)s, %(t)s, 0, 1, 0, %(ap)s, NULL, 0, 0, 0, 0, 0, %(b)s)",
-        {"e": emp_no, "d": date_int, "t": time_int, "ap": app_id, "b": branch_code},
-    )
-    key = cur.fetchone()["NewId"]
-    _log_punch_change(
-        cur, n, user_id, username, app_id, today_j, now_hhmm, date_int, emp_no, branch_code,
-        old=None, new={"Time": time_int, "Duration": 0, "Status": 0, "PrevDay": 0},
-    )
+    if not punch_exists(cur, n, emp_no, date_int, time_int):
+        D = lambda role: n.c("datafile", role)  # noqa: E731
+        cur.execute(
+            f"INSERT INTO {n.df_table} ({n.df_emp_no}, {n.df_date}, {n.df_time}, {D('status')}, {D('modify')}, "
+            f"{D('direction')}, {D('application_id')}, {D('device_number')}, {D('duration')}, {D('prev_day')}, "
+            f"{D('vt')}, {D('ac')}, {D('checksum')}, {D('branch_code')}) VALUES "
+            # DeviceNumber صریحاً NULL (مثل کاراوب) - پیش‌فرض دیتابیس با کلید خارجی دستگاه‌ها تداخل دارد
+            "(%(e)s, %(d)s, %(t)s, 0, 1, 0, %(ap)s, NULL, 0, 0, 0, 0, 0, %(b)s)",
+            {"e": emp_no, "d": date_int, "t": time_int, "ap": app_id, "b": branch_code},
+        )
+        _log_punch_change(
+            cur, n, user_id, username, app_id, today_j, now_hhmm, date_int, emp_no, branch_code,
+            old=None, new={"Time": time_int, "Duration": 0, "Status": 0, "PrevDay": 0},
+        )
 
-    guard.record(cur, n, request, "forgotten", key)
     _set_accept_code(cur, n, request["RequestId"], ACCEPT_APPLIED, get_sec_no(cur, n, approver_emp_no))
     return ACCEPT_APPLIED
+
+
+def revert_forgotten_punch(cur, n: KaraNames, request: dict, actor_emp_no: int | None, app_id: int) -> None:
+    """
+    لغو اثر تردد فراموش‌شده (حذف/رد مدیریتی پس از تأیید): همان ترددی که این پرتال درج کرده بود حذف
+    و لاگ حذف نوشته می‌شود. تردد دستگاه یا تردد دستیِ کاراوب هرگز پاک نمی‌شود.
+    """
+    if not n.can_write_punch:
+        return
+    # فقط اگر درخواست واقعاً اعمال شده بود
+    if n.has("wf_requests", "accept_code"):
+        cur.execute(
+            f"SELECT {n.c('wf_requests', 'accept_code')} AS AcceptCode FROM {n.requests_table} "
+            f"WHERE {n.requests_id} = %(r)s",
+            {"r": request["RequestId"]},
+        )
+        state = cur.fetchone()
+        if not state or state.get("AcceptCode") != ACCEPT_APPLIED:
+            return
+    emp_no = int(request["EmpNo"])
+    date_int = _jalali_int(_to_date(request["StartDate"]))
+    # ترددِ درج‌شده توسط همین برنامه (Modify=1 و منبع = app_id) در همان روز و دقیقه
+    D = lambda role: n.c("datafile", role)  # noqa: E731
+    cur.execute(
+        f"SELECT TOP 1 {D('id')} AS Id, {n.df_time} AS Time, {D('status')} AS Status, {D('duration')} AS Duration, "
+        f"{D('prev_day')} AS PrevDay, {D('application_id')} AS ApplicationId, {D('branch_code')} AS BranchCode "
+        f"FROM {n.df_table} WHERE {n.df_emp_no} = %(e)s AND {n.df_date} = %(d)s AND {n.df_time} = %(t)s "
+        f"AND {D('modify')} = 1 AND ({D('application_id')} & 65535) = %(ap)s ORDER BY {D('id')} DESC",
+        {"e": emp_no, "d": date_int, "t": int(request["StartHour"]), "ap": app_id},
+    )
+    punch = cur.fetchone()
+    if not punch:
+        return
+    user_id, username = _log_user(cur, n, emp_no, [actor_emp_no, request.get("ApprovalByManagerEmpNo")])
+    _, today_j, now_hhmm = _now_parts()
+    cur.execute(f"DELETE FROM {n.df_table} WHERE {D('id')} = %(id)s", {"id": punch["Id"]})
+    log_app_id = (app_id << _EDITOR_SHIFT) | (int(punch["ApplicationId"]) & 0xFFFF)  # پرچم ویرایشگر | منبع تردد
+    _log_punch_change(
+        cur, n, user_id, username, log_app_id, today_j, now_hhmm, date_int, emp_no, punch["BranchCode"],
+        old=punch, new=None,
+    )
 
 
 def _log_punch_change(cur, n, user_id, username, app_id, today_j, now_hhmm, io_date, emp_no, branch_code, old, new):

@@ -1,10 +1,7 @@
-import {listAttendanceMarks,changeAttendanceMark} from "../api/leaveRequests";
-import {gregorianToJalali} from "../utils/jalaliDate";
-import LeaveConflict from "../components/LeaveConflict";
 import { useEffect, useMemo, useState } from "react";
 import { compactTableSx, faDateTime, hideXs, onlyXs } from "../utils/dateTimeFa";
 import {
-  Alert, Dialog, DialogTitle, DialogContent, DialogActions, CircularProgress,
+  Alert,
   Box,
   Button,
   Card,
@@ -280,12 +277,6 @@ function rangeLabel(item) {
 
 // برچسب چیپ وضعیت؛ تردد فراموش‌شده‌ی منتظر مسئول نیروی انسانی برچسب جدا دارد
 function statusChipLabel(item) {
-  if (item.cancellation_stage === "hr") return "ابطال در انتظار منابع انسانی";
-  if (item.cancellation_stage === "supervisor") return "ابطال در انتظار سرپرست";
-  if (item.coverage === "external") return "تأیید و اعمال شده";
-  if (item.coverage === "unverified") return "تأیید شده";
-  if (item.status === "approved" && item.accept_code === 8) return "تأیید شده، در انتظار تردد";
-  if (item.status === "approved" && item.accept_code === 0) return "تأیید و اعمال شده";
   return item.awaiting_hr
     ? "در انتظار منابع انسانی"
     : STATUS_LABELS[item.status];
@@ -307,7 +298,7 @@ function EditableTimeRange({ item, onSave }) {
     item.start_date ? new Date(item.start_date) : new Date(),
   );
   const [endDate, setEndDate] = useState(
-    item.end_date || item.start_date ? new Date(item.end_date || item.start_date) : new Date(),
+    item.end_date ? new Date(item.end_date) : new Date(),
   );
   const [startTimeStr, setStartTimeStr] = useState(
     compactTimeToString(item.start_hour) || "08:00",
@@ -534,12 +525,12 @@ export default function LeaveRequestsAdminListPage() {
 
   useEffect(load, [siteId, serverFilters, debouncedSearch]);
 
-  // حذف مدیریتی یک درخواست پس از تأیید کاربر
+  // حذف مدیریتی یک درخواست پس از تأیید کاربر؛ هر درخواستی در هر مرحله‌ای قابل حذف است
   async function handleDelete(item) {
     const who = item.requester_name || item.emp_no;
     if (
       !window.confirm(
-        `درخواست «${item.type_title || "—"}» برای ${who} حذف شود؟ فقط اثر قطعی و بدون تغییر همین درخواست برگشت می‌خورد. در صورت نبود رسید، حذف به خود درخواست در پرتال محدود می‌شود. ثبت دستی و اصل تردد دستگاه حفظ می‌شود. این عمل قابل بازگشت نیست.`,
+        `درخواست «${item.type_title || "—"}» برای ${who} حذف شود؟ این عمل قابل بازگشت نیست.`,
       )
     ) {
       return;
@@ -547,7 +538,7 @@ export default function LeaveRequestsAdminListPage() {
     setError("");
     setDeletingId(item.request_id);
     try {
-      await adminDeleteLeaveRequest(siteId, item.request_id, item.edit_stamp);
+      await adminDeleteLeaveRequest(siteId, item.request_id);
       setToast("درخواست حذف شد.");
       load();
     } catch (err) {
@@ -590,43 +581,23 @@ export default function LeaveRequestsAdminListPage() {
   // بارگذاری نوع‌های درخواست سایت (فقط برای کاربر دارای مجوز ویرایش)
   useEffect(() => {
     if (!siteId || !canEdit) return;
-    let current = true;
-    setTypes([]);
     fetchLeaveRequestTypes(siteId)
-      .then(result => { if (current) setTypes(result); })
-      .catch(() => { if (current) setTypes([]); });
-    return () => { current = false; };
+      .then(setTypes)
+      .catch(() => setTypes([]));
   }, [siteId, canEdit]);
 
   // ذخیره‌ی ویرایش درجای یک فیلد درخواست و بارگذاری مجدد لیست
-  const [edit, setEdit] = useState(null);
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [editError,setEditError] = useState("");
-  useEffect(()=>{setEdit(null);},[siteId]);
-
-  async function handleFieldSave(requestId,payload) {
-    const item=requests?.find(r=>r.request_id===requestId);
-    if(!item) return;
-    setError(""); setReason(""); setEditError("");
-    if(!item.protected_workflow){
-      try { await adminUpdateLeaveRequest(siteId,requestId,payload); load(); setToast("تغییرات ذخیره شد."); }
-      catch(e){setError(e.response?.data?.detail || "ذخیره تغییرات ممکن نشد.");}
-      return;
-    }
-    const next={item,payload,siteId};
-    setEdit(next);
-  }
-  async function confirmEdit(){
-    if(!edit || busy || edit.siteId!==siteId || !reason.trim()) return;
-    setBusy(true);setEditError("");
+  async function handleFieldSave(requestId, payload) {
+    setError("");
     try {
-      await adminUpdateLeaveRequest(siteId,edit.item.request_id,{...edit.payload,
-        expected_stamp:edit.item.edit_stamp,reason:reason.trim()});
-      setEdit(null);setToast("تغییرات ثبت شد.");load();
-    } catch(e){setEditError(e.response?.data?.detail || "نتیجهٔ ثبت تأیید نشد. وضعیت درخواست را بررسی کنید.");}
-    finally {setBusy(false);}
+      await adminUpdateLeaveRequest(siteId, requestId, payload);
+      setToast("تغییرات ذخیره شد.");
+      load();
+    } catch (err) {
+      setError(err.response?.data?.detail || "ذخیره تغییرات با خطا مواجه شد.");
+    }
   }
+
   // کلیک روی سرستون: همان ستون جهت را برعکس می‌کند، ستون جدید صعودی شروع می‌شود
   function handleSort(field) {
     if (sortField === field) {
@@ -666,43 +637,11 @@ export default function LeaveRequestsAdminListPage() {
     siteId,
   ]);
 
-  const [marks,setMarks]=useState([]);
-  const [refreshMarks,setRefreshMarks]=useState(0);
-  const markCode=debouncedSearch.replace(/[۰-۹]/g,c=>"۰۱۲۳۴۵۶۷۸۹".indexOf(c));
-  useEffect(()=>{
-    let active=true;
-    setMarks([]);
-    if(!canEdit||!siteId||!/^\d+$/.test(markCode)||statusFilter||departmentFilter)return;
-    const {jy,jm}=gregorianToJalali(dateFrom||dateTo||new Date());
-    const month=jy*100+jm;
-    listAttendanceMarks(month,siteId,markCode).then(data=>{
-      if(!active)return;
-      const entries=data.items.filter(r=>r.action && (!typeFilter || types.some(t=>t.id===Number(typeFilter)&&t.card_no===r.card))
-        && (!dateFrom || r.day>=jalaliNumber(dateFrom)) && (!dateTo || r.day<=jalaliNumber(dateTo)));
-      setMarks(entries.map(r=>({...r,siteId,code:markCode,month,options:data.options,independent:true,type_title:r.title})));
-    }).catch(e=>{if(active && e.response?.status!==404)setError("دریافت ثبت‌های مستقل تردد ممکن نشد.");});
-    return ()=>{active=false;};
-  },[siteId,canEdit,markCode,dateFrom,dateTo,statusFilter,departmentFilter,typeFilter,types,refreshMarks]);
-  function jalaliNumber(value){
-    const {jy,jm,jd}=gregorianToJalali(value);
-    return jy*10000+jm*100+jd;
-  }
-  async function correctMark(item,card){
-    if(item.siteId!==siteId || item.code!==markCode || busy)return;
-    const reason=window.prompt("دلیل تغییر نوع ثبت را وارد کنید. تاریخ و ساعت تردد حفظ می‌شود.");
-    if(!reason?.trim())return;
-    setBusy(true);setError("");
-    try{
-      await changeAttendanceMark({month:item.month,proof:item.proof,note:reason.trim(),duration:item.duration,card:Number(card)},siteId,item.code);
-      setToast("نوع ثبت تغییر کرد.");setRefreshMarks(v=>v+1);load();
-    }catch(e){setError(e.response?.data?.detail||"ویرایش ثبت ممکن نشد.");}
-    finally{setBusy(false);}
-  }
   // ردیف‌های جدول: جست‌وجوی متنی سمت سرور اعمال شده؛ این‌جا فقط مرتب‌سازی
   const visibleRequests = useMemo(() => {
     if (!requests) return [];
     // ستون‌های تاریخ به‌صورت عددی (timestamp) و بقیه به‌صورت رشته مقایسه می‌شوند
-    const sorted = [...marks,...requests].sort((a, b) => {
+    const sorted = [...requests].sort((a, b) => {
       let av = a[sortField];
       let bv = b[sortField];
       if (sortField === "start_date" || sortField === "submitted_at") {
@@ -717,31 +656,10 @@ export default function LeaveRequestsAdminListPage() {
       return 0;
     });
     return sorted;
-  }, [requests, marks, sortField, sortDir]);
+  }, [requests, sortField, sortDir]);
 
   return (
     <Box>
-      {edit && <Dialog open fullWidth maxWidth="sm" onClose={busy?undefined:()=>setEdit(null)}>
-        <DialogTitle>تأیید ویرایش درخواست</DialogTitle>
-        <DialogContent><Stack spacing={2} sx={{pt:1}}>
-          <Typography>{edit.item.requester_name} · {edit.item.type_title} · {rangeLabel(edit.item)}</Typography>
-          {busy && <CircularProgress size={22} />}
-          {<Typography sx={{overflowWrap:"anywhere"}}>{
-            "is_final_approved" in edit.payload
-              ? "وضعیت جدید " + (edit.payload.is_final_approved == null ? "در حال بررسی" : edit.payload.is_final_approved ? "تأیید شده" : "رد شده")
-              : edit.payload.leave_type_id ? "نوع جدید " + (types.find(t=>t.id===edit.payload.leave_type_id)?.title || "—")
-              : edit.payload.start_date ? "زمان جدید " + rangeLabel({...edit.item,...edit.payload})
-              : "متن جدید " + (edit.payload.manager_idea || edit.payload.description || "—")
-          }</Typography>}
-          {<Typography>اثر قبلی فقط در صورت احراز مالکیت پرتال و نبود تغییر دستی اصلاح می‌شود.</Typography>}
-          {<TextField autoFocus required multiline minRows={2} inputProps={{maxLength:500}}
-            label="دلیل تغییر" value={reason} onChange={e=>setReason(e.target.value)}/>}
-          {editError && <LeaveConflict message={editError}/>}
-        </Stack></DialogContent>
-        <DialogActions><Button disabled={busy} onClick={()=>setEdit(null)}>بازگشت</Button>
-          {<Button variant="contained" disabled={busy||!reason.trim()} onClick={confirmEdit}>ثبت تغییرات</Button>}
-        </DialogActions>
-      </Dialog>}
       <BackLink to="/access" label="بازگشت" />
       <Typography variant="h5" fontWeight={700} sx={{ mb: 2 }}>
         درخواست‌های مرخصی/ماموریت
@@ -836,7 +754,6 @@ export default function LeaveRequestsAdminListPage() {
         )}
       </Stack>
 
-
       {error && (
         <Alert severity="error" sx={{ mb: 2 }}>
           {error}
@@ -875,7 +792,7 @@ export default function LeaveRequestsAdminListPage() {
                 </TableHead>
                 <TableBody>
                   {todayRequests.map((item) => (
-                    <TableRow key={[siteId, item.request_id, item.edit_stamp].join("-")}>
+                    <TableRow key={item.request_id}>
                       <TableCell>
                         {item.requester_name || item.emp_no}
                         <Typography variant="caption" color="text.secondary" sx={onlyXs}>
@@ -923,14 +840,14 @@ export default function LeaveRequestsAdminListPage() {
       )}
 
       {/* پیام نبودن درخواست */}
-      {requests !== null && visibleRequests.length === 0 && (
+      {requests !== null && requests.length === 0 && (
         <Typography variant="body2" color="text.secondary">
           هیچ درخواستی برای این سایت یافت نشد.
         </Typography>
       )}
 
       {/* جدول اصلی با سرستون‌های قابل مرتب‌سازی، سلول‌های قابل ویرایش درجا (با مجوز) و صفحه‌بندی */}
-      {requests !== null && visibleRequests.length > 0 && (
+      {requests !== null && requests.length > 0 && (
         <TableContainer component={Card} variant="outlined">
           <Table size="small" sx={compactTableSx}>
             <TableHead>
@@ -990,23 +907,12 @@ export default function LeaveRequestsAdminListPage() {
             <TableBody>
               {visibleRequests
                 .slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
-                .map((item) => item.independent ? (
-                  <TableRow key={item.proof}>
-                    <TableCell>{item.code}</TableCell><TableCell>—</TableCell>
-                    <TableCell><EditableSelect value={item.card}
-                      options={item.options.map(o=>({value:o.card,label:o.title}))}
-                      renderValue={()=>item.title} onSave={v=>correctMark(item,v)}/></TableCell>
-                    <TableCell>ثبت مستقیم تردد</TableCell><TableCell>—</TableCell>
-                    <TableCell>{String(item.day).replace(/(....)(..)(..)/,"$1/$2/$3")} · {compactTimeToString(item.time)}</TableCell>
-                    <TableCell>{item.duration?compactTimeToString(item.duration):"—"}</TableCell>
-                    <TableCell>ثبت شده</TableCell><TableCell>—</TableCell>{canEdit&&<TableCell>—</TableCell>}
-                  </TableRow>
-                ) : (
-                  <TableRow key={[siteId, item.request_id, item.edit_stamp].join("-")}>
+                .map((item) => (
+                  <TableRow key={item.request_id}>
                     <TableCell>{item.requester_name || item.emp_no}</TableCell>
                     <TableCell>{item.requester_department || "—"}</TableCell>
                     <TableCell>
-                      {canEdit && item.can_edit !== false && types.length > 0 ? (
+                      {canEdit && types.length > 0 ? (
                         <EditableSelect
                           value={item.type_id || ""}
                           options={types.map((t) => ({
@@ -1025,7 +931,7 @@ export default function LeaveRequestsAdminListPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {canEdit && item.can_edit !== false ? (
+                      {canEdit ? (
                         <EditableText
                           value={item.description}
                           multiline
@@ -1047,7 +953,7 @@ export default function LeaveRequestsAdminListPage() {
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>{faDateTime(item.submitted_at)}</TableCell>
                     <TableCell>
-                      {canEdit && item.can_edit !== false ? (
+                      {canEdit ? (
                         <EditableTimeRange
                           item={item}
                           onSave={(payload) =>
@@ -1061,7 +967,7 @@ export default function LeaveRequestsAdminListPage() {
                     <TableCell>{formatDuration(item)}</TableCell>
                     <TableCell>
                       {/* وضعیت: قابل تغییر با مجوز، به جز ابطال‌شده که در کاراوب ثبت شده و از پرتال قابل تغییر نیست */}
-                      {canEdit && item.can_edit !== false && item.status !== "cancelled" ? (
+                      {canEdit && item.status !== "cancelled" ? (
                         <EditableSelect
                           value={item.status}
                           options={STATUS_OPTIONS}
@@ -1069,7 +975,7 @@ export default function LeaveRequestsAdminListPage() {
                             <Chip
                               size="small"
                               color={STATUS_COLORS[v]}
-                              label={statusChipLabel(item)}
+                              label={STATUS_LABELS[v]}
                             />
                           )}
                           onSave={(v) =>
@@ -1104,7 +1010,7 @@ export default function LeaveRequestsAdminListPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {canEdit && item.can_edit !== false ? (
+                      {canEdit ? (
                         <EditableText
                           value={item.manager_idea}
                           multiline
@@ -1118,13 +1024,13 @@ export default function LeaveRequestsAdminListPage() {
                         item.manager_idea || "—"
                       )}
                     </TableCell>
-                    {/* حذف فقط طبق مجوز و وضعیت درخواست */}
+                    {/* حذف مدیریتی: هر درخواستی در هر مرحله‌ای قابل حذف است (ردیف WF_Reviews هم پاک می‌شود) */}
                     {canEdit && (
                       <TableCell>
                         <IconButton
                           size="small"
                           color="error"
-                          disabled={item.can_delete === false || deletingId === item.request_id}
+                          disabled={deletingId === item.request_id}
                           onClick={() => handleDelete(item)}
                           aria-label="حذف"
                         >

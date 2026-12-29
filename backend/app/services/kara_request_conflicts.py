@@ -115,14 +115,7 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
     start = as_day(candidate["StartDate"])
     end = as_day(candidate.get("EndDate")) or start
     sh, eh = candidate.get("StartHour"), candidate.get("EndHour")
-    point = candidate.get("_point") or is_exit_permit(candidate)
-    if point and sh is None:
-        raise RequestConflictError("زمان درخواست مشخص نیست.")
-    if point:
-        minute = start.toordinal()*1440 + compact_time_to_minutes(int(sh))
-        target = (minute,minute+1)
-    else:
-        target = request_interval(start, end, sh, eh)
+    target = request_interval(start, end, sh, eh)
     if target[1] <= target[0]:
         raise RequestConflictError("بازه زمانی درخواست معتبر نیست.")
     last = date.fromordinal((target[1] - 1) // 1440)
@@ -162,16 +155,26 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
         f"FROM {n.t('mor_mam')} m WITH (UPDLOCK, HOLDLOCK) "
         f"WHERE m.{M('emp_no')} = %(e)s AND m.{M('s_date')} <= %(t)s "
         f"AND ISNULL(m.{M('e_date')}, m.{M('s_date')}) >= %(f)s "
-        f"AND (m.{M('inc_type')} = 0 OR m.{M('inc_type')} IS NULL OR m.{M('inc_type')} NOT IN (0,2,6)) "
-        f"ORDER BY m.{M('s_date')}, CASE WHEN m.{M('type')} = %(card)s OR EXISTS (SELECT 1 FROM {n.cards_table} c "
-        f"WHERE c.{n.cards_no} = m.{M('type')} AND c.{n.c('cards', 'is_day')} = 1) THEN 0 ELSE 1 END",
+        f"AND (m.{M('inc_type')} = 0 OR m.{M('inc_type')} IS NULL) "
+        f"AND (m.{M('type')} = %(card)s OR EXISTS (SELECT 1 FROM {n.cards_table} c "
+        f"WHERE c.{n.cards_no} = m.{M('type')} AND c.{n.c('cards', 'is_day')} = 1)) "
+        f"ORDER BY m.{M('s_date')}",
         {"e": emp, "f": first_j, "t": last_j, "card": candidate.get("CardNo")},
     )
     daily = cur.fetchone()
     if daily:
         day = max(first_j, int(daily["SDate"]))
         title = " ".join(str(daily.get("CardTitle") or "").split())
-        conflict_message(day, for_approval, title)
+        label = f"«{title}»" if title else "وضعیت روزانه‌ای در کارکرد"
+        if for_approval:
+            raise RequestConflictError(
+                f"در تاریخ {_date_label(day)} برای درخواست‌دهنده {label} ثبت شده است. "
+                "امکان تأیید درخواست وجود ندارد. لطفاً با واحد منابع انسانی هماهنگ کنید."
+            )
+        raise RequestConflictError(
+            f"در تاریخ {_date_label(day)} برای شما {label} ثبت شده است. "
+            "امکان ثبت درخواست وجود ندارد. لطفاً به واحد منابع انسانی مراجعه نمائید."
+        )
 
     # Raw marks only. Include neighbouring dates for night shifts, but decide
     # overlap on the actual time interval, not merely on the date.
@@ -198,32 +201,17 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
             else:
                 raise RequestConflictError("تاریخ یکی از ترددهای کاراوب نامعتبر است؛ با منابع انسانی هماهنگ کنید.")
         return date_cache[jday]
-    edit_key=candidate.get("_editing_key")
-    extra=f"{n.c('datafile','id')} AS MarkKey, " if edit_key is not None else ""
-    from app.services.leave_effects import provenance,direct_match
-    origin=provenance(n,True) if sh is not None and not point and edit_key is None else ""
-    modified = n.c("datafile","modify") if n.has("datafile","modify") else "NULL"
-    if origin and "AS Edited" in origin:
-        extra+=origin+f"{n.c('datafile','duration')} AS Duration,{n.c('datafile','branch_code')} AS BranchCode, "
-    marker="" if "AS Edited" in extra else f"{modified} AS Edited, "
     cur.execute(
-        f"SELECT {extra}{marker} {n.df_date} AS DateInt, {n.df_time} AS Time, {n.c('datafile', 'status')} AS Status "
-        f"FROM {n.df_table} AS d WITH (UPDLOCK, HOLDLOCK) "
+        f"SELECT {n.df_date} AS DateInt, {n.df_time} AS Time, {n.c('datafile', 'status')} AS Status "
+        f"FROM {n.df_table} WITH (UPDLOCK, HOLDLOCK) "
         f"WHERE {n.df_emp_no} = %(e)s AND {n.df_date} BETWEEN %(f)s AND %(t)s "
         f"ORDER BY {n.df_date}, {n.df_time}",
         {"e": emp, "f": jalali_int(scan_first), "t": jalali_int(scan_last)},
     )
     punches = []
     for row in cur.fetchall():
-        if edit_key is not None and row["MarkKey"]==edit_key:
-            row=dict(row,Status=0)
         day = actual_day(int(row["DateInt"]))
         punches.append((day.toordinal() * 1440 + compact_time_to_minutes(int(row["Time"])), row))
-    for t,mark in punches:
-        if mark.get("Edited") and target[0]<=t<target[1]:
-            conflict_message(mark["DateInt"],for_approval)
-    if point and any(t == target[0] and int(r.get("Status") or 0) for t,r in punches):
-        conflict_message(jalali_int(start),for_approval)
     if not any(int(row.get("Status") or 0) for _, row in punches):
         return  # Ordinary attendance/absence inferred from missing punches is not a conflict.
     conflict = None
@@ -246,27 +234,15 @@ def assert_no_attendance_conflict(cur, n, candidate, *, jalali_int, shift_ref=No
         # is known, only the candidate's calendar dates are considered.
         lo, hi = (bounds[0] - 180, bounds[1] + 360) if bounds else (base, (last.toordinal() + 1) * 1440 - 1)
         relevant = [(t, row) for t, row in punches if lo <= t <= hi]
-        if not point and edit_key is None and isinstance(ref,tuple):
-            branch=candidate.get("_Branch") or getattr(n.leave,"branch_code_value",None) or getattr(n.leave,"_site_branch",None) or 1
-            same=direct_match(dict(candidate,_Branch=branch),[(t-base,p) for t,p in relevant],ref)
-            if same and not marked_hourly_conflict([(t,dict(p,Status=0) if p is same else p) for t,p in relevant],target,bounds):
-                candidate["_direct"]=True
-                return
         conflict = marked_hourly_conflict(relevant, target, bounds)
-        if not point and not conflict and match_punch and n.can_write_hourly:
+        if not conflict and match_punch and n.can_write_hourly:
             # Also prevent two otherwise disjoint requests sharing the same
             # marked punch because of matching tolerance.
             matched, matched_day = match_punch(cur, n, emp, start, s, e, ref)
             if matched and int(matched.get("Status") or 0):
                 conflict = {"DateInt": jalali_int(matched_day)}
     if conflict:
-        conflict_message(conflict["DateInt"], for_approval)
-
-
-def conflict_message(day, for_approval, title=""):
-    subject = "درخواست‌دهنده" if for_approval else "شما"
-    label = f"«{title}»" if title else "سابقه‌ای در سیستم حضور و غیاب"
-    raise RequestConflictError(
-        f"در تاریخ {_date_label(day)} برای {subject} {label} ثبت شده است. "
-        "بازه درخواستی با سابقه ثبت شده موجود تداخل دارد، از طریق منوی گزارش تردد بازه انتخابی را بررسی نمائید یا در صورت لزوم به واحد منابع انسانی مراجعه نمائید."
-    )
+        raise RequestConflictError(
+            f"در تاریخ {_date_label(conflict['DateInt'])} قبلاً علامت مؤثر کارکرد ثبت شده است. "
+            "بازه درخواست با ثبت موجود تداخل دارد یا قابل تطبیق قطعی نیست؛ با منابع انسانی هماهنگ کنید."
+        )

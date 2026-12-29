@@ -244,28 +244,3 @@ class LeaveRequestReassignment(Base, TimestampMixin):
     to_emp_no: Mapped[int] = mapped_column(Integer, nullable=False)
     reason: Mapped[str] = mapped_column(String(200), nullable=False)
     by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-
-
-class LeaveReceipt(Base, TimestampMixin):
-    """One locked portal origin per external request. No inferred legacy ownership."""
-    __tablename__ = "leave_receipts"
-    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), primary_key=True)
-    request_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
-    source: Mapped[str] = mapped_column(String(64))
-    stamp: Mapped[str] = mapped_column(String(64))
-    effect: Mapped[dict] = mapped_column(JSON)
-    history: Mapped[list] = mapped_column(JSON)
-    reviewer_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), index=True)
-
-
-class LeaveAdminChange(Base, TimestampMixin):
-    """Append-only portal journal, separate from the employee cancellation sequence."""
-    __tablename__ = "leave_admin_changes"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
-    request_id: Mapped[int] = mapped_column(Integer, index=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    action: Mapped[str] = mapped_column(String(32))
-    reason: Mapped[str] = mapped_column(String(500))
-    details: Mapped[dict] = mapped_column(JSON)

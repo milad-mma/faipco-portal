@@ -151,10 +151,9 @@ export async function adminUpdateLeaveRequest(siteId, requestId, payload) {
   return data;
 }
 
-export async function adminDeleteLeaveRequest(siteId, requestId, stamp) {
+export async function adminDeleteLeaveRequest(siteId, requestId) {
   await apiClient.delete(
     `/leave-requests/sites/${siteId}/requests/${requestId}`,
-    stamp ? { headers: { "X-Leave-Stamp": stamp } } : {},
   );
 }
 
@@ -188,10 +187,5 @@ export async function fetchLeaveStuckRequests(siteId) {
 // «انتقال به تأییدکننده‌های فعلی»؛ خروجی: { reassigned, unresolved }
 export async function reassignLeaveApprovers(siteId) {
   const { data } = await apiClient.post(`/leave-requests/sites/${siteId}/reassign-approvers`);
-  return data;
-}
-
-export async function inspectLeaveRequest(site, id) {
-  const {data} = await apiClient.get(`/leave-requests/sites/${site}/requests/${id}/inspection`);
   return data;
 }

@@ -173,29 +173,6 @@ async def restrict_delivery_audience(db, job, ids, now):
             return set()
         from app.services.leave_request_service import LeaveRequestService
         service = LeaveRequestService(db)
-        if kind.startswith("cancel_"):
-            from app.models.leave_request import LeaveReceipt
-            parts = event_id.split(".")
-            if len(parts) != 3 or not all(k.isdigit() for k in parts):
-                return set()
-            site,seq,target = map(int,parts)
-            rec = await db.get(LeaveReceipt,(site,int(object_id)))
-            if (not rec or not rec.history or seq != len(rec.history)
-                    or kind != "cancel_"+rec.history[-1]["stage"]
-                    or target not in (rec.employee_id,rec.reviewer_id)):
-                return set()
-            recipient = await db.get(Employee,target)
-            if not recipient or not recipient.is_active or not recipient.is_enabled:
-                return set()
-            if site not in await service._same_source_site_ids(recipient.site_id):
-                return set()
-            if target == rec.employee_id:
-                rows = await service.list_my_requests(recipient,request_id=int(object_id))
-            else:
-                rows = await service.list_pending_for_approver(recipient,request_id=int(object_id))
-            if not any(r.get("cancellation_stage")==rec.history[-1]["stage"] for r in rows):
-                return set()
-            return set(await db.scalars(select(User.id).where(User.id.in_(ids),User.is_active,User.employee_id==target)))
         users = (await db.execute(select(User.id, Employee).join(Employee, Employee.id == User.employee_id)
             .where(User.id.in_(ids), Employee.site_id == int(site_id)))).all()
         allowed = set()
@@ -203,7 +180,7 @@ async def restrict_delivery_audience(db, job, ids, now):
             if kind in ("approver_pending", "hr_pending"):
                 rows = await service.list_pending_for_approver(employee, request_id=int(object_id))
                 valid = any(str(r["request_id"]) == object_id and r["status"] == "pending"
-                            and not r.get("cancellation_sequence") and (kind != "hr_pending" or r.get("awaiting_hr")) for r in rows)
+                            and (kind != "hr_pending" or r.get("awaiting_hr")) for r in rows)
             else:
                 rows = await service.list_my_requests(employee, request_id=int(object_id))
                 expected = {"approved": "approved", "rejected": "rejected",
