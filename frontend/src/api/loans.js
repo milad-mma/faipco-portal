@@ -187,11 +187,14 @@ export async function reviewReceipt(site, id, token, original, signal) {
   return data;
 }
 
-export async function previewInstallments(site, { code, month, notices }, files, signal) {
+export async function previewInstallments(site, { code, month, notices, replace=false, include_new=true }, files, signal, picks={}) {
   const form = new FormData();
   form.append("code", code);
   form.append("month", month);
   form.append("notices", notices);
+  form.append("replace",String(replace));
+  form.append("include_new",String(include_new));
+  form.append("picks",JSON.stringify(picks));
   const ids = notices.split(",").filter(id => files[id]);
   form.append("file_ids", ids.join(","));
   ids.forEach(id => form.append("originals", files[id]));
@@ -200,8 +203,8 @@ export async function previewInstallments(site, { code, month, notices }, files,
   return data;
 }
 
-export async function confirmInstallments(site, { actions, stamp, proof }, signal) {
+export async function confirmInstallments(site, { actions, stamp, proof }, signal, approved=false) {
   const { data } = await apiClient.post(`/loans/admin/sites/${site}/payroll-review/batch/confirm`,
-    { actions, stamp, proof }, { signal, timeout: 240000 });
+    { actions, stamp, proof, ...(approved ? {approve_replacements:true} : {}) }, { signal, timeout: 240000 });
   return data;
 }

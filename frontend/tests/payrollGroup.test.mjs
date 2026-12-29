@@ -32,3 +32,17 @@ test("approval submits only the signed preview, no re-upload, no resend",async()
   assert.equal(calls[0][0],"/loans/admin/sites/8/payroll-review/batch/confirm");
   assert.deepEqual(calls[0][1],proof);
 });
+
+test("replacement is opt-in and approval and row choices are explicit",async()=>{
+  const {api,calls}=transport();
+  const scope={code:"",month:"1405/07",notices:""};
+  await api.previewInstallments(7,scope,{});
+  assert.equal(calls[0][1].get("replace"),"false");
+  assert.equal(calls[0][1].get("include_new"),"true");
+  await api.previewInstallments(7,{...scope,replace:true,include_new:false},{},undefined,{42:2});
+  assert.equal(calls[1][1].get("replace"),"true");
+  assert.equal(calls[1][1].get("include_new"),"false");
+  assert.deepEqual(JSON.parse(calls[1][1].get("picks")),{"42":2});
+  await api.confirmInstallments(7,{actions:[],stamp:123,proof:"example"},undefined,true);
+  assert.equal(calls[2][1].approve_replacements,true);
+});

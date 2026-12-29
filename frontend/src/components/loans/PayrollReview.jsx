@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, Card, CardContent, Checkbox, Chip, Dialog, DialogTitle, DialogContent,
-  DialogActions, LinearProgress, MenuItem, Pagination, Stack, TextField, Typography,
+  DialogActions, FormControlLabel, LinearProgress, MenuItem, Pagination, Stack, TextField, Typography,
 } from "@mui/material";
 import { payrollReview, previewInstallments, confirmInstallments } from "../../api/loans";
 import { errText, formatRial } from "./LoanShared";
 import PillTabs from "../PillTabs";
 
-const initial = { code: "", month: "", notices: "", state: "", page: 1, history: false };
+const initial = { code: "", month: "", notices: "", state: "", page: 1, history: false, include_new:true, replace:false };
 const tabs = [{key:"due", label:"اقساط سررسیدشده"}, {key:"history", label:"سوابق پرداخت"}];
 const num = n => Number(n).toLocaleString("fa-IR");
 const sum = counts => Object.values(counts).reduce((a,b) => a+b, 0);
 
-function Installment({row:r}) {
+function Installment({row:r,onPick,pick,busy}) {
   const paid = r.state.startsWith("paid_");
   return <Card variant="outlined"><CardContent>
     <Stack direction={{xs:"column",sm:"row"}} gap={1} alignItems={{xs:"start",sm:"center"}} justifyContent="space-between">
@@ -29,6 +29,29 @@ function Installment({row:r}) {
       <Typography variant="body2">مانده طبق جدول {formatRial(r.expected)}</Typography>
       {!paid && <Typography variant="body2">مانده در فیش {formatRial(r.balance)}</Typography>}
     </Box>
+    {r.prior && r.prior!=="new" && <Alert severity="warning" sx={{mt:1}}>
+      {r.prior==="manual_paid"?"پرداخت دستی مالی":r.prior==="manual_cancel"?"لغو دستی پرداخت":`پرداخت از فیش دیگر · اطلاعیه ${r.prior_notice??"—"}`}
+      {" ← ثبت از فیش انتخابی"}
+    </Alert>}
+    {!paid && !!r.details?.length && <Box component="details" sx={{mt:1}}>
+      <Typography component="summary" color="primary" sx={{cursor:"pointer"}}>جزئیات تطبیق</Typography>
+      <Stack spacing={1} sx={{mt:1}}>
+        {r.details.map(d=><Box key={d.row} sx={{p:1,border:1,borderRadius:2,borderColor:d.selected?"success.main":"divider"}}>
+          <Typography variant="body2" fontWeight={600}>ردیف {num(d.row)} · {d.name||"وام بدون عنوان"}</Typography>
+          <Typography variant="body2">کسر {formatRial(d.amount)} · مانده {formatRial(d.balance)}</Typography>
+          <Typography variant="body2" color={d.selected?"success.main":"text.secondary"}>
+            {d.used?"متصل به قسط دیگر":d.selected?"انتخاب‌شده برای این قسط":d.fits?"مبلغ و مانده منطبق":d.amount===r.amount?"مانده متفاوت":"مبلغ متفاوت"}
+          </Typography>
+        </Box>)}
+      </Stack>
+    </Box>}
+    {onPick && (r.state==="ambiguous" || pick) && <TextField fullWidth select size="small" sx={{mt:2}}
+      disabled={busy} label="ردیف فیش برای این قسط" value={pick||""} onChange={e=>onPick(r.id,e.target.value)}>
+      <MenuItem value="">بدون انتخاب دستی</MenuItem>
+      {r.details.filter(d=>d.fits&&!d.used).map(d=><MenuItem key={d.row} value={d.row}>
+        ردیف {num(d.row)} · {d.name||"بدون عنوان"} · {formatRial(d.amount)}
+      </MenuItem>)}
+    </TextField>}
   </CardContent></Card>;
 }
 
@@ -45,6 +68,14 @@ export default function PayrollReview({site}) {
   const [page,setPage]=useState(1);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
+  const [approved,approve]=useState(false);
+  const [picks,setPicks]=useState({});
+  const [dirty,setDirty]=useState(false);
+  function choose(id,n) {
+    const next={...picks};
+    if(n) next[id]=n; else delete next[id];
+    setPicks(next);setDirty(true);approve(false);
+  }
   const active=useRef(null);
   const ids=params.notices?params.notices.split(","):[];
   useEffect(()=>()=>active.current?.abort(),[]);
@@ -64,6 +95,7 @@ export default function PayrollReview({site}) {
 
   function change(patch) {
     if (busy) return;
+    if ("history" in patch) patch={...patch,replace:false,include_new:true};
     setMessage("");setResult(null);
     const reset="month" in patch || "history" in patch || "code" in patch;
     if(reset){setFiles({});setOptions([]);}
@@ -81,14 +113,16 @@ export default function PayrollReview({site}) {
         a.href=URL.createObjectURL(blob);a.download="loan-review.xlsx";a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),1000);
       } else if(action==="confirm") {
-        const data=await confirmInstallments(site,preview,c.signal);
+        const data=await confirmInstallments(site,preview,c.signal,approved);
         if(c.signal.aborted)return;
         setPreview(null);setFiles({});setOptions([]);setResult(null);
         setMessage(`${num(data.paid)} قسط از ${num(data.receipts)} فیش ثبت شد. فیش جدیدی ارسال نشد.`);
-        setParams({...params,page:1,notices:"",state:""});
+        setParams({...params,page:1,notices:"",state:"",replace:false,include_new:true});
       } else {
-        const data=await previewInstallments(site,params,files,c.signal);
-        if(!c.signal.aborted){setPreview(data);setPage(1);}
+        approve(false);
+        if(action==="preview")setPicks({});
+        const data=await previewInstallments(site,params,files,c.signal,action==="refresh"?picks:{});
+        if(!c.signal.aborted){setPreview(data);setDirty(false);if(action!=="refresh")setPage(1);}
       }
     } catch(e) {
       if(!c.signal.aborted){
@@ -100,10 +134,11 @@ export default function PayrollReview({site}) {
 
   const history=params.history;
   const ready=preview?.counts.ready||0;
-  const canPreview=!history && !!result?.total && (ids.length>0 || params.month.trim()) && (!params.state||params.state==="ready");
+  const replacements=preview?.counts.replace||0;
+  const canPreview=(params.include_new||params.replace)&&!history && !!result?.total && (ids.length>0 || params.month.trim()) && !params.state;
   return <Stack spacing={2} dir="rtl">
     <PillTabs tabs={tabs} value={history?"history":"due"} onChange={v=>change({history:v==="history"})} sx={{mb:0}}/>
-    {!history&&<Typography variant="body2">فقط اقساط پرداخت‌نشده تا ماه جاری نمایش داده می‌شوند. برای بررسی گروهی یک دوره یا چند اطلاعیه انتخاب کنید.</Typography>}
+    {!history&&<Typography variant="body2">برای بررسی گروهی، یک ماه یا چند اطلاعیه انتخاب کنید. با فعال کردن جایگزینی، پرداخت‌های قبلی همان دوره هم بررسی می‌شوند.</Typography>}
     <Stack direction={{xs:"column",md:"row"}} gap={1}>
       <TextField size="small" disabled={busy} label="کد پرسنلی" value={params.code} onChange={e=>change({code:e.target.value})}/>
       <TextField select size="small" disabled={busy} sx={{minWidth:150}} label="ماه سررسید" value={params.month} onChange={e=>change({month:e.target.value})}>
@@ -118,6 +153,13 @@ export default function PayrollReview({site}) {
       <Button disabled={busy||!result?.total} onClick={()=>run("export")}>خروجی اکسل</Button>
     </Stack>
     {!history&&<>
+      <Stack>
+        <FormControlLabel control={<Checkbox checked={params.include_new} disabled={busy}
+          onChange={e=>change({include_new:e.target.checked,state:""})}/>} label="ثبت اقساط منطبق و پرداخت‌نشده"/>
+        <FormControlLabel control={<Checkbox checked={params.replace} disabled={busy}
+          onChange={e=>change({replace:e.target.checked,state:""})}/>} label="جایگزینی پرداخت‌ها و تصمیم‌های قبلی مالی با فیش منطبق"/>
+      </Stack>
+      {params.replace&&<Alert severity="warning">برای تغییر منبع پرداخت، اطلاعیه مقصد را انتخاب کنید. پرداخت قبلی دوباره از بدهی کم نمی‌شود. حذف فیش جایگزین، وضعیت قبلی را برمی‌گرداند مگر اینکه مالی بعداً تصمیم دیگری گرفته باشد.</Alert>}
       <TextField select label="اطلاعیه‌های حقوق" disabled={busy||!options.length} size="small" value={ids}
         SelectProps={{multiple:true,renderValue:values=>values.map(id=>`شماره ${num(id)}`).join("، ")}}
         onChange={e=>change({notices:e.target.value.join(","),state:""})}>
@@ -137,8 +179,10 @@ export default function PayrollReview({site}) {
       {result&&<Stack gap={1} direction="row" flexWrap="wrap">
         <Chip label={`سررسیدشده ${num(sum(result.counts))}`}/>
         <Chip color="success" variant="outlined" label={`منطبق ${num(result.counts.ready||0)}`}/>
-        <Chip color="warning" variant="outlined" label={`نیازمند بررسی ${num(sum(result.counts)-(result.counts.ready||0))}`}/>
+        {params.replace&&<Chip color="warning" variant="outlined" label={`جایگزینی ${num(result.counts.replace||0)}`}/>}
+        <Chip variant="outlined" label={`سایر موارد ${num(sum(result.counts)-(result.counts.ready||0)-(result.counts.replace||0))}`}/>
       </Stack>}
+      {params.state&&<Alert severity="info">برای پیش‌نمایش همه اقساط محدوده، فیلتر نتیجه را روی «همه» بگذارید.</Alert>}
       <Button disabled={busy||!canPreview} variant="contained" onClick={()=>run("preview")}>پیش‌نمایش گروهی همه صفحات</Button>
     </>}
     {message&&<Alert severity="success">{message}</Alert>}
@@ -151,16 +195,20 @@ export default function PayrollReview({site}) {
       <DialogTitle>تأیید گروهی اقساط</DialogTitle>
       <DialogContent dividers><Stack spacing={1.5}>
         {busy&&<LinearProgress/>}
-        <Alert severity={ready?"info":"warning"}>
-          {num(ready)} قسط منطبق از {num(preview?.items.length||0)} قسط در همه صفحات ثبت خواهد شد. موارد دارای مغایرت تغییری نمی‌کنند.
+        <Alert severity={ready+replacements?"info":"warning"}>
+          {num(ready)} ثبت جدید و {num(replacements)} جایگزینی از {num(preview?.items.length||0)} قسط در همه صفحات. موارد دارای مغایرت تغییری نمی‌کنند.
           فیش جدید صادر نمی‌شود. تسویه وام می‌تواند اعلان عادی وام ایجاد کند.
         </Alert>
-        {preview?.items.slice((page-1)*15,page*15).map(r=><Installment key={r.id} row={r}/>)}
+        {preview?.counts.ambiguous>0&&<Alert severity="info">برای موارد مبهم، جزئیات را ببینید و ردیف منطبق را انتخاب کنید. هر ردیف فقط یک بار قابل انتخاب است.</Alert>}
+        {preview?.items.slice((page-1)*15,page*15).map(r=><Installment key={r.id} row={r} onPick={choose} pick={picks[r.id]} busy={busy}/>)}
         {preview?.items.length>15&&<Pagination page={page} count={Math.ceil(preview.items.length/15)} onChange={(_,v)=>setPage(v)}/>}
+        {replacements>0&&!dirty&&<FormControlLabel control={<Checkbox checked={approved} disabled={busy} onChange={e=>approve(e.target.checked)}/>}
+          label={`جایگزینی ${num(replacements)} تصمیم یا پرداخت قبلی را تأیید می‌کنم`}/>}
       </Stack></DialogContent>
       <DialogActions>
         <Button disabled={busy} onClick={()=>setPreview(null)}>انصراف</Button>
-        <Button disabled={busy||!preview?.proof||!ready} variant="contained" onClick={()=>run("confirm")}>تأیید و ثبت {num(ready)} قسط</Button>
+        {dirty?<Button disabled={busy} variant="contained" onClick={()=>run("refresh")}>بررسی دوباره انتخاب‌ها</Button>:
+        <Button disabled={busy||!preview?.proof||!(ready+replacements)||(replacements>0&&!approved)} variant="contained" onClick={()=>run("confirm")}>تأیید و ثبت {num(ready+replacements)} قسط</Button>}
       </DialogActions>
     </Dialog>
   </Stack>;

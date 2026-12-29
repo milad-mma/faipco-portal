@@ -25,42 +25,121 @@ def snapshot(rec):
         return dict(month=None, rows=[], state="format")
 
 
+def prior_state(inst, previous):
+    """Snapshot only the authority being replaced; never infer a manual payment from the amount."""
+    return dict(
+        paid_at=inst.paid_at.isoformat() if inst.paid_at else None,
+        source=inst.paid_source,
+        manual=inst.manual_override,
+        match=previous.id if previous else None,
+        overridden=bool(previous and previous.manual),
+    )
+
+
+def resolve(requests, rec, data, active, blocked, replace=False, include_new=True, choices=None):
+    """Resolve each term independently. A row is automatic only if unique in both directions."""
+    from collections import Counter
+
+    choices = choices or {}
+    month = data.get("month")
+    status = {}
+    options = {}
+    pairs = []
+    terms = []
+    for req in requests:
+        due = [i for i in req.installments if i.due_month == month]
+        for inst in due:
+            if len(due) != 1:
+                status[inst.id] = "ambiguous"
+                continue
+            terms.append((req, inst))
+            if data["state"] != "ready":
+                status[inst.id] = "empty_due" if data["state"] == "empty" else data["state"]
+                continue
+            balance = sum(i.amount for i in req.installments if i.seq > inst.seq)
+            same = [j for j, (amount, b) in enumerate(data["rows"], 1) if amount == inst.amount]
+            options[inst.id] = [j for j in same if data["rows"][j - 1][1] == balance]
+            if not options[inst.id]:
+                status[inst.id] = "balance" if same else "amount"
+    owners = Counter(n for candidates in options.values() for n in candidates)
+    current = {m.installment_id: m for m in active}
+    occupied = {m.row_no: m.installment_id for m in active if m.receipt_id == rec.id}
+    claimed = set()
+    for req, inst in terms:
+        candidates = options.get(inst.id, [])
+        if not candidates:
+            continue
+        old = current.get(inst.id)
+        source = getattr(inst, "paid_source", None)
+        events = getattr(req, "events", [])
+        manual_cancel = any(
+            e.action == "installment_unpaid" and e.actor_user_id and f"({month})" in (e.note or "") for e in events
+        )
+        if old and not old.manual and old.receipt_id == rec.id:
+            status[inst.id] = "paid"
+            continue
+        if source and not old:
+            status[inst.id] = "legacy"
+            continue
+        if old and not old.manual and (source != f"receipt:{old.receipt_id}" or inst.paid_at != old.created_at):
+            status[inst.id] = "legacy"
+            continue
+        if old and not old.manual:
+            kind = "other_receipt"
+        elif inst.paid_at:
+            kind = "manual_paid"
+        elif old or getattr(inst, "manual_override", False) or inst.id in blocked or manual_cancel:
+            kind = "manual_cancel"
+        elif req.status != R.STATUS_ACTIVE:
+            status[inst.id] = "manual_cancel"
+            continue
+        else:
+            kind = "new"
+        if kind != "new" and not replace:
+            status[inst.id] = kind
+            continue
+        if kind == "new" and not include_new:
+            status[inst.id] = "not_selected"
+            continue
+        selected = choices.get(str(inst.id))
+        if selected is not None:
+            if selected not in candidates:
+                raise ValueError("ردیف انتخابی با مبلغ و مانده قسط سازگار نیست")
+            n = selected
+        elif len(candidates) == 1 and owners[candidates[0]] == 1:
+            n = candidates[0]
+        else:
+            status[inst.id] = "ambiguous"
+            continue
+        if n in claimed or occupied.get(n, inst.id) != inst.id:
+            if selected is not None:
+                raise ValueError("هر ردیف فیش فقط برای یک قسط قابل استفاده است")
+            status[inst.id] = "used"
+            continue
+        amount, balance = data["rows"][n - 1]
+        other = [
+            m
+            for m in active
+            if m.installment_id != inst.id
+            and m.installment_id not in {i.id for _, i, *_ in pairs}
+            and (m.amount, m.balance) == (amount, balance)
+        ]
+        if len(other) + sum(data["rows"][j - 1] == [amount, balance] for j in claimed) >= len(candidates):
+            status[inst.id] = "used"
+            continue
+        claimed.add(n)
+        status[inst.id] = "ready" if kind == "new" else "replace"
+        pairs.append((req, inst, n, old, kind))
+    return status, options, pairs
+
+
 def plan(requests, data, blocked):
-    """Match only the actual due period. Later payments cannot shift historical balances."""
-    month = data["month"]
-    chosen = []
+    """Compatibility summary for the original rule tests."""
     if not requests:
         return "missing", []
-    for amount, balance in data["rows"]:
-        options = []
-        reason = "amount"
-        for req in requests:
-            schedule = sorted(req.installments, key=lambda x: x.seq)
-            due = [i for i in schedule if i.due_month == month]
-            if len(due) != 1:
-                if reason == "amount":
-                    reason = "due"
-                continue
-            inst = due[0]
-            if inst.amount != amount:
-                continue
-            if sum(i.amount for i in schedule if i.seq > inst.seq) != balance:
-                reason = "balance"
-                continue
-            if (
-                inst.paid_at
-                or getattr(inst, "manual_override", False)
-                or inst.id in blocked
-                or req.status != R.STATUS_ACTIVE
-            ):
-                return "manual", []
-            options.append((req, inst))
-        if not options:
-            return reason, []
-        if len(options) != 1 or options[0] in chosen:
-            return "ambiguous", []
-        chosen.append(options[0])
-    return "ready", chosen
+    states, _, pairs = resolve(requests, None, data, [], blocked)
+    reason = next(iter(states.values()), "due")
+    return ("ready" if pairs else "manual" if reason == "manual_cancel" else reason), [(q, i) for q, i, *_ in pairs]
 
 
 async def evaluate(service, rec, data, actor, apply=False):
@@ -68,6 +147,11 @@ async def evaluate(service, rec, data, actor, apply=False):
     month = data.get("month")
     if data["state"] != "ready":
         return data["state"], []
+    from app.core.persian_date import get_current_jalali_year_month
+
+    year, current = get_current_jalali_year_month()
+    if month and month > f"{year:04d}/{current:02d}":
+        return "due", []
     emp = await db.get(Employee, rec.employee_id, with_for_update=True, populate_existing=True)
     if (
         not emp
@@ -104,46 +188,42 @@ async def evaluate(service, rec, data, actor, apply=False):
         ).all()
     )
     state, pairs = assess(requests, rec, data, active, blocked)
-    details = [[q.id, i.id, i.seq] for q, i in pairs]
+    details = [[q.id, i.id, i.seq] for q, i, *_ in pairs]
     if not apply or not pairs:
         return state, details
-    record(service, rec, data, pairs, actor)
+    states, _, _ = resolve(requests, rec, data, active, blocked)
+    partial = any(v not in ("ready", "paid") for v in states.values())
+    await record(service, rec, data, pairs, actor)
     await db.flush()
-    return "paid", details
+    return ("partial" if partial else "paid"), details
 
 
 def assess(requests, rec, data, active, blocked):
-    month = data.get("month")
     if data["state"] != "ready":
         return data["state"], []
-    if active:
-        if any(m.manual for m in active):
-            return "manual", []
-        if any(m.request_id not in {req.id for req in requests} for m in active):
-            return "scope", []
-        same = sorted((m.amount, m.balance) for m in active) == sorted(map(tuple, data["rows"]))
-        return ("paid" if all(m.receipt_id == rec.id for m in active) else "duplicate" if same else "conflict"), []
-    if any(
-        e.action == "installment_unpaid" and e.actor_user_id and f"({month})" in (e.note or "")
-        for q in requests
-        for e in q.events
+    states, _, pairs = resolve(requests, rec, data, active, blocked)
+    if pairs:
+        return "ready", pairs
+    if (
+        len(active)
+        and all(not m.manual for m in active)
+        and sorted((m.amount, m.balance) for m in active) == sorted(map(tuple, data["rows"]))
     ):
-        return "manual", []
-    if any(
-        (i.paid_source or "").startswith("payslip-notice:") or i.paid_source == f"payslip:{month}"
-        for req in requests
-        for i in req.installments
-    ):
-        return "legacy", []
-    return plan(requests, data, blocked)
+        return ("paid" if all(m.receipt_id == rec.id for m in active) else "duplicate"), []
+    return next(iter(states.values()), "missing" if not requests else "due"), []
 
 
-def record(service, rec, data, pairs, actor):
+async def record(service, rec, data, pairs, actor):
     db = service.db
     month = data["month"]
-    for n, (req, inst) in enumerate(pairs, 1):
+    for req, inst, n, old, kind in pairs:
         amount, balance = data["rows"][n - 1]
         stamp = now()
+        saved = prior_state(inst, old) if kind != "new" else None
+        if old:
+            old.reversed_at = stamp
+            old.reversed_by = actor
+            await db.flush()
         db.add(
             Match(
                 receipt_id=rec.id,
@@ -155,17 +235,16 @@ def record(service, rec, data, pairs, actor):
                 balance=balance,
                 created_at=stamp,
                 actor_id=actor,
+                prior_decision=json.dumps(saved) if saved else None,
             )
         )
+        inst.manual_override = False
         inst.paid_at = stamp
         inst.paid_source = f"receipt:{rec.id}"
-        service._event(
-            req,
-            "installment_paid",
-            "فیش حقوقی",
-            actor,
-            f"قسط {inst.seq}، دوره {month}، اطلاعیه {rec.notice_id}، فیش {rec.id}",
-        )
+        text = f"قسط {inst.seq}، دوره {month}، اطلاعیه {rec.notice_id}، فیش {rec.id}، ردیف {n}"
+        if saved:
+            text += f"؛ جایگزینی با تأیید مالی ({LABELS[kind]})"
+        service._event(req, "payslip_replaced" if saved else "installment_paid", "فیش حقوقی", actor, text)
         service._sync_settled(req, "فیش حقوقی", actor)
 
 
@@ -209,8 +288,46 @@ async def preserve_manual(db, request_id, installment_id=None):
     await db.execute(query.values(manual=True))
 
 
+async def restoration(db, match):
+    """Walk past superseded notices that were subsequently deleted."""
+    prior = match.prior_decision
+    visited = set()
+    while prior:
+        saved = json.loads(prior)
+        mid = saved["match"]
+        if not mid or saved["overridden"]:
+            return saved, None
+        if mid in visited:
+            raise ValueError("زنجیره جایگزینی نامعتبر است")
+        visited.add(mid)
+        previous, deleted = (
+            await db.execute(
+                select(Match, Notice.is_deleted)
+                .join(Receipt, Receipt.id == Match.receipt_id)
+                .join(Notice, Notice.id == Receipt.notice_id)
+                .where(
+                    Match.id == mid,
+                    Match.installment_id == match.installment_id,
+                    Match.request_id == match.request_id,
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).one()
+        if not deleted:
+            return saved, previous
+        prior = previous.prior_decision
+    return {}, None
+
+
 async def reverse(db, notice, user):
     service = LoanService(db)
+    # A concurrent removal of a superseded source must serialize with restoration.
+    people = (
+        select(Receipt.employee_id)
+        .join(Match, Match.receipt_id == Receipt.id)
+        .where(Receipt.notice_id == notice.id)
+    )
+    await db.execute(select(Employee.id).where(Employee.id.in_(people)).order_by(Employee.id).with_for_update())
     rows = (
         await db.execute(
             select(Match, Receipt)
@@ -240,7 +357,25 @@ async def reverse(db, notice, user):
                 f"حذف اطلاعیه {notice.id}، حفظ تصمیم مالی برای قسط {inst.seq}",
             )
             continue
-        inst.paid_at = inst.paid_source = None
+        saved, previous = await restoration(db, match)
+        inst.paid_at = datetime.fromisoformat(saved["paid_at"]) if saved.get("paid_at") else None
+        inst.paid_source = saved.get("source") if not saved.get("overridden") else None
+        inst.manual_override = saved.get("manual")
+        if previous:
+            await db.flush()
+            previous.reversed_at = previous.reversed_by = None
+        if saved:
+            service._event(
+                req,
+                "payslip_restored",
+                user.username,
+                user.id,
+                f"بازیابی وضعیت قبلی قسط {inst.seq} پس از حذف اطلاعیه {notice.id}، "
+                + ("پرداخت شده" if inst.paid_at else "پرداخت نشده"),
+            )
+            rec.loan_result = "restored"
+            service._sync_settled(req, user.username, user.id)
+            continue
         if rec.loan_result != "manual":
             rec.loan_result = "reversed"
         service._event(
@@ -255,6 +390,7 @@ async def reverse(db, notice, user):
 
 LABELS = {
     "empty": "بدون کسر وام",
+    "restored": "بازیابی تصمیم قبلی",
     "period": "دوره نامعتبر",
     "format": "ساختار ناقص یا نیاز به فایل اصلی",
     "number": "مبلغ یا مانده ناخوانا",
@@ -262,14 +398,21 @@ LABELS = {
     "scope": "شناسه یا سایت نامطمئن",
     "missing": "وام قابل بررسی یافت نشد",
     "due": "سررسید منطبق نیست",
-    "amount": "مبلغ متفاوت",
-    "balance": "مانده متفاوت",
-    "manual": "پرداخت قبلی یا تصمیم مالی",
+    "amount": "هیچ ردیف هم‌مبلغی در فیش نیست",
+    "balance": "مبلغ برابر، مانده متفاوت",
+    "manual": "تصمیم دستی محفوظ است",
+    "manual_paid": "پرداخت دستی مالی",
+    "manual_cancel": "لغو دستی پرداخت",
+    "other_receipt": "پرداخت از فیش دیگر",
+    "replace": "آماده جایگزینی با تأیید مالی",
+    "not_selected": "ثبت جدید انتخاب نشده",
+    "used": "ردیف برای قسط دیگری استفاده شده",
     "ambiguous": "تطبیق مبهم",
     "duplicate": "فیش تکراری",
     "conflict": "مغایرت با فیش فعال",
     "legacy": "منشأ پرداخت قدیمی نامشخص",
     "paid": "پرداخت شد",
+    "partial": "اقساط منطبق ثبت شد، سایر اقساط نیاز به بررسی دارند",
     "ready": "آماده تأیید",
     "reversed": "برگشت خورد",
     "error": "خطای پردازش",

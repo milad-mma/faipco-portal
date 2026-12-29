@@ -1,5 +1,6 @@
 """Finance-only, site-scoped review. No notice creation or dispatch on replay."""
 
+from typing import Annotated
 import asyncio, hmac, io, json, time
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -56,10 +57,14 @@ async def report(
     user=Depends(get_current_user),
     notices: str = "",
     history: bool = False,
+    replace: bool = False,
+    include_new: bool = True,
 ):
     await authorize(db, user, site_id)
     code, month, selected = filters(code, month, notices)
-    result, _ = await worklist(db, site_id, code, month, [] if history else selected, history)
+    result, _ = await worklist(
+        db, site_id, code, month, [] if history else selected, history, replace=replace, include_new=include_new
+    )
     rows = [r for r in result["items"] if not state or r["state"] == state]
     if export:
         import openpyxl
@@ -125,6 +130,9 @@ async def preview_batch(
     originals: list[UploadFile] | None = File(None),
     db=Depends(get_db),
     user=Depends(get_current_user),
+    replace: Annotated[bool, Form()] = False,
+    include_new: Annotated[bool, Form()] = True,
+    picks: Annotated[str, Form()] = "{}",
 ):
     await authorize(db, user, site_id)
     code, month, selected = filters(code, month, notices)
@@ -156,7 +164,17 @@ async def preview_batch(
             files[nid] = {}
             for item in items:
                 files[nid][item.code] = item if item.code not in files[nid] else None
-        result, actions = await worklist(db, site_id, code, month, selected, False, files)
+        try:
+            choices = json.loads(picks)
+        except ValueError:
+            raise ValueError("انتخاب ردیف نامعتبر است") from None
+        if not isinstance(choices, dict) or any(
+            not k.isdigit() or type(v) != int or v < 1 for k, v in choices.items()
+        ):
+            raise ValueError("انتخاب ردیف نامعتبر است")
+        result, actions = await worklist(
+            db, site_id, code, month, selected, False, files, replace, include_new, choices
+        )
     except PayrollParseError as exc:
         raise HTTPException(400, "خواندن فایل اصلی ممکن نشد") from exc
     except ValueError as exc:
@@ -164,7 +182,7 @@ async def preview_batch(
     if set(selected) - {x["id"] for x in result["notices"]}:
         raise HTTPException(409, "یک اطلاعیه دیگر در محدوده اقساط انتخابی نیست. فهرست را تازه کنید.")
     ts = int(time.time())
-    proof = signature(["batch", user.id, site_id, actions], ts) if actions else None
+    proof = signature(["batch-v23", user.id, site_id, actions], ts) if actions else None
     return dict(result, actions=actions, stamp=ts, proof=proof)
 
 
@@ -172,6 +190,7 @@ class Confirmation(BaseModel):
     stamp: int
     actions: list[dict]
     proof: str
+    approve_replacements: bool = False
 
 
 @router.post("/admin/sites/{site_id}/payroll-review/batch/confirm")
@@ -182,9 +201,13 @@ async def confirm_batch(site_id: int, payload: Confirmation, db=Depends(get_db),
         not actions
         or not 0 <= int(time.time()) - payload.stamp <= 600
         or not payload.proof.isascii()
-        or not hmac.compare_digest(payload.proof, signature(["batch", user.id, site_id, actions], payload.stamp))
+        or not hmac.compare_digest(
+            payload.proof, signature(["batch-v23", user.id, site_id, actions], payload.stamp)
+        )
     ):
         raise HTTPException(409, "پیش‌نمایش معتبر نیست یا منقضی شده است")
+    if any(p[4] != "new" for a in actions for p in a["pairs"]) and not payload.approve_replacements:
+        raise HTTPException(409, "جایگزینی نیازمند تأیید صریح مالی است")
     try:
         count = await commit_batch(db, site_id, user.id, actions)
     except (ValueError, IntegrityError) as exc:
@@ -261,7 +284,7 @@ async def review(
         rec.loan_month = data["month"]
         rec.loan_data = json.dumps(data)
         state, actual = await evaluate(service, rec, data, user.id, True)
-        if state != "paid" or actual != pairs:
+        if state not in ("paid", "partial") or actual != pairs:
             raise HTTPException(409, "وضعیت قسط تغییر کرد")
         rec.loan_result = state
         await service._commit()

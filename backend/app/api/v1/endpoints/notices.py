@@ -837,8 +837,16 @@ async def payroll_impact(notice_id:int, site_id:int|None=None, db:AsyncSession=D
         await NoticeService(db)._check_report_site(notice_id,current_user,site_id)
     except NoticePermissionError as exc:
         raise HTTPException(403,str(exc)) from exc
-    rows=(await db.execute(select(PayrollMatch.manual,LoanRequest.status).join(
+    rows=(await db.execute(select(PayrollMatch,LoanRequest.status).join(
         PayrollReceipt,PayrollMatch.receipt_id==PayrollReceipt.id).join(LoanRequest,PayrollMatch.request_id==LoanRequest.id)
         .where(PayrollReceipt.notice_id==notice_id,PayrollMatch.reversed_at.is_(None)))).all()
-    return dict(count=sum(not m for m,s in rows),reopen=sum(not m and s==STATUS_SETTLED for m,s in rows),
-                manual=sum(m for m,s in rows))
+    from app.services.payroll_matching import restoration
+    count=reopen=kept=0
+    for match,status in rows:
+        prior,_=await restoration(db,match) if match.prior_decision and not match.manual else ({},None)
+        if match.manual or prior.get("paid_at"):
+            kept+=1
+        else:
+            count+=1
+            reopen+=int(status==STATUS_SETTLED)
+    return dict(count=count,reopen=reopen,manual=kept)

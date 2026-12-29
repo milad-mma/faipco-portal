@@ -11,7 +11,7 @@ from app.models.employee import Employee
 from app.models.loan import LoanRequest as Loan, LoanInstallment as Term
 from app.models.notice import Notice, NoticeType
 from app.models.payroll_receipt import PayrollMatch as Match, PayrollReceipt as Receipt
-from app.services.payroll_matching import LABELS, snapshot, assess
+from app.services.payroll_matching import LABELS, snapshot, resolve, prior_state
 
 
 def current_month():
@@ -94,24 +94,91 @@ async def ledger(db, site, people, lock=False):
     return by_emp, active, blocked, duplicates
 
 
-def decide(rec, data, books, active, blocked, duplicates):
+def decide(rec, data, books, active, blocked, duplicates, replace, include_new, choices):
     if rec.loan_site is None and rec.source_personnel_code in duplicates:
-        return "scope", []
-    return assess(books[rec.employee_id], rec, data, active[rec.employee_id, data["month"]], blocked)
+        return {}, {}, []
+    return resolve(
+        books[rec.employee_id],
+        rec,
+        data,
+        active[rec.employee_id, data["month"]],
+        blocked,
+        replace,
+        include_new,
+        choices,
+    )
 
 
-def assignment(rec, data, pairs):
+def assignment(rec, data, pairs, replace, include_new, choices):
+    local = {str(i.id): choices[str(i.id)] for _, i, *_ in pairs if str(i.id) in choices}
     return dict(
         receipt=rec.id,
         notice=rec.notice_id,
         employee=rec.employee_id,
         check=fingerprint(rec),
         data=data,
-        pairs=[[q.id, i.id, i.seq] for q, i in pairs],
+        replace=replace,
+        include_new=include_new,
+        choices=local,
+        pairs=[
+            [
+                q.id,
+                i.id,
+                i.seq,
+                n,
+                kind,
+                digest(
+                    [
+                        prior_state(i, old),
+                        q.status,
+                        sorted(
+                            e.id
+                            for e in q.events
+                            if e.action
+                            in (
+                                "installment_paid",
+                                "installment_unpaid",
+                                "payslip_restored",
+                                "payslip_replaced",
+                                "settled",
+                            )
+                        ),
+                    ]
+                ),
+            ]
+            for q, i, n, old, kind in pairs
+        ],
     )
 
 
-async def worklist(db, site, code="", month="", notices=(), history=False, originals=None):
+def titles(rec, size):
+    # Display-only. Neither assignment nor row identity uses the loan title.
+    if not rec or not size:
+        return []
+    try:
+        fields = [r for r in json.loads(rec.fields_json) if r.get("section") == "وام"]
+        names = [r.get("value") for r in fields if r.get("label") == "نام وام"]
+        if len(names) != size or "مانده" in names:
+            names = [r.get("label") for r in fields if r.get("label") != "نام وام"]
+        return names if len(names) == size else []
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
+async def worklist(
+    db,
+    site,
+    code="",
+    month="",
+    notices=(),
+    history=False,
+    originals=None,
+    replace=False,
+    include_new=True,
+    choices=None,
+):
+    choices = choices or {}
+    replace = replace and not history
     today = current_month()
     q = (
         select(Employee.id, Employee.personnel_code, Employee.first_name, Employee.last_name)
@@ -121,8 +188,12 @@ async def worklist(db, site, code="", month="", notices=(), history=False, origi
             Employee.site_id == site,
             Loan.site_id == site,
             Term.due_month <= today,
-            Loan.status.in_([R.STATUS_ACTIVE, R.STATUS_SETTLED]) if history else Loan.status == R.STATUS_ACTIVE,
-            Term.paid_at.is_not(None) if history else Term.paid_at.is_(None),
+            (
+                Loan.status.in_([R.STATUS_ACTIVE, R.STATUS_SETTLED])
+                if history or replace
+                else Loan.status == R.STATUS_ACTIVE
+            ),
+            Term.paid_at.is_not(None) if history else True if replace else Term.paid_at.is_(None),
         )
     )
     if code:
@@ -142,11 +213,13 @@ async def worklist(db, site, code="", month="", notices=(), history=False, origi
                 m = term.due_month
                 if m > today or not R.parse_month(m) or (month and month != m):
                     continue
-                if bool(term.paid_at) != history or (not history and loan.status != R.STATUS_ACTIVE):
+                if not replace and (
+                    bool(term.paid_at) != history or (not history and loan.status != R.STATUS_ACTIVE)
+                ):
                     continue
                 groups[eid, m].append((loan, term))
     history_sources = {}
-    if history and people:
+    if (history or replace) and people:
         history_sources = dict(
             (
                 await db.execute(
@@ -212,37 +285,56 @@ async def worklist(db, site, code="", month="", notices=(), history=False, origi
         rec = None
         data = {"rows": []}
         pairs = []
-        status = "absent"
-        if len(found) > 1:
-            status = "multiple"
+        states = {}
+        candidates = {}
+        status = "multiple" if len(found) > 1 else "absent"
         if len(found) == 1:
             rec, data = found[0]
-            status, pairs = decide(rec, data, books, active, blocked, duplicates)
-            if status == "empty":
-                status = "empty_due"
-            # An active receipt for another loan cannot mark an unpaid term as paid.
-            if status in ("paid", "duplicate"):
-                status = "unmatched"
+            status = "scope"
+            states, candidates, pairs = decide(
+                rec, data, books, active, blocked, duplicates, replace, include_new, choices
+            )
             if pairs:
-                actions.append(assignment(rec, data, pairs))
+                actions.append(assignment(rec, data, pairs, replace, include_new, choices))
+        names = titles(rec, len(data["rows"]))
         for loan, term in groups[key]:
-            result = status
+            result = states.get(term.id, status)
             source = rec.notice_id if rec else None
             if history:
                 source = history_sources.get(term.id)
                 result = "paid_auto" if term.paid_source else "paid_manual"
-            elif status == "ready" and (loan, term) not in pairs:
-                result = "unmatched"
-            match = next((i for i, pair in enumerate(pairs) if pair[1].id == term.id), None)
+            matched = next((p for p in pairs if p[1].id == term.id), None)
+            chosen = matched[2] if matched else None
+            possible = candidates.get(term.id, [])
             amounts = data["rows"]
-            deducted = (
-                amounts[match]
-                if match is not None
-                else amounts[0] if len(amounts) == 1 and len(groups[key]) == 1 and result != "unmatched" else None
-            )
+            deducted = amounts[chosen - 1] if chosen else amounts[possible[0] - 1] if len(possible) == 1 else None
+            if not deducted and len(amounts) == 1 and len(groups[key]) == 1:
+                deducted = amounts[0]
+            details = []
+            old = next((a for a in active[key] if a.installment_id == term.id), None)
+            for n, (amount, balance) in enumerate(amounts, 1):
+                used = any(
+                    a.receipt_id == rec.id and a.row_no == n and a.installment_id != term.id for a in active[key]
+                )
+                details.append(
+                    dict(
+                        row=n,
+                        name=names[n - 1] if names else None,
+                        amount=amount,
+                        balance=balance,
+                        fits=n in possible,
+                        used=used,
+                        selected=chosen == n,
+                    )
+                )
             rows.append(
                 dict(
                     id=term.id,
+                    details=details,
+                    prior=matched[4] if matched else None,
+                    prior_notice=history_sources.get(term.id),
+                    is_paid=bool(term.paid_at),
+                    receipt=rec.id if rec else None,
                     loan=loan.id,
                     seq=term.seq,
                     count=len(loan.installments),
@@ -258,6 +350,8 @@ async def worklist(db, site, code="", month="", notices=(), history=False, origi
                     label=LABELS[result],
                 )
             )
+    if choices and set(choices) != {k for a in actions for k in a["choices"]}:
+        raise ValueError("وضعیت ردیف انتخابی تغییر کرد. انتخاب‌ها را بررسی کنید")
     counts = Counter(r["state"] for r in rows)
     return (
         dict(
@@ -327,16 +421,18 @@ async def commit_batch(db, site, actor, actions):
         if key in seen or data["month"] > current_month():
             raise ValueError(fail)
         seen.add(key)
-        state, pairs = decide(rec, data, books, active, blocked, duplicates)
-        if state != "ready" or not pairs or assignment(rec, data, pairs) != action:
+        flags = (action["replace"], action["include_new"], action["choices"])
+        states, _, pairs = decide(rec, data, books, active, blocked, duplicates, *flags)
+        if not pairs or assignment(rec, data, pairs, *flags) != action:
             raise ValueError(fail)
-        validated.append((rec, data, pairs))
-    for rec, data, pairs in validated:
+        partial = any(v not in ("ready", "replace", "paid") for v in states.values())
+        validated.append((rec, data, pairs, partial))
+    for rec, data, pairs, partial in validated:
         rec.loan_site = site
         rec.loan_data = json.dumps(data)
         rec.loan_month = data["month"]
-        rec.loan_result = "paid"
-        record(service, rec, data, pairs, actor)
+        rec.loan_result = "partial" if partial else "paid"
+        await record(service, rec, data, pairs, actor)
     await db.flush()
     await service._commit()
-    return sum(len(pairs) for _, _, pairs in validated)
+    return sum(len(pairs) for _, _, pairs, _ in validated)

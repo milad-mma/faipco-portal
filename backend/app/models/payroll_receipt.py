@@ -74,8 +74,11 @@ class PayrollMatch(Base):
     reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reversed_by: Mapped[int | None]
     manual: Mapped[bool] = mapped_column(default=False)
+    prior_decision: Mapped[str | None] = mapped_column(Text)
     __table_args__ = (
-        UniqueConstraint("receipt_id", "row_no", name="uq_payroll_row"),
+        Index(
+            "uq_payroll_live_row", "receipt_id", "row_no", unique=True, postgresql_where=text("reversed_at IS NULL")
+        ),
         Index("uq_payroll_month", "request_id", "month", unique=True, postgresql_where=text("reversed_at IS NULL")),
         Index("uq_payroll_inst", "installment_id", unique=True, postgresql_where=text("reversed_at IS NULL")),
     )

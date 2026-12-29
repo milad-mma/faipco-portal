@@ -322,7 +322,7 @@ function ReportPage({ fetchPage, showSender = false, allowDelete = false, siteId
 
   const dialogs = <>
     {candidate && <NoteDialog open hideNote confirmDisabled={candidate.notice_type === "payroll" && (!impact || !!impact.failed)} title="حذف اطلاعیه" confirmLabel="حذف اطلاعیه"
-      warning={`${candidate.notice_type === "payroll" ? (!impact ? "در حال بررسی اثر مالی… " : impact.failed ? "بررسی مالی انجام نشد. برای تلاش دوباره پنجره را ببندید. " : `برگشت ${impact.count} پرداخت خودکار، بازگشایی ${impact.reopen} وام و حفظ ${impact.manual} تصمیم دستی. `) : ""}اطلاعیه «${candidate.title}» از پنل همهٔ دریافت‌کنندگان در تمام سایت‌ها حذف می‌شود. پیوست‌ها برای همیشه پاک می‌شوند و آمار بازدید باقی می‌ماند. ادامه می‌دهید؟`}
+      warning={`${candidate.notice_type === "payroll" ? (!impact ? "در حال بررسی اثر مالی… " : impact.failed ? "بررسی مالی انجام نشد. برای تلاش دوباره پنجره را ببندید. " : `برگشت ${impact.count} پرداخت خودکار، بازگشایی ${impact.reopen} وام و حفظ ${impact.manual} پرداخت یا تصمیم قبلی. `) : ""}اطلاعیه «${candidate.title}» از پنل همهٔ دریافت‌کنندگان در تمام سایت‌ها حذف می‌شود. پیوست‌ها برای همیشه پاک می‌شوند و آمار بازدید باقی می‌ماند. ادامه می‌دهید؟`}
       onClose={() => setCandidate(null)} onConfirm={confirmDelete} />}
     {selected && <NoticeReadersDialog key={selected.id + ":" + Boolean(readerList.unread)}
       noticeId={selected.id} unread={Boolean(readerList.unread)} siteId={siteId}
