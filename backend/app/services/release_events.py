@@ -10,7 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
+import stat
+import time
 from pathlib import Path
 
 import asyncpg
@@ -22,7 +25,39 @@ from app.services.cache_service import deployed_cache_refresh
 log = logging.getLogger("faipco.releases")
 CHANNEL = "faipco_frontend_published"
 ANDROID_CHANNEL = "faipco_android_inbox"
-android_waiters: dict[int, set[asyncio.Event]] = {}
+
+
+class InboxWait(asyncio.Event):
+    """Distinguish a drain wakeup from a committed inbox notification."""
+
+    draining = False
+
+
+android_waiters: dict[int, set[InboxWait]] = {}
+
+
+def _installer_marker():
+    invocation = os.environ.get("INVOCATION_ID", "")
+    if re.fullmatch(r"[a-f0-9]{32}", invocation) and int(invocation, 16):
+        return Path("/run") / f"faipco-drain-{invocation}"
+    return None
+
+
+def _draining(marker):
+    try:
+        info = marker.lstat()
+        return (stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+                and not info.st_mode & 0o022 and 0 <= time.time() - info.st_mtime < 90)
+    except OSError:
+        return False
+
+
+
+def installer_draining():
+    marker = _installer_marker()
+    return marker is not None and _draining(marker)
+
+
 CACHE_CHANNEL = "faipco_frontend_cache_refresh"
 BUILD_PATTERN = re.compile(r"^[a-zA-Z0-9._-]{1,96}$")
 LIVE_VERSION_FILE = Path(__file__).resolve().parents[3] / "frontend" / "dist" / "version.json"
@@ -50,6 +85,25 @@ class ReleaseBus:
         self._subscribers: set[asyncio.Queue[dict[str, str]]] = set()
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
+        self._monitor: asyncio.Task | None = None
+
+    def _wake_idle(self):
+        # No claims/ACKs or database writes. Do not evict queued events.
+        for waiters in android_waiters.values():
+            for waiter in waiters:
+                waiter.draining = True
+                waiter.set()
+        for queue in self._subscribers:
+            if queue.empty():
+                queue.put_nowait({"type": "_installer_restart"})
+
+    async def _watch_installer(self, marker):
+        # A single local check per worker, independent of LISTEN connectivity.
+        # ASGI shutdown hooks run too late (after Uvicorn drains requests).
+        while not self._stop.is_set():
+            if (android_waiters or self._subscribers) and _draining(marker):
+                self._wake_idle()
+            await asyncio.sleep(0.5)
 
     def subscribe(self, user_id=None) -> asyncio.Queue[dict[str, str]]:
         queue: asyncio.Queue[dict[str, str]] = asyncio.Queue(maxsize=4)
@@ -143,10 +197,17 @@ class ReleaseBus:
     def start(self) -> None:
         if self._task is None:
             self._stop.clear()
+            marker = _installer_marker()
+            if marker is not None:
+                self._monitor = asyncio.create_task(self._watch_installer(marker), name="installer-drain")
             self._task = asyncio.create_task(self._listen(), name="release-event-listener")
 
     async def stop(self) -> None:
         self._stop.set()
+        if self._monitor is not None:
+            self._monitor.cancel()
+            await asyncio.gather(self._monitor, return_exceptions=True)
+            self._monitor = None
         if self._task is not None:
             task, self._task = self._task, None
             try:

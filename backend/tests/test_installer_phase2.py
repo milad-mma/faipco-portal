@@ -22,6 +22,7 @@ spec.loader.exec_module(guard)
 def test_cleanup_owned_inactive_only(tmp_path):
     releases = tmp_path / "frontend/releases"
     releases.mkdir(parents=True)
+    releases = guard.workspace(tmp_path)
     old = int(time.time()) - 2 * 86400
     dead = subprocess.Popen(["true"])
     dead.wait()
@@ -72,6 +73,7 @@ def test_systemd_detail_without_host_services(tmp_path, fail):
     for folder in ("systemd/system", "sudoers.d"):
         (tmp_path / folder).mkdir(parents=True)
     body = body.replace("/etc/", str(tmp_path) + "/")
+    body = body.replace("/run/faipco-drain-", str(tmp_path) + "/faipco-drain-")
     command = timer + body + """
 INSTALL_DIR=$1
 BACKEND_PORT=8000
@@ -80,7 +82,19 @@ log(){ :; }
 find(){ :; }
 visudo(){ :; }
 verify_private_storage(){ [[ $mock_fail != storage ]]; }
-systemctl(){ [[ $mock_fail != "$1" ]]; }
+systemctl(){
+  if [[ $1 == show && $4 == InvocationID ]]; then
+    echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  elif [[ $1 == show ]]; then
+    echo ActiveExitTimestampMonotonic=1000000
+    echo InactiveEnterTimestampMonotonic=2467000
+    echo InactiveExitTimestampMonotonic=2490000
+    echo ActiveEnterTimestampMonotonic=2500000
+  elif [[ $1 == restart ]]; then
+    [[ -d "$INSTALL_DIR/faipco-drain-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ]] || return 11
+    [[ $mock_fail != restart ]]
+  fi
+}
 timing start
 trap 'rc=$?; if (( rc )); then timing finish "" failed; fi' EXIT
 timing step 7_services
@@ -91,6 +105,7 @@ timing finish
 """
     result = subprocess.run(["bash", "-euc", command, "_", tmp_path, fail], text=True, capture_output=True)
     assert (result.returncode == 0) == (fail == "none"), result.stderr
+    assert not list(tmp_path.glob("faipco-drain-*"))
     if fail != "none":
         assert f"detail={fail} status=failed" in result.stdout
         assert "part=systemd status=failed" in result.stdout
@@ -98,6 +113,8 @@ timing finish
         for name in ("unit_file", "ownership", "storage", "sudoers", "daemon_reload", "enable", "restart"):
             assert result.stdout.count(f"detail={name} status=ok") == 1
         assert "part=systemd status=ok" in result.stdout
+        assert "detail=stop status=ok seconds=1.467000" in result.stdout
+        assert "detail=start status=ok seconds=0.010000" in result.stdout
 
 
 @pytest.mark.skipif(not os.getenv("PHASE2_PG"), reason="Dedicated disposable local PG only")
@@ -211,3 +228,23 @@ def test_http_health_and_worker(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+def test_private_workspace_rejects_replaced_directory(tmp_path, monkeypatch):
+    releases = tmp_path / "frontend/releases"
+    releases.mkdir(parents=True)
+    old = releases / ".source.12345678"
+    old.mkdir()
+    target = releases / ".faipco-build"
+    target.symlink_to(old)
+    with pytest.raises(ValueError):
+        guard.workspace(tmp_path)
+    target.unlink()
+    target.mkdir(mode=0o755)
+    with pytest.raises(ValueError):
+        guard.workspace(tmp_path)
+    target.chmod(0o700)
+    assert guard.workspace(tmp_path) == target
+    monkeypatch.setattr(guard.os, "geteuid", lambda: target.stat().st_uid+1)
+    with pytest.raises(ValueError):
+        guard.workspace(tmp_path)
+    assert old.exists()

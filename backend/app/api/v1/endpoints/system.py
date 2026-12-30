@@ -163,6 +163,9 @@ async def release_websocket(websocket: WebSocket):
         while True:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=30)
+                if event.get("type") == "_installer_restart":
+                    await websocket.close(code=1012)
+                    break
                 await websocket.send_json(event)
             except asyncio.TimeoutError:
                 # Keep idle WebSockets alive through nginx/proxies; no DB read.

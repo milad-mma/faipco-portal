@@ -81,17 +81,27 @@ def _orphan(path, now):
     return False
 
 
+def workspace(root):
+    # Older installs legitimately have www-data:0755 releases. Do not chown
+    # published content or let its owner supply a cleanup target.
+    frontend = root / "frontend"
+    releases = frontend / "releases"
+    if frontend.is_symlink() or releases.is_symlink():
+        raise ValueError("unexpected release location")
+    area = releases / ".faipco-build"
+    area.mkdir(mode=0o700, exist_ok=True)
+    _identity(area)
+    if area.lstat().st_mode & 0o077:
+        raise ValueError("non-private workspace")
+    return area
+
+
 def prune(root, lock_fd, lock_path):
     if not os.path.samestat(os.fstat(lock_fd), lock_path.stat()) or not shutil.rmtree.avoids_symlink_attacks:
         raise RuntimeError("unsafe cleanup context")
     fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     frontend = root / "frontend"
-    releases = frontend / "releases"
-    if not releases.exists():
-        return
-    if frontend.is_symlink() or releases.is_symlink():
-        raise ValueError("unexpected release location")
-    _identity(releases)
+    releases = workspace(root)
     # Pin the parent even if a different process renames it. Do not traverse mounts.
     mounts = [
         re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), row.split()[4])
@@ -102,6 +112,13 @@ def prune(root, lock_fd, lock_path):
     now = time.time()
     fd = os.open(releases, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
+        opened = os.fstat(fd)
+        if (
+            not os.path.samestat(opened, releases.lstat())
+            or opened.st_uid != os.geteuid()
+            or opened.st_mode & 0o077
+        ):
+            raise ValueError("workspace changed")
         parent = Path(f"/proc/self/fd/{fd}")
         for name in os.listdir(fd):
             if not TEMP.fullmatch(name):
@@ -132,8 +149,10 @@ if __name__ == "__main__":
         root = Path(directory).resolve(strict=True)
         if command == "credentials":
             credentials(root)
+        elif command == "prepare":
+            workspace(root)
         elif command == "mark":
-            mark(root / "frontend/releases" / Path(sys.argv[3]).name, int(sys.argv[4]))
+            mark(workspace(root) / Path(sys.argv[3]).name, int(sys.argv[4]))
         elif command == "prune":
             prune(root, 9, Path("/run/lock/faipco-install.lock"))
         else:

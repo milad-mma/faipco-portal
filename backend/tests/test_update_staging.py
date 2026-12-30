@@ -45,8 +45,10 @@ for stub in require_root resolve_ssl_mode ensure_swap install_prerequisites \
   configure_firewall print_summary sleep chown; do
   eval "$stub() { :; }"
 done
+configure_systemd() { timing_read; RESTART_RETURN=$TIMING_NOW; }
 resolve_target() { echo "$PIN_REF $PIN_SHA"; }
 installer_safety() {
+  if [[ "$1" == prepare ]]; then mkdir -p -m 700 "$INSTALL_DIR/frontend/releases/.faipco-build"; fi
   if [[ "$1" == credentials && "$FAIL" == credentials ]]; then return 1; fi
   return 0
 }
@@ -143,7 +145,8 @@ main "$@"
             assert sum(f"step={label} status=ok" in line for line in times) == 1
         for part in ("npm_ci", "vite_pwa", "validate_assets", "health", "activate_assets",
                      "branding", "verify_release", "release_event"):
-            assert sum(f"part={part} " in line for line in times) == 1
+            assert sum(f"part={part} status=" in line for line in times) == 1
+        assert "detail=restart_to_api_ready status=ok" in log
         assert ("part=release_event status=warning" in log) == (bootstrap == "broadcast_warning")
         assert ("step=handoff status=ok" in log) == (scope == "full")
         if bootstrap == "delayed_build":
@@ -160,6 +163,7 @@ main "$@"
         assert expected[failure] + " status=failed" in log
     assert ("updated successfully" in log) == (failure == "none")
     assert "DB_CREDENTIALS_ENCRYPTION_KEY=sentinel" in config.read_text()
+    assert not list((live / "frontend/releases/.faipco-build").glob("*"))
     assert not list((live / "frontend/releases").glob(".source.*"))
     if failure in ("credentials", "disk", "npm", "build", "invalid"):
         assert not (tmp_path / "trace").exists()

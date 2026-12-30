@@ -258,13 +258,13 @@ on_error() {
   timing finish "" failed
   printf '[FAIPCO-DEPLOY] failed_phase=%s head=%s target=%s\n' "$DEPLOY_PHASE" \
     "$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null || echo unknown)" "${TARGET_SHA:-unknown}"
-  if [[ -n "$BUILD_SOURCE" && "$BUILD_SOURCE" == "$INSTALL_DIR/frontend/releases/.source."* ]]; then
+  if [[ -n "$BUILD_SOURCE" && "$BUILD_SOURCE" == "$INSTALL_DIR/frontend/releases/.faipco-build/.source."* ]]; then
     rm -rf -- "$BUILD_SOURCE"
   fi
   err "Install failed at line ${line_no} (exit code: ${exit_code})."
   err "For full details: cat ${LOG_FILE}"
   # Never leave an uncommitted staging build mistaken for a live release.
-  if [[ -n "$FRONTEND_STAGED_DIST" && "$FRONTEND_STAGED_DIST" == "$INSTALL_DIR/frontend/releases/.staging."* ]]; then
+  if [[ -n "$FRONTEND_STAGED_DIST" && ( "$FRONTEND_STAGED_DIST" == "$INSTALL_DIR/frontend/releases/.faipco-build/.staging."* || "$FRONTEND_STAGED_DIST" == "$INSTALL_DIR/frontend/releases/.staging."* ) ]]; then
     rm -rf -- "$FRONTEND_STAGED_DIST" || true
   fi
   # مستقیم در لاگ (نه از طریق tee): وقتی از پنل (systemd-run) اجرا می‌شود، با تمام شدن اسکریپت systemd فرآیند tee را
@@ -762,12 +762,13 @@ build_frontend() {
   log "Installing frontend dependencies..."
   DEPLOY_PHASE=frontend_build
   mkdir -p "$INSTALL_DIR/frontend/releases"
+  installer_safety prepare
   timing part temporary_cleanup
   installer_safety prune || { timing part "" warning; warn "Temporary cleanup skipped; unable to verify ownership or lock."; }
   timing part prepare_source
   local source="$INSTALL_DIR"
   if [[ -n "$PREVIOUS_HEAD" ]]; then
-    BUILD_SOURCE="$(mktemp -d "$INSTALL_DIR/frontend/releases/.source.XXXXXXXX")"
+    BUILD_SOURCE="$(mktemp -d "$INSTALL_DIR/frontend/releases/.faipco-build/.source.XXXXXXXX")"
     mark_build "$BUILD_SOURCE"
     git -C "$INSTALL_DIR" archive "$TARGET_SHA" frontend scripts/activate_frontend_release.py |
       tar -x -C "$BUILD_SOURCE"
@@ -784,7 +785,7 @@ EOF
   # A partial npm/Vite build must NEVER overwrite Nginx's live dist/.
   # Build to a private staging directory; activation is performed only after
   # migrations, services, Nginx and security configuration all succeed.
-  FRONTEND_STAGED_DIST="$(mktemp -d "$INSTALL_DIR/frontend/releases/.staging.XXXXXXXX")"
+  FRONTEND_STAGED_DIST="$(mktemp -d "$INSTALL_DIR/frontend/releases/.faipco-build/.staging.XXXXXXXX")"
   mark_build "$FRONTEND_STAGED_DIST"
   log "Building frontend to staging (live app stays untouched)..."
   timing part vite_pwa
@@ -884,6 +885,12 @@ publish_frontend_release() {
     fi
     sleep 1
   done
+  if [[ -n "${RESTART_RETURN:-}" ]]; then
+    timing_read
+    local ready_status=ok
+    [[ "$healthy" == true ]] || ready_status=failed
+    timing_emit "step=activation part=health detail=restart_to_api_ready" "$RESTART_RETURN" "$ready_status"
+  fi
   if [[ "$healthy" != "true" ]]; then
     err "Backend did not become healthy; previous frontend release stays active."
     return 1
@@ -902,7 +909,11 @@ publish_frontend_release() {
   chmod 644 "$FRONTEND_STAGED_DIST/deployment.json"
   verify_checkout
   timing part activate_assets
-  # Retain installer ownership of unfinished staging until the switch.
+  # The existing atomic activation contract requires a direct child of releases.
+  local ready="$INSTALL_DIR/frontend/releases/${FRONTEND_STAGED_DIST##*/}"
+  mv -Tn -- "$FRONTEND_STAGED_DIST" "$ready"
+  [[ ! -e "$FRONTEND_STAGED_DIST" && -d "$ready" && ! -L "$ready" ]] || return 1
+  FRONTEND_STAGED_DIST="$ready"
   own_frontend_shell "$FRONTEND_STAGED_DIST"
   log "Validating frontend and activating complete release..."
   "$INSTALL_DIR/backend/.venv/bin/python" \
@@ -1013,8 +1024,51 @@ EOF
   systemctl daemon-reload
   timing detail enable
   systemctl enable faipco-backend >/dev/null
+  # Scope the drain to the outgoing systemd invocation only. A failed
+  # marker never prevents a normal restart. Never interrupt a delivery.
+  local invocation marker="" result=0
+  invocation="$(systemctl show faipco-backend -p InvocationID --value 2>/dev/null || :)"
+  if [[ "$invocation" =~ ^[0-9a-f]{32}$ && "$invocation" != 00000000000000000000000000000000 ]]; then
+    if mkdir -m 755 "/run/faipco-drain-$invocation" 2>/dev/null; then
+      marker="/run/faipco-drain-$invocation"
+      log "Outgoing service notified of installer restart"
+    else
+      log "Drain signal unavailable; preserving normal graceful restart"
+    fi
+  fi
   timing detail restart
-  systemctl restart faipco-backend
+  systemctl restart faipco-backend || result=$?
+  timing_read
+  RESTART_RETURN="$TIMING_NOW"
+  if [[ -n "$marker" ]]; then rmdir "$marker" || :; fi
+  if (( result )); then return "$result"; fi
+  timing detail ""
+  service_intervals
+}
+
+service_intervals() {
+  # Keep a single systemd restart transaction. Times use the manager's
+  # monotonic clock, never mix these microseconds with /proc/uptime.
+  local key value a=0 b=0 c=0 d=0
+  while IFS='=' read -r key value; do
+    [[ "$value" =~ ^[0-9]{1,17}$ ]] || continue
+    case "$key" in
+      ActiveExitTimestampMonotonic) a=$value ;;
+      InactiveEnterTimestampMonotonic) b=$value ;;
+      InactiveExitTimestampMonotonic) c=$value ;;
+      ActiveEnterTimestampMonotonic) d=$value ;;
+    esac
+  done < <(systemctl show faipco-backend -p ActiveExitTimestampMonotonic -p InactiveEnterTimestampMonotonic -p InactiveExitTimestampMonotonic -p ActiveEnterTimestampMonotonic 2>/dev/null || :)
+  if (( a > 0 && b >= a && c >= b && d >= c )); then
+    printf '[FAIPCO-TIME] step=7_services part=systemd detail=stop status=ok seconds=%d.%06d\n' "$(((b-a)/1000000))" "$(((b-a)%1000000))"
+  else
+    log "Stop duration unavailable (first start or missing systemd timestamps)"
+  fi
+  if (( c > 0 && d >= c )); then
+    printf '[FAIPCO-TIME] step=7_services part=systemd detail=start status=ok seconds=%d.%06d\n' "$(((d-c)/1000000))" "$(((d-c)%1000000))"
+  else
+    log "Start duration unavailable (missing systemd timestamps)"
+  fi
 }
 
 resolve_ssl_mode() {

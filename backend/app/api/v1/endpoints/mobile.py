@@ -138,6 +138,13 @@ async def widget_summary(device: MobileDevice = Depends(current_device), db: Asy
             "titles": [n.title for n in notices]}
 
 
+def _restart_retry():
+    # NativeInbox backs off on non-2xx. Empty 200 would cause an immediate repoll.
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503, content={"detail": "Service restarting"},
+                        headers={"Retry-After": "2", "Cache-Control": "no-store"})
+
+
 @router.get("/device/notifications")
 async def native_inbox(request: Request, wait: bool = False, x_device_token: str | None = Header(default=None), device: MobileDevice = Depends(current_device), db: AsyncSession = Depends(get_db)):
     from app.services.android_delivery import take
@@ -145,24 +152,34 @@ async def native_inbox(request: Request, wait: bool = False, x_device_token: str
     if not session_id:
         raise HTTPException(401)
     import asyncio
-    from app.services.release_events import android_waiters
-    signal = asyncio.Event()
+    from app.services.release_events import InboxWait, android_waiters, installer_draining
+    if wait and installer_draining():
+        return _restart_retry()
+    signal = InboxWait()
     device_id = device.id
     waiters = android_waiters.setdefault(device_id, set())
     waiters.add(signal)
     try:
         items = await take(db, device, session_id)
         if wait and not items:
+            if signal.draining or installer_draining():
+                return _restart_retry()
             started = time.perf_counter()
             try:
                 await asyncio.wait_for(signal.wait(), 45)
             except asyncio.TimeoutError:
-                return {"items": []}
+                return _restart_retry() if signal.draining or installer_draining() else {"items": []}
             finally:
                 request.state.inbox_wait_seconds = min(45.0, time.perf_counter() - started)
+            if signal.draining or installer_draining():
+                # The initial take was empty. Leave any concurrent insert
+                # unleased for the next authenticated poll after restart.
+                return _restart_retry()
             await require_feature(db)
             device = await current_device(x_device_token, db)
             items = await take(db, device, await svc.active_device_session(db, device))
+            if not items and (signal.draining or installer_draining()):
+                return _restart_retry()
         return {"items": items}
     finally:
         waiters.discard(signal)
