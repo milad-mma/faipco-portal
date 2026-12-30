@@ -102,7 +102,7 @@ test("delayed image decode after owner change or cleanup never draws", () => {
 });
 
 const failure = (status, config) => Object.assign(Error(String(status)), {config,response:{status,config,data:{}}});
-function fixture() {
+function fixture({loginDuringSignOut=false, gateUnavailable=false}={}) {
   const state = new Map([["access_token","a"],["refresh_token","r"]]);
   const gate = deferred(), location = {href:"/notices/7",pathname:"/notices/7"};
   let refreshes = 0, disabled = 0;
@@ -115,8 +115,13 @@ function fixture() {
       post:()=>{refreshes++; return gate.promise;}},
     "./swrCache":cache, "./pendingReads":pending, "../utils/androidApp":{isAndroidApp:()=>false},
     "../utils/forcedRefresh":{beginPortalWrite:()=>()=>{}},
-    "../utils/pushSession":{setDevicePushEnabled:()=>{disabled++;}}
-  }, {localStorage:{getItem:k=>state.get(k),setItem:(k,v)=>state.set(k,v),removeItem:k=>state.delete(k)},
+    "../utils/pushSession":{setDevicePushEnabled:()=>{disabled++; if(gateUnavailable) throw Error("IndexedDB unavailable");}}
+  }, {localStorage:{getItem:k=>state.get(k),setItem:(k,v)=>state.set(k,v),removeItem:k=>{
+      state.delete(k);
+      if (loginDuringSignOut && k==="refresh_token") {
+        queueMicrotask(()=>{state.set("access_token","next");state.set("refresh_token","next-refresh");});
+      }
+    }},
     window:{location}, navigator:{onLine:true}, document:{visibilityState:"hidden"}});
   return {...client, state, gate, location, counts:()=>[refreshes,disabled]};
 }
@@ -185,4 +190,27 @@ test("a pinned previous credential is never retried with another login", async (
   await assert.rejects(f.apiClient.get("/auth/me", {headers:{Authorization:"Bearer previous"}}),
     {code:"ERR_CANCELED"});
   assert.deepEqual(f.counts(), [0,0]);
+});
+
+test("a new login between revocation and the push microtask keeps the new push gate",async()=>{
+  const f=fixture({loginDuringSignOut:true});
+  const done=assert.rejects(f.apiClient.get("/auth/me"),/401/);
+  await tick();
+  f.gate.reject(failure(401));
+  await done;
+  await tick();
+  assert.equal(f.state.get("access_token"),"next");
+  assert.deepEqual(f.counts(),[1,0]);
+});
+
+test("push storage failure does not replace a confirmed session rejection",async()=>{
+  const f=fixture({gateUnavailable:true});
+  const done=assert.rejects(f.apiClient.get("/auth/me"),/401/);
+  await tick();
+  f.gate.reject(failure(401));
+  await done;
+  await tick();
+  assert.equal(f.state.size,0);
+  assert.deepEqual(f.counts(),[1,1]);
+  assert.equal(f.location.href,"/login?reason=signed_out&notice=7");
 });

@@ -10,6 +10,7 @@ import { createPendingReads } from "./pendingReads";
 import { normalizeSearchText } from "../utils/searchText";
 import { isAndroidApp } from "../utils/androidApp";
 import { reportClientError } from "../utils/errorReporter";
+import { setDevicePushEnabled } from "../utils/pushSession";
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1"; // آدرس پایه‌ی API از متغیر محیطی Vite؛ در نبود آن آدرس توسعه‌ی محلی
@@ -195,7 +196,7 @@ async function refreshAccess(config, refreshToken) {
       const revoked = apiClient.defaults.portalSession;
       localStorage.removeItem("access_token");
       localStorage.removeItem("refresh_token");
-      import("../utils/pushSession").then(({ setDevicePushEnabled }) => {
+      Promise.resolve().then(() => {
         if (revoked === apiClient.defaults.portalSession && !localStorage.getItem("access_token")) {
           return setDevicePushEnabled(false);
         }

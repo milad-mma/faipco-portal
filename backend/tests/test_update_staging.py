@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("failure", ["disk", "npm", "build", "invalid", "migration", "served", "none"])
+@pytest.mark.parametrize("failure", ["disk", "npm", "build", "invalid", "migration", "served", "credentials", "api", "proxy", "inactive", "worker", "none"])
 def test_deploy_boundaries(tmp_path, failure):
     run_install(tmp_path, failure, "current")
 
@@ -46,6 +46,11 @@ for stub in require_root resolve_ssl_mode ensure_swap install_prerequisites \
   eval "$stub() { :; }"
 done
 resolve_target() { echo "$PIN_REF $PIN_SHA"; }
+installer_safety() {
+  if [[ "$1" == credentials && "$FAIL" == credentials ]]; then return 1; fi
+  return 0
+}
+systemctl() { [[ "$1" == is-active && "$FAIL" != inactive ]]; }
 stat() {
   if [[ "$FAIL" == disk && "$1" == -f ]]; then echo "1 4096 50 100"; else command stat "$@"; fi
 }
@@ -66,7 +71,13 @@ run_migrations() {
 }
 curl() {
   case "${!#}" in
-    */api/health) return 0 ;;
+    */api/health)
+      if [[ "$FAIL" == api || ( "$FAIL" == proxy && "${!#}" != *:8000/* ) ]]; then
+        echo '<html>fallback</html>'
+      else
+        echo '{"status":"ok","app":"test"}'
+      fi ;;
+    */sw.js) if [[ "$FAIL" == worker ]]; then echo old; else cat "$INSTALL_DIR/frontend/dist/sw.js"; fi ;;
     */api/v1/system/version) printf '{"commit":"%s","running_commit":"%s"}' "$TARGET_SHA" "$TARGET_SHA" ;;
     */version.json) if [[ "$FAIL" == served ]]; then echo '{"build":"wrong"}'; else echo '{"build":"staged"}'; fi ;;
     *) return 7 ;;
@@ -142,17 +153,19 @@ main "$@"
             durations = [round(float(line.split("seconds=")[1])*100) for line in times if " part=" not in line]
             assert sum(durations[:-1]) == durations[-1]
     else:
-        expected = dict(disk="part=disk_before", npm="part=npm_ci", build="part=vite_pwa",
+        expected = dict(credentials="part=credentials_before", api="part=health",
+                        inactive="part=services_before", proxy="part=services_before", worker="part=services_after",
+                        disk="part=disk_before", npm="part=npm_ci", build="part=vite_pwa",
                         invalid="part=validate_assets", migration="step=6_migrations", served="part=verify_release")
         assert expected[failure] + " status=failed" in log
     assert ("updated successfully" in log) == (failure == "none")
     assert "DB_CREDENTIALS_ENCRYPTION_KEY=sentinel" in config.read_text()
     assert not list((live / "frontend/releases").glob(".source.*"))
-    if failure in ("disk", "npm", "build", "invalid"):
+    if failure in ("credentials", "disk", "npm", "build", "invalid"):
         assert not (tmp_path / "trace").exists()
         assert git("-C", str(live), "rev-parse", "HEAD") == old
         assert config.read_text() == original
-        assert ("phase=disk_check" if failure == "disk" else "phase=frontend_build") in log
+        assert "phase=" + {"disk":"disk_check", "credentials":"credentials"}.get(failure,"frontend_build") in log
         assert not list((live / "frontend/releases").glob(".staging.*"))
         assert (live / "frontend/dist/index.html").read_text() == "live"
     else:
@@ -160,7 +173,12 @@ main "$@"
         assert (tmp_path / "trace").read_text() == "migration\n"
         assert ("APP_COMMIT=" + (old if failure == "migration" else new)) in config.read_text()
         if failure != "none":
-            assert "phase=" + ("migration" if failure == "migration" else "verification") in log
+            pre_switch = failure in ("api", "proxy", "inactive")
+            assert "phase=" + ("migration" if failure == "migration" else "activation" if pre_switch else "verification") in log
+            if pre_switch:
+                assert (live / "frontend/dist/index.html").read_text() == "live"
+            if failure == "worker":
+                assert "part=release_event" not in log
 
 
 def test_update_status_requires_terminal_marker(tmp_path, monkeypatch):

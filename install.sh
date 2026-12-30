@@ -183,6 +183,7 @@ setup_logging() {
 # Linux uptime in centiseconds. No subprocess, network or wall-clock adjustments.
 # Only constant identifiers are logged, never command lines or credentials.
 TIMING_STEP="" TIMING_PART="" TIMING_SCOPE=full
+TIMING_DETAIL="" TIMING_DETAIL_START=""
 TIMING_START="" TIMING_STEP_START="" TIMING_PART_START="" TIMING_NOW=""
 timing_read() {
   local uptime_value unused
@@ -220,6 +221,15 @@ timing() {
     else
       label=bootstrap
     fi
+  fi
+  if [[ -n "$TIMING_DETAIL" ]]; then
+    timing_emit "step=$TIMING_STEP part=$TIMING_PART detail=$TIMING_DETAIL" "$TIMING_DETAIL_START" "$result"
+    TIMING_DETAIL=""
+  fi
+  if [[ "$action" == detail ]]; then
+    TIMING_DETAIL="$label"
+    TIMING_DETAIL_START="$TIMING_NOW"
+    return 0
   fi
   if [[ -n "$TIMING_PART" ]]; then
     timing_emit "step=$TIMING_STEP part=$TIMING_PART" "$TIMING_PART_START" "$result"
@@ -720,14 +730,45 @@ own_frontend_shell() {
   done
 }
 
+# Run the helper from the approved object, even before checkout on the first update.
+installer_safety() {
+  local interpreter=python3
+  if [[ "$1" == credentials ]]; then
+    interpreter="$INSTALL_DIR/backend/.venv/bin/python"
+    [[ -x "$interpreter" ]] || { err "Existing backend environment unavailable"; return 1; }
+  fi
+  local operation="$1"
+  shift
+  git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:scripts/installer_safety.py" |
+    "$interpreter" -I -B - "$operation" "$INSTALL_DIR" "$@"
+}
+
+guard_credentials() {
+  if [[ -e "$INSTALL_DIR/backend/.env" || -L "$INSTALL_DIR/backend/.env" ]]; then
+    [[ -s "$INSTALL_DIR/backend/.env" ]] && installer_safety credentials ||
+      { err "Cannot verify stored credentials. Check original .env and database; no automatic recovery."; return 1; }
+  elif [[ -e "$INSTALL_DIR/frontend/dist/version.json" || -n "$PREVIOUS_HEAD" || -n "$PIN_SHA" ]]; then
+    err "Existing deployment has no backend/.env; refusing to generate replacement keys."
+    return 1
+  fi
+}
+
+mark_build() {
+  installer_safety mark "$1" "$$" || warn "Cannot mark temporary build; automatic cleanup will skip it."
+}
+
 build_frontend() {
   timing part stage_source
   log "Installing frontend dependencies..."
   DEPLOY_PHASE=frontend_build
   mkdir -p "$INSTALL_DIR/frontend/releases"
+  timing part temporary_cleanup
+  installer_safety prune || { timing part "" warning; warn "Temporary cleanup skipped; unable to verify ownership or lock."; }
+  timing part prepare_source
   local source="$INSTALL_DIR"
   if [[ -n "$PREVIOUS_HEAD" ]]; then
     BUILD_SOURCE="$(mktemp -d "$INSTALL_DIR/frontend/releases/.source.XXXXXXXX")"
+    mark_build "$BUILD_SOURCE"
     git -C "$INSTALL_DIR" archive "$TARGET_SHA" frontend scripts/activate_frontend_release.py |
       tar -x -C "$BUILD_SOURCE"
     source="$BUILD_SOURCE"
@@ -744,6 +785,7 @@ EOF
   # Build to a private staging directory; activation is performed only after
   # migrations, services, Nginx and security configuration all succeed.
   FRONTEND_STAGED_DIST="$(mktemp -d "$INSTALL_DIR/frontend/releases/.staging.XXXXXXXX")"
+  mark_build "$FRONTEND_STAGED_DIST"
   log "Building frontend to staging (live app stays untouched)..."
   timing part vite_pwa
   if ! npm run build -- --outDir "$FRONTEND_STAGED_DIST" --no-emptyOutDir; then
@@ -766,7 +808,6 @@ print(build)' "$FRONTEND_STAGED_DIST" "$INSTALL_DIR/frontend/dist")"
     BUILD_SOURCE=""
   fi
   # Do NOT switch here: keep the current site intact through the remaining steps.
-  own_frontend_shell "$FRONTEND_STAGED_DIST"
 }
 
 verify_checkout() {
@@ -774,6 +815,39 @@ verify_checkout() {
   head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD)"
   log "checkout_head=$head"
   [[ "$head" == "$TARGET_SHA" ]] || { err "Unexpected checkout"; return 1; }
+}
+
+# Verify actual JSON; redirects, an HTML fallback and a non-ok body are not ready.
+health_json() {
+  curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 "$@" |
+    python3 -c 'import json,sys
+try:
+    body=json.load(sys.stdin)
+    sys.exit(not (isinstance(body,dict) and body.get("status")=="ok"))
+except (ValueError,TypeError):
+    sys.exit(1)'
+}
+
+check_services() {
+  local service
+  for service in faipco-backend nginx; do
+    systemctl is-active --quiet "$service" || { err "Inactive service: $service"; return 1; }
+  done
+}
+
+proxy_check() {
+  local origin=http://127.0.0.1
+  local options=()
+  if [[ "$DIRECT_SSL" == true ]]; then
+    origin="https://$DOMAIN"
+    options=(--resolve "$DOMAIN:443:127.0.0.1")
+  fi
+  health_json "${options[@]}" "$origin/api/health" || { err "Nginx API health check failed"; return 1; }
+  if [[ "$1" == after ]]; then
+    curl -fsS --noproxy '*' --max-time 8 "${options[@]}" "$origin/sw.js" |
+      cmp -s - "$INSTALL_DIR/frontend/dist/sw.js" ||
+      { err "Served service worker differs from active release"; return 1; }
+  fi
 }
 
 verify_active_release() {
@@ -804,7 +878,7 @@ publish_frontend_release() {
   local healthy="false"
   local attempt
   for attempt in {1..20}; do
-    if curl -fsS --connect-timeout 2 --max-time 4 "http://127.0.0.1:${BACKEND_PORT}/api/health" >/dev/null 2>&1; then
+    if health_json "http://127.0.0.1:${BACKEND_PORT}/api/health" 2>/dev/null; then
       healthy="true"
       break
     fi
@@ -818,13 +892,18 @@ publish_frontend_release() {
     err "Frontend staging directory is missing; refusing to publish."
     return 1
   fi
-  curl -fsS --max-time 8 "http://127.0.0.1:${BACKEND_PORT}/api/v1/system/version" |
+  timing part services_before
+  check_services
+  proxy_check before
+  curl -fsS --noproxy '*' --max-time 8 "http://127.0.0.1:${BACKEND_PORT}/api/v1/system/version" |
     python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("running_commit") != sys.argv[1])' "$TARGET_SHA" ||
     { err "Running backend commit does not match approved target"; return 1; }
   python3 -c 'import json,sys; json.dump(dict(version=sys.argv[1],commit=sys.argv[2]),sys.stdout)'     "$(sed -n 's/^APP_VERSION=//p' "$INSTALL_DIR/backend/.env")" "$TARGET_SHA" > "$FRONTEND_STAGED_DIST/deployment.json"
   chmod 644 "$FRONTEND_STAGED_DIST/deployment.json"
   verify_checkout
   timing part activate_assets
+  # Retain installer ownership of unfinished staging until the switch.
+  own_frontend_shell "$FRONTEND_STAGED_DIST"
   log "Validating frontend and activating complete release..."
   "$INSTALL_DIR/backend/.venv/bin/python" \
     "$INSTALL_DIR/scripts/activate_frontend_release.py" "$INSTALL_DIR" "$FRONTEND_STAGED_DIST"
@@ -846,6 +925,11 @@ PYPOST
   timing part verify_release
   DEPLOY_PHASE=verification
   verify_active_release
+  timing part services_after
+  check_services
+  proxy_check after
+  installer_safety credentials
+  log "Services, API, database credentials and served worker verified"
   timing part release_event
   # PostgreSQL NOTIFY broadcasts between all uvicorn workers, including 2+
   # processes. On reconnect, a client can also read the published version.
@@ -854,6 +938,7 @@ PYPOST
 }
 
 configure_systemd() {
+  timing detail unit_file
   log "Creating systemd service for the backend..."
   cat > /etc/systemd/system/faipco-backend.service <<EOF
 [Unit]
@@ -878,8 +963,10 @@ WantedBy=multi-user.target
 EOF
 
   # Published releases have their own permissions; leave their shared files intact.
+  timing detail ownership
   find "$INSTALL_DIR" -path "$INSTALL_DIR/frontend/releases" -prune -o \
     -exec chown -h www-data:www-data {} +
+  timing detail storage
   verify_private_storage
 
   # اجازه محدود و دقیق (فقط همین دو دستور ثابت، بدون رمز) به www-data
@@ -904,6 +991,7 @@ EOF
   # «git config --global --add safe.directory» استفاده می‌کند (که باید
   # ~/.gitconfig را پیدا کند)، بدون HOME با خطای "$HOME not set"
   # متوقف می‌شود.
+  timing detail sudoers
   cat > /etc/sudoers.d/faipco-backend-restart <<EOF
 www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-restore --collect /bin/sh /tmp/faipco-restore-run.sh
 www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-update --collect --setenv=HOME=/root /bin/bash ${INSTALL_DIR}/install.sh --panel-target *
@@ -916,12 +1004,16 @@ www-data ALL=(root) NOPASSWD: /usr/bin/systemd-run --unit=faipco-upload-limit --
 EOF
   chmod 440 /etc/sudoers.d/faipco-backend-restart
   visudo -c -f /etc/sudoers.d/faipco-backend-restart >/dev/null || {
+    timing detail "" warning
     err "sudoers rule for faipco-backend-restart failed validation — removing it (in-panel restore/update won't work; you'll need to restore/update manually via SSH)."
     rm -f /etc/sudoers.d/faipco-backend-restart
   }
 
+  timing detail daemon_reload
   systemctl daemon-reload
+  timing detail enable
   systemctl enable faipco-backend >/dev/null
+  timing detail restart
   systemctl restart faipco-backend
 }
 
@@ -1578,6 +1670,10 @@ PYACTIVE
   DEPLOY_PHASE=prerequisites
   timing step 1_prerequisites
   stage "Step 1 - Installing prerequisites"
+  DEPLOY_PHASE=credentials
+  timing part credentials_before
+  guard_credentials
+  DEPLOY_PHASE=prerequisites
   timing part swap
   ensure_swap
   timing part packages
@@ -1650,6 +1746,9 @@ PYACTIVE
   DEPLOY_PHASE=disk_check
   timing part disk_pre_schema
   check_install_space pre_schema
+  DEPLOY_PHASE=credentials
+  timing part credentials_pre_schema
+  guard_credentials
   DEPLOY_PHASE=schema_check
   timing step 6_migrations
   stage "Step 6 - Database migrations"
