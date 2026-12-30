@@ -180,11 +180,72 @@ setup_logging() {
   exec > >(tee -a "$LOG_FILE") 2>&1
 }
 
+# Linux uptime in centiseconds. No subprocess, network or wall-clock adjustments.
+# Only constant identifiers are logged, never command lines or credentials.
+TIMING_STEP="" TIMING_PART="" TIMING_SCOPE=full
+TIMING_START="" TIMING_STEP_START="" TIMING_PART_START="" TIMING_NOW=""
+timing_read() {
+  local uptime_value unused
+  TIMING_NOW=""
+  if IFS=' ' read -r uptime_value unused 2>/dev/null < /proc/uptime &&
+      [[ "$uptime_value" =~ ^[0-9]{1,14}\.[0-9]{2}$ ]]; then
+    TIMING_NOW=$((10#${uptime_value/./}))
+  fi
+}
+
+timing_emit() {
+  local elapsed=unavailable delta
+  if [[ -n "$2" && -n "$TIMING_NOW" ]] && (( TIMING_NOW >= $2 )); then
+    delta=$(( TIMING_NOW - $2 ))
+    printf -v elapsed '%d.%02d' "$((delta / 100))" "$((delta % 100))"
+  fi
+  printf '[FAIPCO-TIME] %s status=%s seconds=%s\n' "$1" "$3" "$elapsed" || :
+}
+
+timing() {
+  local action="$1" label="${2:-}" result="${3:-ok}"
+  timing_read
+  if [[ "$action" == start ]]; then
+    TIMING_START="$TIMING_NOW"
+    if [[ -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
+      if [[ "${FAIPCO_TARGET_CONTEXT[5]:-}" =~ ^[0-9]{1,16}$ ]]; then
+        TIMING_START="${FAIPCO_TARGET_CONTEXT[5]}"
+        if [[ "${FAIPCO_TARGET_CONTEXT[6]:-}" =~ ^[0-9]{1,16}$ ]]; then
+          timing_emit step=handoff "${FAIPCO_TARGET_CONTEXT[6]}" ok
+        fi
+      else
+        TIMING_SCOPE=target_only
+      fi
+      label=target_setup
+    else
+      label=bootstrap
+    fi
+  fi
+  if [[ -n "$TIMING_PART" ]]; then
+    timing_emit "step=$TIMING_STEP part=$TIMING_PART" "$TIMING_PART_START" "$result"
+    TIMING_PART=""
+  fi
+  if [[ "$action" == part ]]; then
+    TIMING_PART="$label"
+    TIMING_PART_START="$TIMING_NOW"
+    return 0
+  fi
+  if [[ -n "$TIMING_STEP" ]]; then
+    timing_emit "step=$TIMING_STEP" "$TIMING_STEP_START" "$result"
+  fi
+  TIMING_STEP="$label"
+  TIMING_STEP_START="$TIMING_NOW"
+  if [[ "$action" == finish ]]; then
+    timing_emit "total scope=$TIMING_SCOPE" "$TIMING_START" "$result"
+  fi
+}
+
 # If any command fails, report exactly which line — instead of failing silently
 on_error() {
   local exit_code=$1 line_no=$2
   trap - EXIT
   set +e
+  timing finish "" failed
   printf '[FAIPCO-DEPLOY] failed_phase=%s head=%s target=%s\n' "$DEPLOY_PHASE" \
     "$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null || echo unknown)" "${TARGET_SHA:-unknown}"
   if [[ -n "$BUILD_SOURCE" && "$BUILD_SOURCE" == "$INSTALL_DIR/frontend/releases/.source."* ]]; then
@@ -636,11 +697,15 @@ run_migrations() {
   cd "$INSTALL_DIR/backend"
   # shellcheck disable=SC1091
   source .venv/bin/activate
+  timing part schema_before
   python ../scripts/verify_release.py before
   DEPLOY_PHASE=migration
+  timing part alembic
   alembic upgrade head
+  timing part schema_after
   python ../scripts/verify_release.py after
-  python ../scripts/verify_release.py apk || warn "APK evidence unavailable; verify the Android release separately."
+  timing part apk
+  python ../scripts/verify_release.py apk || { timing part "" warning; warn "APK evidence unavailable; verify the Android release separately."; }
   deactivate
 }
 
@@ -656,6 +721,7 @@ own_frontend_shell() {
 }
 
 build_frontend() {
+  timing part stage_source
   log "Installing frontend dependencies..."
   DEPLOY_PHASE=frontend_build
   mkdir -p "$INSTALL_DIR/frontend/releases"
@@ -671,6 +737,7 @@ build_frontend() {
 VITE_API_BASE_URL=/api/v1
 VITE_VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
 EOF
+  timing part npm_ci
   npm ci --include=dev --no-fund --no-audit
 
   # A partial npm/Vite build must NEVER overwrite Nginx's live dist/.
@@ -678,12 +745,14 @@ EOF
   # migrations, services, Nginx and security configuration all succeed.
   FRONTEND_STAGED_DIST="$(mktemp -d "$INSTALL_DIR/frontend/releases/.staging.XXXXXXXX")"
   log "Building frontend to staging (live app stays untouched)..."
+  timing part vite_pwa
   if ! npm run build -- --outDir "$FRONTEND_STAGED_DIST" --no-emptyOutDir; then
     rm -rf -- "$FRONTEND_STAGED_DIST"
     FRONTEND_STAGED_DIST=""
     err "Frontend staging build failed; previous release is still live."
     return 1
   fi
+  timing part validate_assets
   STAGED_BUILD="$(cd "$source/scripts" && python3 -c 'from pathlib import Path; import sys
 from activate_frontend_release import validate, check_assets
 stage = Path(sys.argv[1])
@@ -731,6 +800,7 @@ print("[FAIPCO-DEPLOY] served_build=" + sys.argv[1])' "$STAGED_BUILD"
 publish_frontend_release() {
   # A build must never be published if the restarted FastAPI application is
   # still unavailable. Validate health before touching the live dist symlink.
+  timing part health
   local healthy="false"
   local attempt
   for attempt in {1..20}; do
@@ -754,6 +824,7 @@ publish_frontend_release() {
   python3 -c 'import json,sys; json.dump(dict(version=sys.argv[1],commit=sys.argv[2]),sys.stdout)'     "$(sed -n 's/^APP_VERSION=//p' "$INSTALL_DIR/backend/.env")" "$TARGET_SHA" > "$FRONTEND_STAGED_DIST/deployment.json"
   chmod 644 "$FRONTEND_STAGED_DIST/deployment.json"
   verify_checkout
+  timing part activate_assets
   log "Validating frontend and activating complete release..."
   "$INSTALL_DIR/backend/.venv/bin/python" \
     "$INSTALL_DIR/scripts/activate_frontend_release.py" "$INSTALL_DIR" "$FRONTEND_STAGED_DIST"
@@ -762,6 +833,7 @@ publish_frontend_release() {
   # account. The activation script may have copied files as root.
   own_frontend_shell "$(readlink -f "$INSTALL_DIR/frontend/dist")"
 
+  timing part branding
   # Brand settings + Android TWA fingerprints are written into the new live
   # release after switching; backend startup earlier saw the previous release.
   (cd "$INSTALL_DIR/backend" && .venv/bin/python - <<'PYPOST'
@@ -769,14 +841,16 @@ import asyncio
 from app.main import sync_index_html_branding
 asyncio.run(sync_index_html_branding())
 PYPOST
-  ) || warn "Could not reapply live branding / Android assetlinks after release"
+  ) || { timing part "" warning; warn "Could not reapply live branding / Android assetlinks after release"; }
 
+  timing part verify_release
   DEPLOY_PHASE=verification
   verify_active_release
+  timing part release_event
   # PostgreSQL NOTIFY broadcasts between all uvicorn workers, including 2+
   # processes. On reconnect, a client can also read the published version.
   (cd "$INSTALL_DIR" && "$INSTALL_DIR/backend/.venv/bin/python" \
-    scripts/publish_release_event.py) || warn "Release is live but the realtime broadcast failed; resume/reconnect remains available"
+    scripts/publish_release_event.py) || { timing part "" warning; warn "Release is live but the realtime broadcast failed; resume/reconnect remains available"; }
 }
 
 configure_systemd() {
@@ -1395,11 +1469,12 @@ prepare_target_installer() {
 handoff_installer() {
   [[ "$TARGET_PREPARED" == true ]] || return 0
   log "Starting installer from approved commit $TARGET_SHA"
+  timing step handoff
   exec /bin/bash -c '
-    declare -ar FAIPCO_TARGET_CONTEXT=("$1" "$2" "$3" "$4" "$5")
-    shift 5
+    declare -ar FAIPCO_TARGET_CONTEXT=("$1" "$2" "$3" "$4" "$5" "$6" "$7")
+    shift 7
     source /dev/fd/8
-  ' "$INSTALL_DIR/install.sh" "$INSTALL_DIR" "$UPDATE_CHANNEL" "$TARGET_REF" "$TARGET_SHA" "$PREVIOUS_HEAD" "${INSTALL_ARGS[@]}"
+  ' "$INSTALL_DIR/install.sh" "$INSTALL_DIR" "$UPDATE_CHANNEL" "$TARGET_REF" "$TARGET_SHA" "$PREVIOUS_HEAD" "$TIMING_START" "$TIMING_STEP_START" "${INSTALL_ARGS[@]}"
 }
 
 main() {
@@ -1419,6 +1494,7 @@ main() {
     log "Starting FAIPCO Portal installer... (full log saved to ${LOG_FILE})"
   fi
 
+  timing start
   set -E
   trap 'FAILED_LINE=$LINENO' ERR
   trap 'rc=$?; if (( rc != 0 )); then on_error "$rc" "${FAILED_LINE:-$LINENO}"; fi' EXIT
@@ -1437,7 +1513,9 @@ main() {
     REPO_URL="$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" remote get-url origin)"
   fi
   DEPLOY_PHASE=disk_check
+  timing part disk_before
   check_install_space before
+  timing part source_selection
   DEPLOY_PHASE=selection
   resolve_ssl_mode
   resolve_update_channel
@@ -1474,6 +1552,7 @@ main() {
       err "Panel update requires the existing backend/.env."
       return 1
     fi
+    timing step source
     stage "Verifying and fetching the selected source"
     fetch_source
 
@@ -1497,14 +1576,19 @@ for filename, key in [("version.json", "build"), ("deployment.json", "commit")]:
 PYACTIVE
   fi
   DEPLOY_PHASE=prerequisites
+  timing step 1_prerequisites
   stage "Step 1 - Installing prerequisites"
+  timing part swap
   ensure_swap
+  timing part packages
   install_prerequisites
   if [[ "$DIRECT_SSL" == true ]]; then
     DEPLOY_PHASE=direct_ssl
+    timing part ssl
     prepare_direct_ssl
     DEPLOY_PHASE=prerequisites
   fi
+  timing part node
   install_nodejs
 
   # On a normal upgrade use the existing public key. Older bootstrap scripts
@@ -1512,9 +1596,11 @@ PYACTIVE
   if [[ -f "$INSTALL_DIR/backend/.env" ]] && grep -q '^VAPID_PUBLIC_KEY=' "$INSTALL_DIR/backend/.env"; then
     VAPID_PUBLIC_KEY="$(grep '^VAPID_PUBLIC_KEY=' "$INSTALL_DIR/backend/.env" | cut -d= -f2-)"
     local build_key="$VAPID_PUBLIC_KEY"
+    timing step 2_frontend
     stage "Step 2 - Building and validating frontend"
     build_frontend
   fi
+  timing step checkout
   DEPLOY_PHASE=checkout
   if [[ -n "$PREVIOUS_HEAD" ]]; then
     [[ -n "$STAGED_BUILD" && "$(git -C "$INSTALL_DIR" rev-parse HEAD)" == "$PREVIOUS_HEAD" ]] ||
@@ -1522,8 +1608,11 @@ PYACTIVE
     git -C "$INSTALL_DIR" checkout --detach --force "$TARGET_SHA"
   fi
   verify_checkout
+  timing step storage_database
   DEPLOY_PHASE=backend_setup
+  timing part storage
   setup_office_automation_files
+  timing part postgresql
   install_postgresql
 
   if [[ -f "$INSTALL_DIR/backend/.env" ]]; then
@@ -1532,50 +1621,65 @@ PYACTIVE
     log "Existing secrets are preserved. Deployment metadata and schema may change."
   fi
 
+  timing step 3_backend
   stage "Step 3 - Setting up backend"
+  timing part python
   setup_backend
+  timing part database
   setup_database
 
+  timing step 4_environment
   stage "Step 4 - Generating .env file"
   track_initial_admin
   generate_env
 
+  timing step 5_preflight
   stage "Step 5 - Pre-flight checks"
   preflight_checks
 
   if [[ -z "$STAGED_BUILD" ]]; then
+    timing step 5b_frontend
     stage "Step 5b - Building and validating frontend"
     build_frontend
   elif [[ "$build_key" != "$VAPID_PUBLIC_KEY" ]]; then
     err "Public push key changed during build"
     return 1
   fi
+  timing step pre_schema
   verify_checkout
   DEPLOY_PHASE=disk_check
+  timing part disk_pre_schema
   check_install_space pre_schema
   DEPLOY_PHASE=schema_check
+  timing step 6_migrations
   stage "Step 6 - Database migrations"
   run_migrations
+  timing step metadata
   DEPLOY_PHASE=metadata
   commit_release_metadata
   DEPLOY_PHASE=services
 
+  timing step 7_services
   stage "Step 7 - Configuring services"
+  timing part systemd
   configure_systemd
+  timing part nginx
   configure_nginx
 
+  timing step 8_security
   stage "Step 8 - Admin user and security"
+  timing part roles
   seed_and_create_admin
+  timing part firewall
   configure_firewall
 
   # Commit + notify only after ALL installer stages have succeeded.
+  timing step activation
   DEPLOY_PHASE=activation
   publish_frontend_release
-  # Only inventory managed releases. Never turn a reporting error into a failed deployment.
-  timeout 45s python3 -B "$INSTALL_DIR/scripts/activate_frontend_release.py" --asset-summary "$INSTALL_DIR" ||
-    warn "Asset usage report incomplete; run --asset-report separately."
-
+  timing step finalization
   print_summary
+  timing finish
   # پیام نهایی مستقیم در لاگ (نه از طریق tee) تا پنل آپدیت حتماً پایان موفق را ببیند؛ و یک ثانیه فرصت به tee برای نوشتن
   # بقیه‌ی خروجی، پیش از اینکه systemd با پایان اسکریپت آن را ببندد (علت گیر کردن پنل روی «در حال آپدیت»)
   if [[ "$IS_UPDATE" == "true" ]]; then

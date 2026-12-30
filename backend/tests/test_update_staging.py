@@ -1,5 +1,6 @@
 """Local Git, synthetic builds, no package downloads, system services or real DB."""
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,10 +13,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize("failure", ["disk", "npm", "build", "invalid", "migration", "served", "none"])
 def test_deploy_boundaries(tmp_path, failure):
+    run_install(tmp_path, failure, "current")
+
+
+@pytest.mark.parametrize("bootstrap", ["previous", "delayed_build", "broadcast_warning"])
+def test_alternate_install_paths(tmp_path, bootstrap):
+    run_install(tmp_path, "none", bootstrap)
+
+
+def run_install(tmp_path, failure, bootstrap):
     repo, live = tmp_path / "origin", tmp_path / "live"
     repo.mkdir()
     env = dict(os.environ, HOME=str(tmp_path), GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"),
-               FAIL=failure, TRACE=str(tmp_path / "trace"), FAIPCO_INSTALL_DIR=str(live))
+               FAIL=failure, BOOT=bootstrap, TRACE=str(tmp_path / "trace"), FAIPCO_INSTALL_DIR=str(live))
     def git(*args):
         return subprocess.check_output(["git", "-C", repo, *args], env=env, text=True).strip()
 
@@ -29,7 +39,7 @@ def test_deploy_boundaries(tmp_path, failure):
     script = script.replace("/run/lock", str(tmp_path)).replace("/var/log/faipco-install.log", str(tmp_path / "log"))
     assert script.count('main "$@"') == 1
     script = script.replace('main "$@"', r'''
-for stub in require_root setup_logging resolve_ssl_mode ensure_swap install_prerequisites \
+for stub in require_root resolve_ssl_mode ensure_swap install_prerequisites \
   setup_office_automation_files install_nodejs install_postgresql setup_backend setup_database \
   track_initial_admin preflight_checks configure_systemd configure_nginx seed_and_create_admin \
   configure_firewall print_summary sleep chown; do
@@ -56,12 +66,28 @@ run_migrations() {
 }
 curl() {
   case "${!#}" in
+    */api/health) return 0 ;;
     */api/v1/system/version) printf '{"commit":"%s","running_commit":"%s"}' "$TARGET_SHA" "$TARGET_SHA" ;;
     */version.json) if [[ "$FAIL" == served ]]; then echo '{"build":"wrong"}'; else echo '{"build":"staged"}'; fi ;;
     *) return 7 ;;
   esac
 }
-publish_frontend_release() { DEPLOY_PHASE=verification; verify_active_release; }
+timeout() { echo unexpected-report >> "$TRACE"; return 124; }
+# The release switch is real. Only external service effects are simulated.
+setup_backend() {
+  mkdir -p "$INSTALL_DIR/backend/.venv/bin"
+  cat > "$INSTALL_DIR/backend/.venv/bin/python" <<'STUB'
+#!/bin/bash
+case "$1" in
+  */activate_frontend_release.py) exec python3 "$@" ;;
+  scripts/publish_release_event.py) [[ "$BOOT" != broadcast_warning ]] ;;
+  -m) [[ "$2" == scripts.generate_vapid_keys ]] || exit 99; printf 'fixture-public\nfixture-private\n' ;;
+  -) cat >/dev/null ;;
+  *) exit 99 ;;
+esac
+STUB
+  chmod +x "$INSTALL_DIR/backend/.venv/bin/python"
+}
 main "$@"
 ''')
     (repo / "install.sh").write_text(script)
@@ -76,6 +102,13 @@ main "$@"
     (live / "backend").mkdir()
     config = live / "backend/.env"
     original = f"UPDATE_CHANNEL=branch\nVAPID_PUBLIC_KEY=fixture\nAPP_COMMIT={old}\nDB_CREDENTIALS_ENCRYPTION_KEY=sentinel\n"
+    if bootstrap == "delayed_build":
+        original = original.replace("VAPID_PUBLIC_KEY=fixture", "")
+    if bootstrap == "previous":
+        # Emulate the r24 five-field exec protocol, without changing the target.
+        path = live / "install.sh"
+        path.write_text(script.replace(' "$6" "$7")', ')').replace("shift 7", "shift 5")
+                        .replace(' "$TIMING_START" "$TIMING_STEP_START" "${INSTALL_ARGS[@]}"', ' "${INSTALL_ARGS[@]}"'))
     config.write_text(original)
     (live / "frontend/dist").mkdir()
     (live / "frontend/dist/index.html").write_text("live")
@@ -83,6 +116,35 @@ main "$@"
                             cwd=live, env=env, capture_output=True, text=True, timeout=20)
     log = (tmp_path / "log").read_text()
     assert (result.returncode == 0) == (failure == "none"), result.stdout + result.stderr
+    times = [line for line in log.splitlines() if line.startswith("[FAIPCO-TIME]")]
+    assert times and all(re.search(r" seconds=\d+\.\d{2}$", line) for line in times), log
+    assert not any("fixture" in line or "sentinel" in line for line in times)
+    assert log.count("[FAIPCO-RESULT]") == 1
+    assert "Asset usage report incomplete" not in log and "asset_usage" not in log
+    scope = "target_only" if bootstrap == "previous" else "full"
+    status = "ok" if failure == "none" else "failed"
+    assert sum(" total " in line for line in times) == 1
+    assert f"total scope={scope} status={status}" in times[-1]
+    if failure == "none":
+        step = "5b_frontend" if bootstrap == "delayed_build" else "2_frontend"
+        for label in ("1_prerequisites", step, "3_backend", "4_environment", "5_preflight",
+                      "6_migrations", "7_services", "8_security", "activation", "finalization"):
+            assert sum(f"step={label} status=ok" in line for line in times) == 1
+        for part in ("npm_ci", "vite_pwa", "validate_assets", "health", "activate_assets",
+                     "branding", "verify_release", "release_event"):
+            assert sum(f"part={part} " in line for line in times) == 1
+        assert ("part=release_event status=warning" in log) == (bootstrap == "broadcast_warning")
+        assert ("step=handoff status=ok" in log) == (scope == "full")
+        if bootstrap == "delayed_build":
+            assert "VAPID_PUBLIC_KEY=fixture-public" in config.read_text()
+        assert "fixture-private" not in log
+        if scope == "full":
+            durations = [round(float(line.split("seconds=")[1])*100) for line in times if " part=" not in line]
+            assert sum(durations[:-1]) == durations[-1]
+    else:
+        expected = dict(disk="part=disk_before", npm="part=npm_ci", build="part=vite_pwa",
+                        invalid="part=validate_assets", migration="step=6_migrations", served="part=verify_release")
+        assert expected[failure] + " status=failed" in log
     assert ("updated successfully" in log) == (failure == "none")
     assert "DB_CREDENTIALS_ENCRYPTION_KEY=sentinel" in config.read_text()
     assert not list((live / "frontend/releases").glob(".source.*"))
@@ -136,3 +198,33 @@ def test_apk_evidence_enforces_contents(capsys):
     row.data = b"bad"
     with pytest.raises(RuntimeError):
         verify["apk"](conn)
+
+
+def test_timing_degrades_without_proc_and_never_runs_asset_inventory():
+    source = (ROOT / "install.sh").read_text()
+    assert "--asset-summary" not in source and "--asset-report" not in source
+    timers = source[source.index('TIMING_STEP=""'):source.index("# If any command fails")]
+    sample = timers.replace("/proc/uptime", "/nonexistent-faipco-clock")
+    output = subprocess.check_output(
+        ["bash", "-euc", sample + "\ntiming start; timing step sample; timing finish"], text=True
+    )
+    assert "total scope=full status=ok seconds=unavailable" in output
+
+
+def test_timing_exact_durations_and_failed_scope():
+    source = (ROOT / "install.sh").read_text()
+    timers = source[source.index('TIMING_STEP=""'):source.index("# If any command fails")]
+    sample = timers + """
+timing_read(){ TIMING_NOW=$ticks; }
+ticks=1200
+timing start
+ticks=1305
+timing step build
+timing part npm
+ticks=2350
+timing finish "" failed
+"""
+    output = subprocess.check_output(["bash", "-euc", sample], text=True)
+    assert "step=bootstrap status=ok seconds=1.05" in output
+    assert "step=build part=npm status=failed seconds=10.45" in output
+    assert "total scope=full status=failed seconds=11.50" in output
