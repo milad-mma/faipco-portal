@@ -48,6 +48,11 @@ set -euo pipefail
 # FAIPCO_TARGET_CONTEXT_V1
 # FAIPCO_PREBUILD_V1
 INSTALL_ARGS=("$@")
+INSTALL_MODE=auto
+MODE_EXPLICIT=false
+CONFIG_REQUEST=false
+FULL_RUN=false
+RECORD_OK=true
 
 # ---------- Defaults ----------
 REPO_URL="${FAIPCO_REPO_URL:-https://github.com/milad-mma/faipco-portal.git}"
@@ -155,17 +160,28 @@ fi
 # ---------- Parse arguments ----------
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --auto|--check|--repair|--force)
+      [[ "$MODE_EXPLICIT" == false ]] || { err "Select only one installer mode"; exit 2; }
+      INSTALL_MODE="${1#--}"; MODE_EXPLICIT=true; shift; continue ;;
+    --install-dir) INSTALL_DIR="$2"; shift 2; continue ;;
+    *) CONFIG_REQUEST=true ;;
+  esac
+  case "$1" in
     --ssl) DIRECT_SSL=true; shift ;;
     --domain) DOMAIN="$2"; shift 2 ;;
     --admin-username) ADMIN_USERNAME="$2"; shift 2 ;;
     --admin-password) ADMIN_PASSWORD="$2"; shift 2 ;;
-    --install-dir) INSTALL_DIR="$2"; shift 2 ;;
     --repo) REPO_URL="$2"; shift 2 ;;
     --branch) REPO_BRANCH="$2"; BRANCH_EXPLICIT="$2"; shift 2 ;;
     --reverse-proxy-ip) REVERSE_PROXY_IP="$2"; shift 2 ;;
     *) err "Unknown argument: $1"; exit 1 ;;
   esac
 done
+
+if [[ "$CONFIG_REQUEST" == true && ( "$INSTALL_MODE" == check || "$INSTALL_MODE" == repair ) ]]; then
+  err "Local check/repair cannot change the source or installation settings"; exit 2
+fi
+if [[ "$INSTALL_MODE" == force ]]; then FULL_RUN=true; fi
 
 require_root() {
   if [[ $EUID -ne 0 ]]; then
@@ -343,15 +359,24 @@ ensure_swap() {
   log "Swap فعال شد."
 }
 
+PREREQUISITES=(sudo curl git build-essential software-properties-common
+  python3 python3-venv python3-pip python3-dev libpq-dev unixodbc unixodbc-dev
+  freetds-dev freetds-bin nginx ufw openssl ca-certificates unzip smbclient)
+
+packages_ready() {
+  local result
+  result="$(dpkg-query -W -f='${db:Status-Status}\n' "${PREREQUISITES[@]}" 2>/dev/null)" || return 1
+  [[ "$(grep -cx installed <<<"$result")" == "${#PREREQUISITES[@]}" ]]
+}
+
 install_prerequisites() {
+  if [[ "$FULL_RUN" == false && -n "$PREVIOUS_HEAD" ]] && packages_ready; then
+    log "dependencies=system action=reuse"
+    return 0
+  fi
   log "Updating package lists and installing prerequisites..."
   apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    sudo curl git build-essential software-properties-common \
-    python3 python3-venv python3-pip python3-dev \
-    libpq-dev unixodbc unixodbc-dev freetds-dev freetds-bin \
-    nginx ufw openssl ca-certificates unzip \
-    smbclient
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${PREREQUISITES[@]}"
   # smbclient: برای قابلیت «بکاپ خودکار به سرور SMB راه‌دور» — بدون نیاز
   # به mount/دسترسی root، فقط آپلود مستقیم فایل.
 }
@@ -482,7 +507,9 @@ setup_database() {
 
 fetch_source() {
   mkdir -p "$INSTALL_DIR"
-  git config --global --add safe.directory "$INSTALL_DIR"
+  if ! git config --global --get-all safe.directory | grep -Fxq -- "$INSTALL_DIR"; then
+    git config --global --add safe.directory "$INSTALL_DIR"
+  fi
   if [[ ! -d "$INSTALL_DIR/.git" ]]; then
     if [[ -n "$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name index.nginx-debian.html -print -quit)" ]]; then
       err "Install directory contains files but has no Git checkout; use an empty directory for a fresh install."
@@ -558,8 +585,26 @@ setup_backend() {
   fi
   # shellcheck disable=SC1091
   source .venv/bin/activate
-  pip install --upgrade pip
-  pip install -r requirements.txt
+  local probe=1
+  if [[ -n "$PREVIOUS_HEAD" ]]; then
+    probe=0
+    install_state python || probe=$?
+    if [[ "$FULL_RUN" == false ]] && (( probe == 0 )) && python_dependencies_ok; then
+      log "dependencies=python action=reuse"
+      deactivate
+      return 0
+    fi
+  fi
+  if (( probe == 3 )); then
+    log "Python environment changed; restore pinned packages and recheck"
+    python -m pip install --force-reinstall -r requirements.txt
+  else
+    if [[ "$FULL_RUN" == true || -z "$PREVIOUS_HEAD" ]]; then
+      python -m pip install --upgrade pip
+    fi
+    python -m pip install -r requirements.txt
+  fi
+  python_dependencies_ok || { err "Python dependency verification failed"; return 1; }
   deactivate
   log "Backend dependencies installed"
 }
@@ -780,7 +825,14 @@ VITE_API_BASE_URL=/api/v1
 VITE_VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
 EOF
   timing part npm_ci
-  npm ci --include=dev --no-fund --no-audit
+  if [[ "$FULL_RUN" == false && -n "$BUILD_SOURCE" ]] &&
+     install_state restore-node && npm ls --depth=0 --include=dev >/dev/null 2>&1; then
+    log "dependencies=node action=reuse_verified_cache"
+  else
+    log "dependencies=node action=clean_install"
+    npm ci --include=dev --no-fund --no-audit
+    install_state save-node || log "Node snapshot unavailable; next build will use npm ci"
+  fi
 
   # A partial npm/Vite build must NEVER overwrite Nginx's live dist/.
   # Build to a private staging directory; activation is performed only after
@@ -852,13 +904,13 @@ proxy_check() {
 }
 
 verify_active_release() {
-  verify_checkout
+  verify_checkout || return 1
   curl -fsS --noproxy '*' --max-time 8 "http://127.0.0.1:${BACKEND_PORT}/api/v1/system/version" |
     python3 -c 'import json,sys
 d=json.load(sys.stdin)
 if d.get("running_commit") != sys.argv[1] or d.get("commit") != sys.argv[1]:
     sys.exit("Active deployment differs from target")
-print("[FAIPCO-DEPLOY] running_commit=" + sys.argv[1] + " active_commit=" + sys.argv[1])' "$TARGET_SHA"
+print("[FAIPCO-DEPLOY] running_commit=" + sys.argv[1] + " active_commit=" + sys.argv[1])' "$TARGET_SHA" || return 1
   local url=http://127.0.0.1/version.json
   local options=()
   if [[ "$DIRECT_SSL" == true ]]; then
@@ -931,7 +983,7 @@ import asyncio
 from app.main import sync_index_html_branding
 asyncio.run(sync_index_html_branding())
 PYPOST
-  ) || { timing part "" warning; warn "Could not reapply live branding / Android assetlinks after release"; }
+  ) || { RECORD_OK=false; timing part "" warning; warn "Could not reapply live branding / Android assetlinks after release"; }
 
   timing part verify_release
   DEPLOY_PHASE=verification
@@ -945,7 +997,7 @@ PYPOST
   # PostgreSQL NOTIFY broadcasts between all uvicorn workers, including 2+
   # processes. On reconnect, a client can also read the published version.
   (cd "$INSTALL_DIR" && "$INSTALL_DIR/backend/.venv/bin/python" \
-    scripts/publish_release_event.py) || { timing part "" warning; warn "Release is live but the realtime broadcast failed; resume/reconnect remains available"; }
+    scripts/publish_release_event.py) || { RECORD_OK=false; timing part "" warning; warn "Release is live but the realtime broadcast failed; resume/reconnect remains available"; }
 }
 
 configure_systemd() {
@@ -1623,9 +1675,123 @@ handoff_installer() {
   ' "$INSTALL_DIR/install.sh" "$INSTALL_DIR" "$UPDATE_CHANNEL" "$TARGET_REF" "$TARGET_SHA" "$PREVIOUS_HEAD" "$TIMING_START" "$TIMING_STEP_START" "${INSTALL_ARGS[@]}"
 }
 
+install_state() {
+  git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:scripts/install_state.py" |
+    python3 -I -B - "$1" "$INSTALL_DIR" "${@:2}"
+}
+
+python_dependencies_ok() (
+  cd "$INSTALL_DIR/backend" || exit 1
+  local py=.venv/bin/python
+  "$py" -I -B -m pip --disable-pip-version-check check >/dev/null 2>&1 || exit 1
+  "$py" -I -B -m pip --disable-pip-version-check install --dry-run --no-index --no-cache-dir --no-input \
+     -r requirements.txt >/dev/null 2>&1
+)
+
+source_clean() {
+  GIT_OPTIONAL_LOCKS=0 git -C "$INSTALL_DIR" diff --no-ext-diff --quiet "$TARGET_SHA" -- &&
+    GIT_OPTIONAL_LOCKS=0 git -C "$INSTALL_DIR" diff --cached --no-ext-diff --quiet "$TARGET_SHA" --
+}
+
+schema_ready() (
+  cd "$INSTALL_DIR/backend" || exit 1
+  .venv/bin/python -I -B ../scripts/verify_release.py after
+)
+
+release_ready() {
+  local STAGED_BUILD
+  [[ -s "$INSTALL_DIR/backend/.env" ]] || return 1
+  source_clean || { err "Tracked source differs"; return 1; }
+  packages_ready || { err "System packages incomplete"; return 1; }
+  if [[ "$DIRECT_SSL" == true ]]; then
+    local cert_dir="/etc/letsencrypt/live/faipco-$DOMAIN"
+    verify_current_tls || return 1
+    openssl x509 -in "$cert_dir/fullchain.pem" -noout -checkend 2592000 >/dev/null || return 1
+    systemctl is-active --quiet certbot.timer || return 1
+  fi
+  if [[ "$INSTALL_MODE" == auto && "$UPDATE_CHANNEL" == branch ]]; then
+    local label
+    label="$(git -C "$INSTALL_DIR" describe --tags --abbrev=0 --match 'v[0-9]*' --match '[0-9]*' "$TARGET_SHA" 2>/dev/null || true)"
+    grep -Fxq "APP_VERSION=${label:-untagged}" "$INSTALL_DIR/backend/.env" || return 1
+  fi
+  STAGED_BUILD="$(install_state match "$TARGET_SHA" "$UPDATE_CHANNEL" "$TARGET_REF")" ||
+    { err "Active build, dependencies or installation evidence differs"; return 1; }
+  [[ "$STAGED_BUILD" =~ ^[a-zA-Z0-9._-]+$ ]] || return 1
+  python_dependencies_ok || { err "Python dependencies incomplete"; return 1; }
+  schema_ready || return 1
+  if [[ "$INSTALL_MODE" == repair ]]; then
+    local unit attempt
+    for unit in faipco-backend nginx; do
+      if ! systemctl is-active --quiet "$unit"; then
+        log "repair=start unit=$unit"
+        systemctl start "$unit" || return 1
+        REPAIRED_UNIT=true
+      fi
+    done
+    if [[ "${REPAIRED_UNIT:-}" == true ]]; then
+      for attempt in {1..20}; do
+        if health_json "http://127.0.0.1:${BACKEND_PORT}/api/health" 2>/dev/null; then break; fi
+        sleep 1
+      done
+    fi
+  fi
+  check_services || return 1
+  health_json "http://127.0.0.1:${BACKEND_PORT}/api/health" || return 1
+  proxy_check after || return 1
+  verify_active_release || return 1
+}
+
+local_target() {
+  [[ -d "$INSTALL_DIR/.git" && -s "$INSTALL_DIR/backend/.env" ]] ||
+    { err "Local mode needs an installed portal"; return 1; }
+  TARGET_SHA="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD)" || return 1
+  [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+    grep -Fxq "APP_COMMIT=$TARGET_SHA" "$INSTALL_DIR/backend/.env" ||
+    { err "Checkout and installed commit differ. Verify the approved source first."; return 1; }
+  if [[ "$UPDATE_CHANNEL" == branch ]]; then TARGET_REF="$REPO_BRANCH"
+  else TARGET_REF="$(sed -n 's/^APP_VERSION=//p' "$INSTALL_DIR/backend/.env" | head -1)"; fi
+  [[ "$TARGET_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || return 1
+  grep -Eq '^VAPID_PUBLIC_KEY=.+' "$INSTALL_DIR/backend/.env" || { err "Incomplete push configuration"; return 1; }
+  PREVIOUS_HEAD="$TARGET_SHA"
+  if [[ -n "${FAIPCO_APPROVED_INSTALLER_SHA256:-}" ]]; then
+    [[ "$(git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:install.sh" | sha256sum | cut -d' ' -f1)" == "$FAIPCO_APPROVED_INSTALLER_SHA256" ]] || return 1
+  fi
+  source_clean || { err "Local changes detected; refusing to overwrite"; return 1; }
+}
+
+inspect_local() {
+  # No fetch, checkout, installer log, state write or service operation.
+  if [[ -f /run/lock/faipco-install.lock ]]; then
+    exec 9</run/lock/faipco-install.lock
+    flock -sn 9 || { err "Installer busy"; return 1; }
+  fi
+  resolve_ssl_mode
+  resolve_update_channel
+  REPO_BRANCH="$(sed -n 's/^UPDATE_BRANCH=//p' "$INSTALL_DIR/backend/.env" | head -1)"
+  REPO_BRANCH="${REPO_BRANCH:-main}"
+  local_target
+  guard_credentials
+  release_ready || { err "Local release could not be verified"; return 1; }
+  log "mode=check status=healthy commit=$TARGET_SHA"
+}
+
+finish_install() {
+  timing finish
+  local action=installed
+  if [[ "$IS_UPDATE" == true ]]; then action=updated; fi
+  printf '\n[FAIPCO-RESULT] FAIPCO Portal %s successfully\n' "$action" >> "$LOG_FILE" 2>/dev/null || true
+  sleep 1
+}
+
 main() {
   require_root
   export GIT_NO_REPLACE_OBJECTS=1
+  if [[ "$INSTALL_MODE" == check || "$INSTALL_MODE" == repair ]]; then
+    if [[ -d .git && -f backend/app/main.py && "$INSTALL_DIR" == /var/www/html ]]; then INSTALL_DIR="$(pwd)"; fi
+    INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd -P)"
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$INSTALL_DIR"
+    if [[ "$INSTALL_MODE" == check ]]; then inspect_local; return 0; fi
+  fi
   if [[ -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
     [[ /proc/$$/fd/9 -ef /run/lock/faipco-install.lock ]] && flock -n 9 ||
       { err "Lost installer lock"; return 1; }
@@ -1671,10 +1837,19 @@ main() {
     REPO_BRANCH="${stored_branch:-$REPO_BRANCH}"
   fi
   [[ -z "$PIN_CHANNEL" || "$PIN_CHANNEL" == "$UPDATE_CHANNEL" ]] || { err "Update channel changed"; return 1; }
-  if ! command -v git >/dev/null || ! command -v curl >/dev/null || ! command -v python3 >/dev/null; then
+  if [[ "$INSTALL_MODE" == repair ]]; then
+    local_target
+    if [[ "$DIRECT_SSL" == true ]]; then
+      local cert_dir="/etc/letsencrypt/live/faipco-$DOMAIN"
+      [[ -s "$cert_dir/fullchain.pem" && -s "$cert_dir/privkey.pem" ]] || { err "Repair needs the existing certificate"; return 1; }
+    fi
+    schema_ready || { err "Repair cannot migrate a database"; return 1; }
+  elif ! command -v git >/dev/null || ! command -v curl >/dev/null || ! command -v python3 >/dev/null; then
     apt-get update && apt-get install -y git curl python3
   fi
-  if [[ -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
+  if [[ "$INSTALL_MODE" == repair ]]; then
+    log "Repair pinned to installed commit $TARGET_SHA"
+  elif [[ -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
     exec 8<&-
     TARGET_REF="${FAIPCO_TARGET_CONTEXT[2]}"
     TARGET_SHA="${FAIPCO_TARGET_CONTEXT[3]}"
@@ -1728,11 +1903,29 @@ PYACTIVE
   timing part credentials_before
   guard_credentials
   DEPLOY_PHASE=prerequisites
+  log "mode=$INSTALL_MODE target=$TARGET_SHA"
+  if [[ "$FULL_RUN" == false && "$PREVIOUS_HEAD" == "$TARGET_SHA" &&
+        "$CONFIG_REQUEST" == false && -z "$REVERSE_PROXY_IP" && ( -z "$DOMAIN" || "$DIRECT_SSL" == true ) ]]; then
+    timing part existing_release
+    source_clean || { err "Local source changes detected. Inspect before forcing a reinstall."; return 1; }
+    if release_ready; then
+      if [[ "${REPAIRED_UNIT:-}" == true ]]; then
+        log "action=service_recovered verified=true build_skipped=true"
+      else
+        log "action=unchanged verified=true build_skipped=true restart_skipped=true"
+      fi
+      IS_UPDATE=true
+      finish_install
+      return 0
+    fi
+    log "action=reconcile reason=verification_incomplete"
+  fi
+  install_state begin || { RECORD_OK=false; warn "Fast-path evidence unavailable"; }
   timing part swap
   ensure_swap
   timing part packages
   install_prerequisites
-  if [[ "$DIRECT_SSL" == true ]]; then
+  if [[ "$DIRECT_SSL" == true && "$INSTALL_MODE" != repair ]]; then
     DEPLOY_PHASE=direct_ssl
     timing part ssl
     prepare_direct_ssl
@@ -1752,7 +1945,7 @@ PYACTIVE
   fi
   timing step checkout
   DEPLOY_PHASE=checkout
-  if [[ -n "$PREVIOUS_HEAD" ]]; then
+  if [[ -n "$PREVIOUS_HEAD" && "$INSTALL_MODE" != repair ]]; then
     [[ -n "$STAGED_BUILD" && "$(git -C "$INSTALL_DIR" rev-parse HEAD)" == "$PREVIOUS_HEAD" ]] ||
       { err "Checkout changed or build missing"; return 1; }
     git -C "$INSTALL_DIR" checkout --detach --force "$TARGET_SHA"
@@ -1780,8 +1973,12 @@ PYACTIVE
 
   timing step 4_environment
   stage "Step 4 - Generating .env file"
-  track_initial_admin
-  generate_env
+  if [[ "$INSTALL_MODE" == repair ]]; then
+    REVERSE_PROXY_IP="$(sed -n 's/^REVERSE_PROXY_IP=//p' "$INSTALL_DIR/backend/.env" | head -1)"
+  else
+    track_initial_admin
+    generate_env
+  fi
 
   timing step 5_preflight
   stage "Step 5 - Pre-flight checks"
@@ -1806,10 +2003,14 @@ PYACTIVE
   DEPLOY_PHASE=schema_check
   timing step 6_migrations
   stage "Step 6 - Database migrations"
-  run_migrations
+  if [[ "$INSTALL_MODE" == repair ]]; then
+    schema_ready || return 1
+  else
+    run_migrations
+  fi
   timing step metadata
   DEPLOY_PHASE=metadata
-  commit_release_metadata
+  if [[ "$INSTALL_MODE" != repair ]]; then commit_release_metadata; fi
   DEPLOY_PHASE=services
 
   timing step 7_services
@@ -1822,25 +2023,22 @@ PYACTIVE
   timing step 8_security
   stage "Step 8 - Admin user and security"
   timing part roles
-  seed_and_create_admin
-  timing part firewall
-  configure_firewall
+  if [[ "$INSTALL_MODE" != repair ]]; then
+    seed_and_create_admin
+    timing part firewall
+    configure_firewall
+  fi
 
   # Commit + notify only after ALL installer stages have succeeded.
   timing step activation
   DEPLOY_PHASE=activation
   publish_frontend_release
   timing step finalization
-  print_summary
-  timing finish
-  # پیام نهایی مستقیم در لاگ (نه از طریق tee) تا پنل آپدیت حتماً پایان موفق را ببیند؛ و یک ثانیه فرصت به tee برای نوشتن
-  # بقیه‌ی خروجی، پیش از اینکه systemd با پایان اسکریپت آن را ببندد (علت گیر کردن پنل روی «در حال آپدیت»)
-  if [[ "$IS_UPDATE" == "true" ]]; then
-    printf '\n[FAIPCO-RESULT] FAIPCO Portal updated successfully\n' >> "$LOG_FILE" 2>/dev/null || true
-  else
-    printf '\n[FAIPCO-RESULT] FAIPCO Portal installed successfully\n' >> "$LOG_FILE" 2>/dev/null || true
+  if [[ "$RECORD_OK" != true ]] || ! install_state record "$TARGET_SHA" "$UPDATE_CHANNEL" "$TARGET_REF"; then
+    warn "Unable to record verified installation; fast path disabled"
   fi
-  sleep 1
+  print_summary
+  finish_install
 }
 
 main "$@"

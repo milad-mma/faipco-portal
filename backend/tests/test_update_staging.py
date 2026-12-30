@@ -16,7 +16,7 @@ def test_deploy_boundaries(tmp_path, failure):
     run_install(tmp_path, failure, "current")
 
 
-@pytest.mark.parametrize("bootstrap", ["previous", "delayed_build", "broadcast_warning"])
+@pytest.mark.parametrize("bootstrap", ["previous", "delayed_build", "broadcast_warning", "repair", "force"])
 def test_alternate_install_paths(tmp_path, bootstrap):
     run_install(tmp_path, "none", bootstrap)
 
@@ -46,7 +46,13 @@ for stub in require_root resolve_ssl_mode ensure_swap install_prerequisites \
   eval "$stub() { :; }"
 done
 configure_systemd() { timing_read; RESTART_RETURN=$TIMING_NOW; }
-resolve_target() { echo "$PIN_REF $PIN_SHA"; }
+resolve_target() {
+  if [[ "$BOOT" == repair ]]; then exit 75; fi
+  if [[ "$BOOT" == force ]]; then echo "main $(git -C "$INSTALL_DIR" rev-parse HEAD)"; else echo "$PIN_REF $PIN_SHA"; fi
+}
+schema_ready(){ :; }
+install_state(){ [[ "$1" == begin || "$1" == record || "$1" == save-node ]]; }
+packages_ready(){ :; }
 installer_safety() {
   if [[ "$1" == prepare ]]; then mkdir -p -m 700 "$INSTALL_DIR/frontend/releases/.faipco-build"; fi
   if [[ "$1" == credentials && "$FAIL" == credentials ]]; then return 1; fi
@@ -122,10 +128,17 @@ main "$@"
         path = live / "install.sh"
         path.write_text(script.replace(' "$6" "$7")', ')').replace("shift 7", "shift 5")
                         .replace(' "$TIMING_START" "$TIMING_STEP_START" "${INSTALL_ARGS[@]}"', ' "${INSTALL_ARGS[@]}"'))
+    if bootstrap in ("repair", "force"):
+        git("-C", str(live), "fetch", "origin")
+        git("-C", str(live), "checkout", "--detach", new)
+        original = original.replace(old, new) + "APP_VERSION=untagged\nUPDATE_BRANCH=main\n"
     config.write_text(original)
     (live / "frontend/dist").mkdir()
     (live / "frontend/dist/index.html").write_text("live")
-    result = subprocess.run(["bash", str(live / "install.sh"), "--panel-target", "branch", "main", new],
+    args = ["--" + bootstrap] if bootstrap in ("force", "repair") else ["--panel-target", "branch", "main", new]
+    if bootstrap == "force":
+        env["FAIPCO_BRANCH"] = "main"
+    result = subprocess.run(["bash", str(live / "install.sh"), *args],
                             cwd=live, env=env, capture_output=True, text=True, timeout=20)
     log = (tmp_path / "log").read_text()
     assert (result.returncode == 0) == (failure == "none"), result.stdout + result.stderr
@@ -148,7 +161,7 @@ main "$@"
             assert sum(f"part={part} status=" in line for line in times) == 1
         assert "detail=restart_to_api_ready status=ok" in log
         assert ("part=release_event status=warning" in log) == (bootstrap == "broadcast_warning")
-        assert ("step=handoff status=ok" in log) == (scope == "full")
+        assert ("step=handoff status=ok" in log) == (scope == "full" and bootstrap != "repair")
         if bootstrap == "delayed_build":
             assert "VAPID_PUBLIC_KEY=fixture-public" in config.read_text()
         assert "fixture-private" not in log
@@ -174,7 +187,11 @@ main "$@"
         assert (live / "frontend/dist/index.html").read_text() == "live"
     else:
         assert git("-C", str(live), "rev-parse", "HEAD") == new
-        assert (tmp_path / "trace").read_text() == "migration\n"
+        if bootstrap == "repair":
+            assert not (tmp_path / "trace").exists()
+            assert config.read_text() == original
+        else:
+            assert (tmp_path / "trace").read_text() == "migration\n"
         assert ("APP_COMMIT=" + (old if failure == "migration" else new)) in config.read_text()
         if failure != "none":
             pre_switch = failure in ("api", "proxy", "inactive")
