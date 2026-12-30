@@ -14,7 +14,11 @@
 
 روی **Ubuntu Server 22.04 یا 24.04** با دسترسی `sudo` و ابزار `curl`، یکی از روش‌های زیر را اجرا کنید. مسیر پیش‌فرض نصب `/var/www/html` است.
 
-### نصب سریع
+### نصب با بررسی هش
+
+از [راهنمای راه‌انداز و بررسی وابستگی‌ها](docs/deployment.md) و هش شناسنامهٔ بستهٔ تأییدشده استفاده کنید. روش‌های قدیمی زیر مرجع مستقل برای اعتبارسنجی اولیه ندارند.
+
+### روش قدیمی
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash

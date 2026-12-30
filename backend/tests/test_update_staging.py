@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("failure", ["npm", "build", "invalid", "migration", "served", "none"])
+@pytest.mark.parametrize("failure", ["disk", "npm", "build", "invalid", "migration", "served", "none"])
 def test_deploy_boundaries(tmp_path, failure):
     repo, live = tmp_path / "origin", tmp_path / "live"
     repo.mkdir()
@@ -36,10 +36,14 @@ for stub in require_root setup_logging resolve_ssl_mode ensure_swap install_prer
   eval "$stub() { :; }"
 done
 resolve_target() { echo "$PIN_REF $PIN_SHA"; }
+stat() {
+  if [[ "$FAIL" == disk && "$1" == -f ]]; then echo "1 4096 50 100"; else command stat "$@"; fi
+}
 npm() {
   [[ "$(cat fixture)" == target ]] || return 5
   if [[ "$1" == ci ]]; then [[ "$FAIL" != npm ]]; return; fi
   [[ "$FAIL" != build ]] || return 6
+  [[ "$*" == "run build -- --outDir $FRONTEND_STAGED_DIST --no-emptyOutDir" ]] || return 8
   mkdir -p "$FRONTEND_STAGED_DIST/assets"
   touch "$FRONTEND_STAGED_DIST/index.html" "$FRONTEND_STAGED_DIST/assets/app.js"
   printf '{"build":"staged"}' > "$FRONTEND_STAGED_DIST/version.json"
@@ -82,11 +86,11 @@ main "$@"
     assert ("updated successfully" in log) == (failure == "none")
     assert "DB_CREDENTIALS_ENCRYPTION_KEY=sentinel" in config.read_text()
     assert not list((live / "frontend/releases").glob(".source.*"))
-    if failure in ("npm", "build", "invalid"):
+    if failure in ("disk", "npm", "build", "invalid"):
         assert not (tmp_path / "trace").exists()
         assert git("-C", str(live), "rev-parse", "HEAD") == old
         assert config.read_text() == original
-        assert "phase=frontend_build" in log
+        assert ("phase=disk_check" if failure == "disk" else "phase=frontend_build") in log
         assert not list((live / "frontend/releases").glob(".staging.*"))
         assert (live / "frontend/dist/index.html").read_text() == "live"
     else:

@@ -131,6 +131,8 @@ def asset_report(project_root):
     frontend = project_root / "frontend"
     live = (frontend / "dist").resolve(strict=True)
     releases = frontend / "releases"
+    if releases.is_symlink() or (live != frontend / "dist" and live.parent != releases):
+        raise RuntimeError("Unexpected release location")
     seen = set()
 
     def measure(root):
@@ -148,6 +150,20 @@ def asset_report(project_root):
                     additional_unique_bytes=unique, additional_allocated_bytes=allocated)
 
     active = measure(live)
+    # A missing legacy manifest must not turn into a claim of zero old assets.
+    active["inherited_files"] = active["inherited_logical_bytes"] = None
+    manifests = releases / ".asset-manifests"
+    inventory = manifests / (live.name + ".json")
+    if (live.name.startswith("build-") and not manifests.is_symlink()
+            and not inventory.is_symlink() and inventory.is_file()):
+        meta = json.loads(inventory.read_text(encoding="utf-8"))
+        files = _assets(live)
+        inherited = set(meta["inherited"])
+        original = set(meta["original"])
+        if (live.name == "build-" + meta["build"] and not inherited & original
+                and inherited | original == files.keys()):
+            active["inherited_files"] = len(inherited)
+            active["inherited_logical_bytes"] = sum(files[n].stat().st_size for n in inherited)
     retained = []
     if releases.is_dir():
         for root in sorted(releases.iterdir()):
@@ -221,6 +237,17 @@ def _activate(frontend: Path, staged_path: Path) -> str:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--asset-summary":
+        data = asset_report(Path(sys.argv[2]).resolve())
+        active = data["live"]
+        print("[FAIPCO] asset_usage", "live_files=", active["files"],
+              "inherited_files=", active["inherited_files"],
+              "inherited_logical_bytes=", active["inherited_logical_bytes"],
+              "retained_builds=", len(data["retained"]),
+              "unique_files=", data["unique_files"],
+              "allocated_bytes=", data["total_allocated_bytes"],
+              "shared_logical_bytes=", data["shared_logical_bytes"])
+        sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--asset-report":
         print(json.dumps(asset_report(Path(sys.argv[2]).resolve()), indent=2))
         sys.exit(0)

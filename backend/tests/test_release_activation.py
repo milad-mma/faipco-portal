@@ -97,6 +97,9 @@ def test_three_releases_preserve_lazy_assets_without_duplicate_blocks(tmp_path):
     assert not (live / "assets/index.js").stat().st_mode & 0o222
     report = module.asset_report(tmp_path)
     assert report["live"]["files"] == 4 and len(report["retained"]) == 2
+    assert report["live"]["inherited_files"] == 2
+    assert report["live"]["inherited_logical_bytes"] == 2
+    assert report["total_allocated_bytes"] == sum(f.stat().st_blocks * 512 for f in (live/"assets").iterdir())
     assert report["unique_files"] == 4 and report["shared_logical_bytes"] > 0
     manifest = json.loads((releases / ".asset-manifests/build-c.json").read_text())
     assert manifest["inherited"] == ["lazy-a.js", "lazy-b.js"]

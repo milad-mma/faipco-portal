@@ -9,6 +9,11 @@ ROOT="$(dirname "$SCRIPT_DIR")"
 QUICK="${1:-}"
 STATUS=0
 
+# Standalone release audit, independent from server installation and panel checks.
+if [[ "$QUICK" == --audit ]]; then
+  exec bash "$SCRIPT_DIR/audit-frontend.sh"
+fi
+
 if [ "$QUICK" = "--log" ]; then
   # اجرا از پنل (systemd-run به‌عنوان root): کل خروجی در فایل لاگ، از نو
   CHECK_LOG="/var/log/faipco-check.log"

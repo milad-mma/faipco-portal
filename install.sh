@@ -2,7 +2,8 @@
 # ============================================================
 # FAIPCO Portal — Automated installer for Ubuntu Server (22.04 / 24.04)
 #
-# Run (install directly from GitHub):
+# Prefer the verified launcher from a trusted release (see docs/deployment.md).
+# Legacy stream (no independent bootstrap verification):
 #   curl -fsSL https://raw.githubusercontent.com/milad-mma/faipco-portal/main/install.sh | sudo bash
 #
 # Or locally (when the repository is already cloned):
@@ -203,6 +204,43 @@ on_error() {
 }
 # Installed inside main after acquiring the lock. EXIT also covers set -e
 # failures inside functions and sourced target installers.
+
+# Per-device planning floors in MiB. No writes or automatic reclamation.
+check_install_space() {
+  local phase="$1" path dev mib stats blocks unit free total available needed i
+  local -A budget=() names=()
+  local -a paths=("$INSTALL_DIR/frontend/releases" "$INSTALL_DIR/backend" / "${TMPDIR:-/tmp}" "${npm_config_cache:-${HOME:-/root}/.npm}")
+  local -a sizes=(768 256 256 128 256)
+  if [[ "$phase" == before ]]; then
+    if [[ ! -f /swapfile ]] && ! swapon --noheadings --show | grep -q . &&
+       (( $(awk '/MemTotal/ {print $2}' /proc/meminfo) < 2097152 )); then
+      sizes[2]=2304
+    fi
+  else
+    sizes=(64 64 128 64 0)
+  fi
+  for i in "${!paths[@]}"; do
+    mib=${sizes[i]}
+    if (( ! mib )); then continue; fi
+    path=${paths[i]}
+    while [[ ! -e "$path" ]]; do path=$(dirname -- "$path"); done
+    dev=$(stat -Lc %d -- "$path") || return 1
+    budget[$dev]=$(( ${budget[$dev]:-0} + mib ))
+    names[$dev]="$path"
+  done
+  for dev in "${!budget[@]}"; do
+    path=${names[$dev]}
+    stats=$(stat -f -Lc '%a %S %d %c' -- "$path") || return 1
+    read -r blocks unit free total <<<"$stats"
+    available=$(( blocks * unit / 1048576 ))
+    needed=${budget[$dev]}
+    log "disk_check=$phase device=$dev available_mib=$available minimum_mib=$needed free_inodes=$free"
+    if (( available < needed || (total > 0 && free == 0) )); then
+      err "Insufficient disk space or inodes on device $dev ($path). No assets will be purged."
+      return 1
+    fi
+  done
+}
 
 ensure_swap() {
   # روی سرورهای کم‌حافظه (مثلاً ۱ گیگابایت RAM)، نصب وابستگی‌ها (npm install،
@@ -640,7 +678,7 @@ EOF
   # migrations, services, Nginx and security configuration all succeed.
   FRONTEND_STAGED_DIST="$(mktemp -d "$INSTALL_DIR/frontend/releases/.staging.XXXXXXXX")"
   log "Building frontend to staging (live app stays untouched)..."
-  if ! npm run build -- --outDir "$FRONTEND_STAGED_DIST"; then
+  if ! npm run build -- --outDir "$FRONTEND_STAGED_DIST" --no-emptyOutDir; then
     rm -rf -- "$FRONTEND_STAGED_DIST"
     FRONTEND_STAGED_DIST=""
     err "Frontend staging build failed; previous release is still live."
@@ -1334,6 +1372,11 @@ prepare_target_installer() {
   local script mode
   mode="$(git -C "$INSTALL_DIR" ls-tree "$TARGET_SHA" -- install.sh)"
   [[ "$mode" =~ ^100(644|755)[[:space:]]blob ]] || { err "Invalid installer object"; return 1; }
+  if [[ -n "${FAIPCO_APPROVED_INSTALLER_SHA256:-}" ]]; then
+    local actual
+    actual="$(git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:install.sh" | sha256sum | cut -d' ' -f1)"
+    [[ "$actual" == "$FAIPCO_APPROVED_INSTALLER_SHA256" ]] || { err "Target installer SHA-256 mismatch"; return 1; }
+  fi
   script="$(git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:install.sh")"
   /bin/bash -n <<<"$script"
   if ! grep -Fxq '# FAIPCO_TARGET_CONTEXT_V1' <<<"$script"; then
@@ -1367,7 +1410,7 @@ main() {
       { err "Lost installer lock"; return 1; }
   else
     mkdir -p /run/lock
-    exec 9>/run/lock/faipco-install.lock
+    exec 9>>/run/lock/faipco-install.lock
     if ! flock -n 9; then
       err "Another FAIPCO installer is already running; refusing overlapping releases."
       return 1
@@ -1393,6 +1436,9 @@ main() {
   if [[ -d "$INSTALL_DIR/.git" ]]; then
     REPO_URL="$(git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" remote get-url origin)"
   fi
+  DEPLOY_PHASE=disk_check
+  check_install_space before
+  DEPLOY_PHASE=selection
   resolve_ssl_mode
   resolve_update_channel
   if [[ -f "$INSTALL_DIR/backend/.env" && -z "$BRANCH_EXPLICIT" ]]; then
@@ -1505,6 +1551,8 @@ PYACTIVE
     return 1
   fi
   verify_checkout
+  DEPLOY_PHASE=disk_check
+  check_install_space pre_schema
   DEPLOY_PHASE=schema_check
   stage "Step 6 - Database migrations"
   run_migrations
@@ -1523,6 +1571,9 @@ PYACTIVE
   # Commit + notify only after ALL installer stages have succeeded.
   DEPLOY_PHASE=activation
   publish_frontend_release
+  # Only inventory managed releases. Never turn a reporting error into a failed deployment.
+  timeout 45s python3 -B "$INSTALL_DIR/scripts/activate_frontend_release.py" --asset-summary "$INSTALL_DIR" ||
+    warn "Asset usage report incomplete; run --asset-report separately."
 
   print_summary
   # پیام نهایی مستقیم در لاگ (نه از طریق tee) تا پنل آپدیت حتماً پایان موفق را ببیند؛ و یک ثانیه فرصت به tee برای نوشتن
