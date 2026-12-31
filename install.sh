@@ -165,16 +165,26 @@ if [[ "${1:-}" == --resolve-update ]]; then
   exit
 fi
 
+PANEL_RUN=""
 PIN_CHANNEL=""
 PIN_REF=""
 PIN_SHA=""
 if [[ "${1:-}" == --panel-target ]]; then
   # The sudoers grant passes exactly one validated tuple. Never parse these
   # values as installer options, repository URLs, paths or shell fragments.
-  [[ $# == 4 && "$2" =~ ^(tag|branch)$ && "$3" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$4" =~ ^[0-9a-f]{40}$ ]] || exit 2
+  [[ ( $# == 4 || $# == 6 ) && "$2" =~ ^(tag|branch)$ && "$3" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ && "$4" =~ ^[0-9a-f]{40}$ ]] || exit 2
   PIN_CHANNEL="$2"; PIN_REF="$3"; PIN_SHA="$4"
   INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
-  shift 4
+  if [[ $# == 6 ]]; then
+    [[ "$5" =~ ^(check|auto|repair|force)$ && "$6" =~ ^[0-9a-f]{32}$ ]] || exit 2
+    INSTALL_MODE="$5"
+    PANEL_RUN="$6"
+    MODE_EXPLICIT=true
+    if [[ "$INSTALL_MODE" == check || "$INSTALL_MODE" == repair ]]; then
+      [[ "$PIN_REF" == local ]] || exit 2
+    fi
+  fi
+  shift "$#"
 fi
 
 # ---------- Parse arguments ----------
@@ -213,6 +223,11 @@ require_root() {
 # ---------- Log everything to a file (for troubleshooting) ----------
 setup_logging() {
   touch "$LOG_FILE"
+  if [[ -n "$PANEL_RUN" ]]; then
+    printf '\n[FAIPCO-RUN] begin %s %s %s\n' "$PANEL_RUN" "$INSTALL_MODE" "$PIN_SHA" >> "$LOG_FILE"
+  else
+    printf '\n[FAIPCO-RUN] start\n' >> "$LOG_FILE" || :
+  fi
   exec > >(tee -a "$LOG_FILE") 2>&1
 }
 
@@ -312,6 +327,7 @@ on_error() {
   # هم می‌بندد و ممکن است آخرین خطوط هرگز در لاگ نوشته نشوند؛ پنل با همین پیام شکست را تشخیص می‌دهد
   report_run failed "$failed_part" "$exit_code" || :
   printf '\n[FAIPCO-RESULT] Install failed at line %s (exit code: %s). phase=%s\n' "$line_no" "$exit_code" "$DEPLOY_PHASE" >> "$LOG_FILE" 2>/dev/null || true
+  panel_end
   sleep 1
   exit "$exit_code"
 }
@@ -1816,6 +1832,10 @@ local_target() {
   else TARGET_REF="$(sed -n 's/^APP_VERSION=//p' "$INSTALL_DIR/backend/.env" | head -1)"; fi
   [[ "$TARGET_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || return 1
   grep -Eq '^VAPID_PUBLIC_KEY=.+' "$INSTALL_DIR/backend/.env" || { err "Incomplete push configuration"; return 1; }
+  if [[ -n "$PANEL_RUN" ]]; then
+    [[ "$PIN_SHA" == "$TARGET_SHA" && "$PIN_CHANNEL" == "$UPDATE_CHANNEL" ]] ||
+      { err "Installed revision or channel changed"; return 1; }
+  fi
   PREVIOUS_HEAD="$TARGET_SHA"
   if [[ -n "${FAIPCO_APPROVED_INSTALLER_SHA256:-}" ]]; then
     [[ "$(git -C "$INSTALL_DIR" cat-file blob "$TARGET_SHA:install.sh" | sha256sum | cut -d' ' -f1)" == "$FAIPCO_APPROVED_INSTALLER_SHA256" ]] || return 1
@@ -1834,7 +1854,9 @@ inspect_local() {
   REPO_BRANCH="$(sed -n 's/^UPDATE_BRANCH=//p' "$INSTALL_DIR/backend/.env" | head -1)"
   REPO_BRANCH="${REPO_BRANCH:-main}"
   local_target
+  DEPLOY_PHASE=credentials
   guard_credentials
+  DEPLOY_PHASE=verification
   release_ready || { err "Local release could not be verified"; return 1; }
   log "mode=check status=healthy commit=$TARGET_SHA"
 }
@@ -1845,6 +1867,7 @@ report_run() {
   [[ "$previous" =~ ^[0-9a-f]{40}$ ]] || previous=na
   [[ "$target" =~ ^[0-9a-f]{40}$ ]] || target=na
   case "$kind" in
+    checked) title="Local checks passed" ;;
     unchanged) title="Installer checks passed - no installation needed" ;;
     recovered) title="Stopped service(s) started and verified" ;;
     repaired) title="Local release repaired and verified" ;;
@@ -1894,7 +1917,42 @@ finish_install() {
   local action=installed
   if [[ "$IS_UPDATE" == true ]]; then action=updated; fi
   printf '\n[FAIPCO-RESULT] FAIPCO Portal %s successfully\n' "$action" >> "$LOG_FILE" 2>/dev/null || true
+  panel_end
   sleep 1
+}
+
+panel_end() {
+  if [[ -n "$PANEL_RUN" ]]; then
+    printf '\n[FAIPCO-RUN] end %s\n' "$PANEL_RUN" >> "$LOG_FILE" 2>/dev/null || :
+  fi
+}
+
+# Check never appends to the installation log. Only a fixed-format, ephemeral
+# receipt is published to the panel, without command output or configuration.
+check_exit() {
+  local rc="$1" kind=checked
+  trap - EXIT
+  set +e
+  if (( rc != 0 )); then
+    echo "Local check failed (exit $rc). No installation or restart." >&2
+    kind=failed
+    timing_read
+    timing_emit "total scope=check" "$TIMING_START" failed
+  fi
+  if [[ -n "$PANEL_RUN" ]]; then
+    local receipt=/run/faipco-panel-check
+    LOG_FILE="$(mktemp "$receipt.XXXXXXXX")" || exit "$rc"
+    printf '[FAIPCO-RUN] begin %s check %s\n' "$PANEL_RUN" "$PIN_SHA" > "$LOG_FILE"
+    report_run "$kind" none "$rc" >/dev/null
+    if (( rc == 0 )); then
+      printf '\n[FAIPCO-RESULT] Local check passed\n' >> "$LOG_FILE"
+    else
+      printf '\n[FAIPCO-RESULT] Install failed at line 0 (exit code: %s). phase=%s\n' "$rc" "$DEPLOY_PHASE" >> "$LOG_FILE"
+    fi
+    panel_end
+    chgrp www-data "$LOG_FILE" && chmod 640 "$LOG_FILE" && mv -fT "$LOG_FILE" "$receipt" || rm -f -- "$LOG_FILE"
+  fi
+  exit "$rc"
 }
 
 main() {
@@ -1907,7 +1965,7 @@ main() {
     if [[ "$INSTALL_MODE" == check ]]; then
       timing_read
       TIMING_START="$TIMING_NOW"
-      trap 'rc=$?; if (( rc != 0 )); then echo "Local check failed (exit $rc). No installation or restart." >&2; fi' EXIT
+      trap 'check_exit "$?"' EXIT
       inspect_local
       timing_read
       timing_emit "total scope=check" "$TIMING_START" ok

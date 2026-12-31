@@ -108,14 +108,15 @@ export async function fetchServerStats(signal) {
 }
 
 // GET /system/check-update؛ خروجی: نسخه‌ی فعلی و آخرین نسخه‌ی منتشرشده و وجود به‌روزرسانی
-export async function checkForUpdate() {
-  const { data } = await apiClient.get("/system/check-update", { timeout: 15000 });
+export async function checkForUpdate(localOnly = false) {
+  const { data } = await apiClient.get("/system/check-update", { timeout: 15000, params: localOnly ? { local_only: true } : {} });
   return data; // { checked, current_version, latest_version, has_update, release_url }
 }
 
 // POST /system/apply-update با عبارت تأیید و رمز عبور؛ شروع نصب به‌روزرسانی؛ خروجی: پاسخ سرور
-export async function applyUpdate(confirmPhrase, password, target) {
+export async function applyUpdate(confirmPhrase, password, target, mode = "auto") {
   const formData = new FormData();
+  formData.append("mode", mode);
   for (const field of ["target_ref", "target_commit", "signature"]) formData.append(field, target[field]);
   formData.append("confirm", confirmPhrase);
   formData.append("password", password);
@@ -126,9 +127,9 @@ export async function applyUpdate(confirmPhrase, password, target) {
 }
 
 // GET /system/update-status؛ خروجی: لاگ و وضعیت اجرای به‌روزرسانی
-export async function fetchUpdateStatus() {
+export async function fetchUpdateStatus(runId) {
   // Timeout کوتاه تا در زمان Stop/Start سرویس، درخواست سریع خطا دهد و فوراً دوباره تلاش شود
-  const { data } = await apiClient.get("/system/update-status", { timeout: 5000 });
+  const { data } = await apiClient.get("/system/update-status", { timeout: 5000, params: { run_id: runId } });
   return data; // { log, is_running, is_finished, is_failed }
 }
 

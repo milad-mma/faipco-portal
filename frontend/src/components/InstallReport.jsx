@@ -2,6 +2,7 @@ import { Alert, Box, Card, Typography } from "@mui/material";
 import { faDateTime } from "../utils/dateTimeFa";
 
 const titles = {
+  checked: "بررسی‌های سلامت نسخهٔ محلی موفق بود.",
   installed: "پرتال نصب شد.",
   updated: "پرتال به‌روزرسانی شد.",
   unchanged: "بررسی‌های نصاب موفق بود و نیازی به نصب مجدد نبود.",
@@ -51,6 +52,8 @@ export default function InstallReport({ report: r, history = false }) {
   const failed = r.kind === "failed";
   const severity = failed ? "error" : r.warnings.length ? "warning" : r.kind === "unchanged" ? "info" : "success";
   const rows = [
+    ...(r.origin ? [["مسیر اجرا", r.origin === "panel" ? "پنل مدیریت" : "ترمینال"]] : []),
+    ...(r.run_id ? [["شناسهٔ اجرا", r.run_id.slice(0, 12)]] : []),
     ["حالت اجرا", r.mode], [r.scope === "full" ? "مدت کل" : "مدت اجرای نسخهٔ مقصد", duration(r.seconds)],
     ["کامیت قبلی", r.previous === "na" ? "—" : r.previous.slice(0, 12)],
     ["کامیت مقصد", r.target === "na" ? "—" : r.target.slice(0, 12)],

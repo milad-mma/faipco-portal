@@ -8,6 +8,9 @@ import {
   Button,
   Card,
   CircularProgress,
+  FormControlLabel,
+  Radio,
+  RadioGroup,
   Stack,
   TextField,
   Typography,
@@ -24,7 +27,12 @@ import AppCacheCard from "../components/AppCacheCard";
 import { useAuth } from "../context/AuthContext";
 import { setPortalUpdateActivity } from "../utils/serviceWorker";
 
-const CONFIRM_PHRASE = "UPDATE";  // عبارتی که کاربر باید برای تأیید آپدیت تایپ کند
+const MODES = {
+  auto: { title: "به‌روزرسانی هوشمند", phrase: "UPDATE", hint: "مقصد کانال بررسی می‌شود. اگر همان نسخه تأیید شود، نیازی به نصب مجدد نیست. در غیر این صورت ممکن است سرویس موقتاً قطع شود." },
+  check: { title: "بررسی سلامت", phrase: "CHECK", local: true, hint: "نسخهٔ نصب‌شده و سرویس‌ها بررسی می‌شوند. نصب، مهاجرت و راه‌اندازی مجدد انجام نمی‌شود." },
+  repair: { title: "تعمیر نسخهٔ فعلی", phrase: "REPAIR", local: true, hint: "در صورت نیاز سرویس متوقف‌شده راه‌اندازی می‌شود یا همین نسخه دوباره ساخته می‌شود. ممکن است سرویس موقتاً قطع شود. نسخهٔ جدید دریافت نمی‌شود." },
+  force: { title: "نصب مجدد کامل", phrase: "FORCE", hint: "حتی اگر نسخه سالم باشد، مقصد کانال دوباره نصب می‌شود. تغییرات محلی سورس ممکن است از بین بروند. مهاجرت و راه‌اندازی مجدد انجام می‌شود. ابتدا پشتیبان را بررسی کنید." },
+};
 const POLL_INTERVAL_MS = 3000;  // فاصله‌ی پرسیدن وضعیت آپدیت از سرور
 const MAX_POLL_ATTEMPTS = 120; // حداکثر تعداد پرسش وضعیت (حدود ۶ دقیقه، چون Build فرانت‌اند زمان‌بر است)
 
@@ -62,6 +70,11 @@ function UpdateAdminPage() {
   const [checkResult, setCheckResult] = useState(null); // خروجی checkForUpdate | null
   const [isChecking, setIsChecking] = useState(true);
 
+  const [mode, setMode] = useState("auto");
+  const operation = MODES[mode];
+  const target = operation.local ? checkResult?.local_target : checkResult;
+  const ready = Boolean(!isChecking && target?.signature && target?.target_commit && (operation.local || checkResult?.checked));
+  const CONFIRM_PHRASE = operation.phrase;
   const [confirmText, setConfirmText] = useState("");
   const [password, setPassword] = useState("");
   const [isUpdating, setIsUpdating] = useState(false);
@@ -71,16 +84,18 @@ function UpdateAdminPage() {
   // The admin's server deployment temporarily restarts FastAPI. This is not
   // an internet outage and must not trigger the global offline warning.
   useEffect(() => {
-    setPortalUpdateActivity("server-deployment", isUpdating);
+    setPortalUpdateActivity("server-deployment", isUpdating && mode !== "check");
     return () => setPortalUpdateActivity("server-deployment", false);
-  }, [isUpdating]);
+  }, [isUpdating, mode]);
 
   // وجود نسخه‌ی جدید را از سرور می‌پرسد؛ در صورت خطا نتیجه را checked=false می‌گذارد
   function runCheck() {
     setIsChecking(true);
+    setConfirmText("");
+    setPassword("");
     checkForUpdate()
       .then(setCheckResult)
-      .catch(() => setCheckResult({ checked: false }))
+      .catch(() => checkForUpdate(true).then(setCheckResult).catch(() => setCheckResult({ checked: false })))
       .finally(() => setIsChecking(false));
   }
 
@@ -91,7 +106,7 @@ function UpdateAdminPage() {
 
   // وضعیت آپدیت را هر چند ثانیه می‌پرسد و لاگ را نمایش می‌دهد.
   // ورودی: تعداد تلاش‌های باقی‌مانده. با موفقیت صفحه را بازخوانی می‌کند؛ با خطا یا اتمام تلاش‌ها نتیجه را نشان می‌دهد.
-  async function pollUpdateStatus(attemptsLeft) {
+  async function pollUpdateStatus(attemptsLeft, runId) {
     if (attemptsLeft <= 0) {
       setUpdateResult({
         success: false,
@@ -101,11 +116,21 @@ function UpdateAdminPage() {
       return;
     }
     try {
-      const status = await fetchUpdateStatus();
+      const status = await fetchUpdateStatus(runId);
+      if (status.run_id !== runId) {
+        setUpdateResult({ success: false, message: "نتیجهٔ این اجرا در دسترس نیست. گزارش اجرای دیگر به این درخواست نسبت داده نمی‌شود." });
+        setIsUpdating(false);
+        return;
+      }
       setUpdateLog(status.log || "");
       if (status.is_finished) {
+        if (!status.report || status.report.target !== target.target_commit || status.report.mode !== mode) {
+          setUpdateResult({ success: false, message: "گزارش با درخواست فعلی مطابقت ندارد. پیش از تلاش مجدد وضعیت سرور را بررسی کنید." });
+          setIsUpdating(false);
+          return;
+        }
         const active = await fetchDeploymentVersion();
-        if (active.commit !== checkResult.target_commit || active.running_commit !== checkResult.target_commit) {
+        if (active.commit !== target.target_commit || active.running_commit !== target.target_commit) {
           setUpdateResult({ success: false, message: "نسخهٔ فعال سرور با کامیت تأییدشده تطبیق ندارد. لاگ نصب را بررسی کنید." });
           setIsUpdating(false);
           return;
@@ -113,7 +138,7 @@ function UpdateAdminPage() {
         const report = status.report?.target === active.commit ? status.report : null;
         setUpdateResult({ success: true, report, message: "نسخهٔ فعال تأیید شد." });
         setIsUpdating(false);
-        setTimeout(() => window.location.reload(), 2000);
+        if (mode !== "check") setTimeout(() => window.location.reload(), 2000);
         return;
       }
       if (status.is_failed) {
@@ -128,7 +153,7 @@ function UpdateAdminPage() {
         const detail = status.failed_phase === "frontend_build"
           ? "ارتقای دیتابیس در این اجرا شروع نشد و رابط جدید منتشر نشد."
           : "بازگشت کامل تأیید نشده است. قبل از اقدام مجدد، نسخه سورس، دیتابیس، سرویس و رابط فعال را در لاگ بررسی کنید.";
-        setUpdateResult({ success: false, report: status.report, message: `آپدیت${stage ? " در مرحله «" + stage + "»" : ""} متوقف شد. ${detail}` });
+        setUpdateResult({ success: false, report: status.report, message: `${operation.title}${stage ? " در مرحله «" + stage + "»" : ""} متوقف شد. ${detail}` });
         setIsUpdating(false);
         return;
       }
@@ -142,10 +167,10 @@ function UpdateAdminPage() {
 
         return;
       }
-      setTimeout(() => pollUpdateStatus(attemptsLeft - 1), POLL_INTERVAL_MS);
+      setTimeout(() => pollUpdateStatus(attemptsLeft - 1, runId), POLL_INTERVAL_MS);
     } catch {
       // در زمان Stop/Start سرویس، درخواست موقتاً پاسخ نمی‌گیرد؛ بدون نمایش خطا دوباره تلاش می‌شود
-      setTimeout(() => pollUpdateStatus(attemptsLeft - 1), POLL_INTERVAL_MS);
+      setTimeout(() => pollUpdateStatus(attemptsLeft - 1, runId), POLL_INTERVAL_MS);
     }
   }
 
@@ -162,15 +187,22 @@ function UpdateAdminPage() {
       setUpdateResult({ success: false, message: "رمز عبور فعلی خودتان را وارد کنید." });
       return;
     }
+    if (!ready || isUpdating) return;
     setIsUpdating(true);
     try {
-      await applyUpdate(confirmText, password, checkResult);
-      pollUpdateStatus(MAX_POLL_ATTEMPTS);
+      const job = await applyUpdate(confirmText, password, target, mode);
+      if (!job?.run_id) {
+        setUpdateResult({ success: false, message: "شناسهٔ اجرا دریافت نشد. پیش از تلاش مجدد وضعیت سرور را بررسی کنید." });
+        setIsUpdating(false);
+        return;
+      }
+      pollUpdateStatus(MAX_POLL_ATTEMPTS, job.run_id);
     } catch (err) {
       setUpdateResult({ success: false, message: err.response?.data?.detail || "آپدیت با خطا مواجه شد." });
       setIsUpdating(false);
     } finally {
       setPassword("");
+      setConfirmText("");
     }
   }
 
@@ -216,7 +248,7 @@ function UpdateAdminPage() {
               <InstalledVersion result={checkResult} />
             </Alert>
             <Box>
-              <Button size="small" startIcon={<RefreshOutlinedIcon />} onClick={runCheck}>
+              <Button size="small" startIcon={<RefreshOutlinedIcon />} disabled={isUpdating} onClick={runCheck}>
                 دوباره امتحان کن
               </Button>
             </Box>
@@ -249,9 +281,28 @@ function UpdateAdminPage() {
       {!isUpdating && !updateResult && <InstallReport report={checkResult?.last_install} history />}
       {updateResult?.report && <InstallReport report={updateResult.report} />}
 
-      {/* کارت اعمال آپدیت؛ فقط وقتی نسخه‌ی جدید وجود دارد */}
-      {checkResult?.has_update && (
-        <Card variant="outlined" sx={{ p: 3, borderRadius: 3 }}>
+      <Card variant="outlined" sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3 }}>
+          <Typography id="maintenance-title" variant="h6" fontWeight={700}>عملیات نگهداری پرتال</Typography>
+          <RadioGroup aria-labelledby="maintenance-title" value={mode}
+            sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, my: 1 }}
+            onChange={event => {
+              setMode(event.target.value);
+              setPassword("");
+              setConfirmText("");
+              setUpdateLog("");
+              setUpdateResult(null);
+            }}>
+            {Object.entries(MODES).map(([key, item]) => (
+              <FormControlLabel key={key} value={key} disabled={isUpdating}
+                sx={{ m: 0 }} control={<Radio size="small" />}
+                label={<Typography variant="body2">{item.title} <bdi>({key})</bdi></Typography>} />
+            ))}
+          </RadioGroup>
+          <Alert severity={mode === "force" ? "error" : mode === "repair" ? "warning" : "info"} sx={{ mb: 2 }}>
+            {operation.hint}
+            {ready && <div>{operation.local ? "کامیت نصب‌شده" : "کامیت مقصد"} <bdi dir="ltr">{target.target_commit.slice(0, 12)}</bdi></div>}
+            {!isChecking && !ready && <div>{operation.local ? "نسخهٔ محلی تأیید نشد." : "مقصد کانال تأیید نشد. بررسی سلامت و تعمیر محلی را می‌توانید جداگانه انتخاب کنید."}</div>}
+          </Alert>
           {!updateResult?.report && updateLog.includes("[FAIPCO-TLS] RENEWAL_FAILED") && (
             <Alert severity="warning" sx={{ mb: 2 }}>
               تمدید گواهی HTTPS انجام نشد. گواهی فعلی هنوز معتبر است. پیش از انقضا، وضعیت تمدید خودکار را بررسی کنید.
@@ -259,13 +310,13 @@ function UpdateAdminPage() {
           )}
           {updateResult?.success && (
             <Alert severity={updateResult.report ? "info" : "success"} role="status" sx={{ mb: 2 }}>
-              {!updateResult.report && updateResult.message} صفحه به‌طور خودکار بازخوانی می‌شود.
+              {!updateResult.report && updateResult.message} {mode === "check" ? "بررسی سلامت پایان یافت." : "صفحه به‌طور خودکار بازخوانی می‌شود."}
             </Alert>
           )}
 
           {isUpdating && !updateResult && (
             <Alert severity="info" icon={<CircularProgress size={18} />} sx={{ mb: 2 }}>
-              در حال آپدیت — این بخش هر چند ثانیه یک‌بار به‌صورت خودکار به‌روزرسانی می‌شود. ممکن است سرویس چند لحظه در دسترس نباشد.
+              {operation.title} در حال اجراست. وضعیت به‌طور خودکار بررسی می‌شود.
             </Alert>
           )}
 
@@ -291,16 +342,7 @@ function UpdateAdminPage() {
             </Box>
           )}
 
-          {/* فرم تأیید آپدیت؛ پس از آپدیت موفق پنهان می‌شود */}
-          {!updateResult?.success && (
-            <>
-              <Alert severity="warning" sx={{ mb: 2 }}>
-                این کار معادل اجرای <code>sudo bash install.sh</code> روی سرور است — کد جدید را
-                می‌گیرد، فرانت‌اند را از نو Build می‌کند، Migration های دیتابیس را اجرا می‌کند، و
-                سرویس را Restart می‌کند. برگشت‌ناپذیر نیست (کد قبلی جایگزین می‌شود، نه پاک)، ولی
-                سرویس چند لحظه در دسترس نخواهد بود.
-              </Alert>
-
+          {(!updateResult?.success || mode === "check") && (
               <Stack spacing={2}>
                 <TextField
                   label="رمز عبور فعلی شما"
@@ -329,16 +371,14 @@ function UpdateAdminPage() {
                     color="warning"
                     startIcon={isUpdating ? <CircularProgress size={18} color="inherit" /> : <SystemUpdateAltOutlinedIcon />}
                     onClick={handleUpdate}
-                    disabled={isUpdating || confirmText !== CONFIRM_PHRASE || !password}
+                    disabled={!ready || isUpdating || confirmText !== CONFIRM_PHRASE || !password}
                   >
-                    {isUpdating ? "در حال آپدیت..." : "تأیید و آپدیت"}
+                    {isUpdating ? "در حال اجرا…" : "تأیید و " + operation.title}
                   </Button>
                 </Box>
               </Stack>
-            </>
           )}
-        </Card>
-      )}
+      </Card>
 
       {/* نوسازی نسخه ذخیره‌شده اپ برای کاربران، بدون انتشار Build جدید */}
       <Card variant="outlined" sx={{ borderRadius: 2, p: 3, mt: 3 }}>

@@ -21,7 +21,12 @@ def test_alternate_install_paths(tmp_path, bootstrap):
     run_install(tmp_path, "none", bootstrap)
 
 
-def run_install(tmp_path, failure, bootstrap):
+@pytest.mark.parametrize("bootstrap", ["current", "repair", "force"])
+def test_scoped_panel_install(tmp_path, bootstrap):
+    run_install(tmp_path, "none", bootstrap, panel=True)
+
+
+def run_install(tmp_path, failure, bootstrap, panel=False):
     repo, live = tmp_path / "origin", tmp_path / "live"
     repo.mkdir()
     env = dict(os.environ, HOME=str(tmp_path), GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"),
@@ -138,6 +143,9 @@ main "$@"
     args = ["--" + bootstrap] if bootstrap in ("force", "repair") else ["--panel-target", "branch", "main", new]
     if bootstrap == "force":
         env["FAIPCO_BRANCH"] = "main"
+    if panel:
+        args = ["--panel-target", "branch", "local" if bootstrap == "repair" else "main",
+                new, "auto" if bootstrap == "current" else bootstrap, "d"*32]
     result = subprocess.run(["bash", str(live / "install.sh"), *args],
                             cwd=live, env=env, capture_output=True, text=True, timeout=20)
     log = (tmp_path / "log").read_text()
@@ -147,6 +155,9 @@ main "$@"
     assert not any("fixture" in line or "sentinel" in line for line in times)
     assert log.count("[FAIPCO-RESULT]") == 1
     from app.services.update_service import install_report
+    if panel:
+        assert log.count("[FAIPCO-RUN] begin " + "d"*32) == 1
+        assert log.count("[FAIPCO-RUN] end " + "d"*32) == 1
     report = install_report(log)
     assert report and log.count("[FAIPCO-REPORT]") == 1, log[-1200:]
     assert report["kind"] == ("failed" if failure != "none" else

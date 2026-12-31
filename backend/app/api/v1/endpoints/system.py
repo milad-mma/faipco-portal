@@ -61,12 +61,12 @@ from app.services.system_settings_service import PWA_ICON_SETTINGS_KEY, SystemSe
 from app.services.usage_stats_service import get_usage_stats
 from app.services.server_stats_service import get_server_stats
 from app.services.update_service import (
-    UPDATE_CONFIRMATION_PHRASE,
     UpdateError,
     check_for_update,
     get_check_status,
     get_update_status,
     last_install_report,
+    local_maintenance_target,
     schedule_checks,
     schedule_update,
 )
@@ -230,6 +230,7 @@ async def server_stats(
 
 @router.get("/check-update")
 async def check_update(
+    local_only: bool = False,
     _user=Depends(require_permission("system.backup")),
 ):
     """
@@ -237,14 +238,15 @@ async def check_update(
     Backup/Restore را می‌خواهد چون این قابلیت هم عملاً یک قابلیت
     سطح-زیرساخت است، نه یک تنظیم معمولی. مجوز system.backup.
     """
-    result = await check_for_update()
-    return {**result, "last_install": await asyncio.to_thread(last_install_report)}
+    result = {"checked": False} if local_only else await check_for_update()
+    return {**result, "local_target": local_maintenance_target(), "last_install": await asyncio.to_thread(last_install_report)}
 
 
 @router.post("/apply-update")
 async def apply_update(
+    mode: str = Form("auto"),
     target_ref: str = Form(...), target_commit: str = Form(...), signature: str = Form(...),
-    confirm: str = Form(..., description=f'برای تأیید باید دقیقاً "{UPDATE_CONFIRMATION_PHRASE}" ارسال شود'),
+    confirm: str = Form(..., description="UPDATE / CHECK / REPAIR / FORCE"),
     password: str = Form(..., description="رمز عبور فعلی همین حساب — برای تأیید اضافی، مستقل از Session"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_permission("system.backup")),
@@ -263,6 +265,10 @@ async def apply_update(
     نیست.
     مجوز system.backup. خطا: 401 رمز اشتباه، 400 عبارت تأیید اشتباه/نبود install.sh، 500 خطای پیش‌بینی‌نشده.
     """
+    # Preserve the original Auto grant. New maintenance operations belong
+    # to the same system administrator who can access the maintenance form.
+    if mode != "auto" and not current_user.is_superuser:
+        raise HTTPException(status_code=403, detail="عملیات نگهداری به دسترسی مدیر سیستم نیاز دارد.")
     # تأیید دوباره رمز عبور حساب جاری
     try:
         await AuthService(db).verify_current_credential(current_user, password)
@@ -271,7 +277,7 @@ async def apply_update(
 
     # راه‌اندازی install.sh در پس‌زمینه
     try:
-        schedule_update(confirm, target_ref, target_commit, signature)
+        run_id = await asyncio.to_thread(schedule_update, confirm, target_ref, target_commit, signature, mode)
     except UpdateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception:
@@ -280,11 +286,7 @@ async def apply_update(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="راه‌اندازی فرآیند آپدیت با خطای پیش‌بینی‌نشده مواجه شد — جزئیات کامل در لاگ سرور ثبت شد.",
         )
-    return {
-        "success": True,
-        "message": "آپدیت شروع شد. سرویس چند لحظه (بسته به حجم تغییرات، معمولاً یک تا چند دقیقه) در دسترس "
-        "نخواهد بود، سپس خودکار دوباره بالا می‌آید.",
-    }
+    return {"success": True, "run_id": run_id, "message": "درخواست اجرا ثبت شد."}
 
 
 @router.post("/run-checks")
@@ -314,10 +316,11 @@ async def check_status(
 
 @router.get("/update-status")
 async def update_status(
+    run_id: str = "",
     _user=Depends(require_permission("system.backup")),
 ):
     """وضعیت زنده آخرین آپدیت (log، is_running، is_finished، is_failed). مجوز system.backup."""
-    return await asyncio.to_thread(get_update_status)  # subprocess.run همگام؛ حلقه‌ی async معطل نشود
+    return await asyncio.to_thread(get_update_status, run_id)  # subprocess.run همگام؛ حلقه‌ی async معطل نشود
 
 
 @router.post("/cache-bust")

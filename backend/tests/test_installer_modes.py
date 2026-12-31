@@ -102,7 +102,7 @@ def deployed(tmp_path):
     helper = helper.replace("def sha(data):", f"CONFIG=({str(cfg)!r},)\ndef sha(data):")
     helper = helper.replace("def command(*args):", 'def command(*args):\n    return "synthetic"')
     (origin / "scripts/install_state.py").write_text(helper)
-    script = INSTALL.replace("/run/lock", str(tmp_path)).replace(
+    script = INSTALL.replace("/run/faipco-panel-check", str(tmp_path / "receipt")).replace("chgrp www-data", "true").replace("/run/lock", str(tmp_path)).replace(
         "/var/log/faipco-install.log", str(tmp_path / "log")
     )
     script = script.replace(
@@ -287,3 +287,31 @@ def test_matching_commit_with_new_version_tag(deployed, tmp_path):
     subprocess.run(["git", "-C", live, "tag", "v3.0.0", head], check=True)
     run("--auto", ok=False)
     assert (tmp_path / "trace").read_text() == "full\n"
+
+def test_panel_modes_locked_to_local_release(deployed, tmp_path):
+    from app.services.update_service import install_report
+    live, head, run = deployed
+    base = ("--panel-target", "branch", "local", head)
+    ident = "a" * 32
+    env = (live / "backend/.env").read_bytes()
+    run(*base, "check", ident)
+    check = tmp_path / "receipt"
+    assert install_report(check.read_text())["kind"] == "checked"
+    assert not (tmp_path / "log").exists()
+    assert not (tmp_path / "trace").exists()
+    run(*base, "check", "b"*32, fault="api", ok=False)
+    assert install_report(check.read_text())["kind"] == "failed"
+    assert not (tmp_path / "log").exists()
+    for args in (("bad", ident), ("force", "oops"), ("force", ident, "--ssl")):
+        run(*base, *args, ok=False)
+    run(*base[:-1], "0"*40, "repair", ident, ok=False)
+    assert not (tmp_path / "trace").exists()
+    (tmp_path / "offline").touch()
+    run(*base, "repair", "c"*32)
+    assert (tmp_path / "trace").read_text() == "start faipco-backend\n"
+    assert install_report((tmp_path / "log").read_text())["kind"] == "recovered"
+    run("--panel-target", "branch", "main", head, "auto", "d"*32)
+    log = (tmp_path / "log").read_text()
+    assert "[FAIPCO-RUN] end " + "d"*32 in log
+    assert install_report(log)["kind"] == "unchanged"
+    assert env == (live / "backend/.env").read_bytes()
