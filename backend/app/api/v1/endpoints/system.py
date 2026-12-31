@@ -66,6 +66,7 @@ from app.services.update_service import (
     check_for_update,
     get_check_status,
     get_update_status,
+    last_install_report,
     schedule_checks,
     schedule_update,
 )
@@ -236,7 +237,8 @@ async def check_update(
     Backup/Restore را می‌خواهد چون این قابلیت هم عملاً یک قابلیت
     سطح-زیرساخت است، نه یک تنظیم معمولی. مجوز system.backup.
     """
-    return await check_for_update()
+    result = await check_for_update()
+    return {**result, "last_install": await asyncio.to_thread(last_install_report)}
 
 
 @router.post("/apply-update")

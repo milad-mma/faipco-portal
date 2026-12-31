@@ -279,6 +279,92 @@ def get_check_status() -> dict:
     }
 
 
+# Reporting is advisory. Completion still requires the existing result and unit checks.
+_REPORT_FIELDS = {
+    "kind": "installed|updated|unchanged|reapplied|repaired|recovered|forced|failed",
+    "mode": "auto|force|repair",
+    "previous": "na|[0-9a-f]{40}",
+    "target": "na|[0-9a-f]{40}",
+    "system": "skipped|attempted|reused|apt",
+    "python": "skipped|attempted|reused|pip|reinstalled",
+    "node": "skipped|attempted|cached|clean",
+    "build": "skipped|attempted|validated",
+    "migration": "skipped|attempted|verified|unchanged|upgraded",
+    "restart": "skipped|attempted|done",
+    "started": "none|faipco-backend|nginx|both",
+    "ready": r"na|unavailable|[0-9]{1,14}\.[0-9]{2}",
+    "seconds": r"unavailable|[0-9]{1,14}\.[0-9]{2}",
+    "scope": "full|target_only",
+    "warnings": "[a-z,]{1,140}",
+    "phase": "selection|disk_check|credentials|checkout|direct_ssl|prerequisites|frontend_build|"
+             "backend_setup|schema_check|migration|metadata|services|activation|verification",
+    "part": "[a-z0-9_]{1,40}",
+    "exit": "[0-9]{1,3}",
+    "at": "[0-9]{1,11}",
+    "activation": "skipped|attempted|activated",
+}
+_WARNING_CODES = set("tls routes apk cleanup branding broadcast evidence proxy firewall installer sudoers".split())
+_PARTS = set("""none unknown bootstrap source handoff target_setup 1_prerequisites 2_frontend checkout
+storage_database 3_backend 4_environment 5_preflight 5b_frontend pre_schema 6_migrations metadata
+7_services 8_security activation finalization disk_before source_selection credentials_before existing_release
+swap packages ssl node stage_source temporary_cleanup prepare_source npm_ci vite_pwa validate_assets
+storage postgresql python database disk_pre_schema credentials_pre_schema schema_before alembic schema_after
+apk systemd unit_file ownership sudoers daemon_reload enable restart nginx roles firewall health services_before
+activate_assets branding verify_release services_after release_event""".split())
+
+
+def install_report(log: str) -> dict | None:
+    """Accept only a complete, paired report from the last run, never an arbitrary log line."""
+    records = []
+    for line in log[-65536:].splitlines():
+        if "Starting FAIPCO Portal installer..." in line:
+            records.clear()
+        if line.startswith(("[FAIPCO-REPORT] ", "[FAIPCO-RESULT] ")):
+            records.append(line)
+    if len(records) < 2:
+        return None
+    raw, terminal = records[-2:]
+    if not raw.startswith("[FAIPCO-REPORT] v1 ") or len(raw) > 600:
+        return None
+    values = raw.split(" ")[2:]
+    if len(values) != len(_REPORT_FIELDS):
+        return None
+    data = dict(zip(_REPORT_FIELDS, values))
+    if any(not re.fullmatch(pattern, data[key]) for key, pattern in _REPORT_FIELDS.items()):
+        return None
+    warnings = [] if data["warnings"] == "none" else data["warnings"].split(",")
+    if set(warnings) - _WARNING_CODES or data["part"] not in _PARTS:
+        return None
+    if data["kind"] == "failed":
+        if data["exit"] == "0" or not re.fullmatch(
+            r"\[FAIPCO-RESULT\] Install failed at line [0-9]+ \(exit code: "
+            + data["exit"] + r"\)\. phase=" + data["phase"], terminal
+        ):
+            return None
+    else:
+        if data["exit"] != "0" or data["part"] != "none" or data["target"] == "na":
+            return None
+        if terminal not in ("[FAIPCO-RESULT] FAIPCO Portal installed successfully",
+                            "[FAIPCO-RESULT] FAIPCO Portal updated successfully"):
+            return None
+        if data["kind"] == "unchanged" and (
+            data["previous"] != data["target"] or data["started"] != "none"
+            or any(data[k] != "skipped" for k in ("system", "python", "node", "build", "migration", "restart", "activation"))
+        ):
+            return None
+    return {**data, "warnings": warnings}
+
+
+def last_install_report() -> dict | None:
+    # SSH and panel share the installer log. This is history, never a polling result.
+    try:
+        with _UPDATE_LOG_PATH.open("rb") as stream:
+            stream.seek(max(0, stream.seek(0, 2) - 65536))
+            return install_report(stream.read(65536).decode("utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
 def get_update_status() -> dict:
     """
     وضعیت آپدیت جاری را از بخش جدید لاگ install.sh و systemctl می‌خواند.
@@ -324,7 +410,11 @@ def get_update_status() -> dict:
         "[FAIPCO-RESULT] FAIPCO Portal installed successfully",
     }
     is_unknown = not is_finished and not is_failed and unit_state in ("inactive", "unknown")
+    report = install_report(log_content) if (is_finished or is_failed) and len(terminal) == 1 else None
+    if report and (report["kind"] == "failed") != is_failed:
+        report = None
     return {
+        "report": report,
         "log": log_content,
         "is_running": not (is_finished or is_failed or is_unknown),
         "is_finished": is_finished,

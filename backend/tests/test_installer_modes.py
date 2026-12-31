@@ -208,6 +208,10 @@ def test_local_checks_and_repair(deployed, tmp_path):
     (tmp_path / "offline").touch()
     run("--check", ok=False)
     assert "action=service_recovered" in run("--repair")
+    from app.services.update_service import install_report
+    report = install_report((tmp_path / "log").read_text())
+    assert report["kind"] == "recovered" and report["started"] == "faipco-backend"
+    assert report["restart"] == "skipped"
     assert (tmp_path / "trace").read_text() == "start faipco-backend\n"
     run("--repair", fault="db", ok=False)
     run("--repair", fault="key", ok=False)
@@ -218,7 +222,12 @@ def test_local_checks_and_repair(deployed, tmp_path):
 def test_auto_and_panel(deployed, tmp_path):
     live, head, run = deployed
     for args in [(), ("--auto",), ("--panel-target", "branch", "main", head)]:
-        assert "action=unchanged" in run(*args)
+        output = run(*args)
+        assert "action=unchanged" in output and "no installation needed" in output
+        from app.services.update_service import install_report
+        report = install_report((tmp_path / "log").read_text())
+        assert report["previous"] == report["target"] == head
+        assert report["kind"] == "unchanged" and report["warnings"] == []
     assert (tmp_path / "log").read_text().count("[FAIPCO-RESULT] FAIPCO Portal updated successfully") == 3
     assert not (tmp_path / "trace").exists()
     run("--force", ok=False)

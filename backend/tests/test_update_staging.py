@@ -146,6 +146,26 @@ main "$@"
     assert times and all(re.search(r" seconds=\d+\.\d{2}$", line) for line in times), log
     assert not any("fixture" in line or "sentinel" in line for line in times)
     assert log.count("[FAIPCO-RESULT]") == 1
+    from app.services.update_service import install_report
+    report = install_report(log)
+    assert report and log.count("[FAIPCO-REPORT]") == 1, log[-1200:]
+    assert report["kind"] == ("failed" if failure != "none" else
+                              {"force": "forced", "repair": "repaired"}.get(bootstrap, "updated"))
+    assert report["exit"] == str(result.returncode)
+    if report["phase"] == "verification":
+        assert report["activation"] == "activated"
+        assert ("Frontend switched, but final checks" in result.stdout) == (failure != "none")
+    elif failure in ("npm", "build", "migration", "credentials", "disk"):
+        assert report["activation"] == "skipped"
+    assert report["seconds"] == times[-1].split("seconds=")[1]
+    assert ("broadcast" in report["warnings"]) == (bootstrap == "broadcast_warning")
+    assert "fixture" not in str(report) and "sentinel" not in str(report)
+    if failure == "none":
+        assert report["node"] == "clean" and report["build"] == "validated"
+        assert report["ready"] != "na" and report["target"] == new
+    elif failure == "npm":
+        assert report["node"] == "attempted" and report["part"] == "npm_ci"
+        assert report["build"] == report["restart"] == "skipped"
     assert "Asset usage report incomplete" not in log and "asset_usage" not in log
     scope = "target_only" if bootstrap == "previous" else "full"
     status = "ok" if failure == "none" else "failed"

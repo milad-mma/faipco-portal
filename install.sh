@@ -84,7 +84,27 @@ DEPLOY_PHASE=selection
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; CYAN='\033[0;36m'; NC='\033[0m'
 log()   { echo -e "${GREEN}[FAIPCO]${NC} $1"; }
-warn()  { echo -e "${YELLOW}[WARN]${NC} $1"; }
+# Report only observed operations. Never copy subprocess output into a result.
+R_SWITCH=skipped R_SYSTEM=skipped R_PYTHON=skipped R_NODE=skipped R_BUILD=skipped R_DB=skipped
+R_RESTART=skipped R_READY=na R_TOTAL=na R_WARN=none R_KIND=installed R_STARTED=none
+report_warning() {
+  if [[ "$R_WARN" == none ]]; then R_WARN="$1"
+  elif [[ ",$R_WARN," != *",$1,"* ]]; then R_WARN+=",$1"; fi
+}
+warn()  {
+  case "$1" in
+    *RENEWAL_FAILED*) report_warning tls ;;
+    "API route"*) report_warning routes ;;
+    "APK "*) report_warning apk ;;
+    *"temporary build"*|"Temporary cleanup"*) report_warning cleanup ;;
+    *branding*) report_warning branding ;;
+    *broadcast*) report_warning broadcast ;;
+    *"verified installation"*|*"Fast-path"*) report_warning evidence ;;
+    "Ports "*|"Save the reverse"*|"future updates"*) report_warning proxy ;;
+    "No --reverse"*|"If you have"*|"  sudo bash"*|"Otherwise,"*|"(like the"*) report_warning firewall ;;
+    *) report_warning installer ;;
+  esac
+  echo -e "${YELLOW}[WARN]${NC} $1"; }
 err()   { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 stage() { echo -e "\n${CYAN}=== $1 ===${NC}"; }
 
@@ -216,6 +236,10 @@ timing_emit() {
     delta=$(( TIMING_NOW - $2 ))
     printf -v elapsed '%d.%02d' "$((delta / 100))" "$((delta % 100))"
   fi
+  case "$1" in
+    total*) R_TOTAL="$elapsed" ;;
+    *detail=restart_to_api_ready) if [[ "$3" == ok ]]; then R_READY="$elapsed"; fi ;;
+  esac
   printf '[FAIPCO-TIME] %s status=%s seconds=%s\n' "$1" "$3" "$elapsed" || :
 }
 
@@ -271,6 +295,7 @@ on_error() {
   local exit_code=$1 line_no=$2
   trap - EXIT
   set +e
+  local failed_part="${TIMING_DETAIL:-${TIMING_PART:-${TIMING_STEP:-unknown}}}"
   timing finish "" failed
   printf '[FAIPCO-DEPLOY] failed_phase=%s head=%s target=%s\n' "$DEPLOY_PHASE" \
     "$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null || echo unknown)" "${TARGET_SHA:-unknown}"
@@ -285,6 +310,7 @@ on_error() {
   fi
   # مستقیم در لاگ (نه از طریق tee): وقتی از پنل (systemd-run) اجرا می‌شود، با تمام شدن اسکریپت systemd فرآیند tee را
   # هم می‌بندد و ممکن است آخرین خطوط هرگز در لاگ نوشته نشوند؛ پنل با همین پیام شکست را تشخیص می‌دهد
+  report_run failed "$failed_part" "$exit_code" || :
   printf '\n[FAIPCO-RESULT] Install failed at line %s (exit code: %s). phase=%s\n' "$line_no" "$exit_code" "$DEPLOY_PHASE" >> "$LOG_FILE" 2>/dev/null || true
   sleep 1
   exit "$exit_code"
@@ -371,12 +397,15 @@ packages_ready() {
 
 install_prerequisites() {
   if [[ "$FULL_RUN" == false && -n "$PREVIOUS_HEAD" ]] && packages_ready; then
+    R_SYSTEM=reused
     log "dependencies=system action=reuse"
     return 0
   fi
+  R_SYSTEM=attempted
   log "Updating package lists and installing prerequisites..."
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${PREREQUISITES[@]}"
+  R_SYSTEM=apt
   # smbclient: برای قابلیت «بکاپ خودکار به سرور SMB راه‌دور» — بدون نیاز
   # به mount/دسترسی root، فقط آپلود مستقیم فایل.
 }
@@ -590,11 +619,13 @@ setup_backend() {
     probe=0
     install_state python || probe=$?
     if [[ "$FULL_RUN" == false ]] && (( probe == 0 )) && python_dependencies_ok; then
+      R_PYTHON=reused
       log "dependencies=python action=reuse"
       deactivate
       return 0
     fi
   fi
+  R_PYTHON=attempted
   if (( probe == 3 )); then
     log "Python environment changed; restore pinned packages and recheck"
     python -m pip install --force-reinstall -r requirements.txt
@@ -606,6 +637,8 @@ setup_backend() {
   fi
   python_dependencies_ok || { err "Python dependency verification failed"; return 1; }
   deactivate
+  R_PYTHON=pip
+  if (( probe == 3 )); then R_PYTHON=reinstalled; fi
   log "Backend dependencies installed"
 }
 
@@ -753,12 +786,32 @@ run_migrations() {
   # shellcheck disable=SC1091
   source .venv/bin/activate
   timing part schema_before
-  python ../scripts/verify_release.py before
+  local before after
+  before="$(python ../scripts/verify_release.py before)" || {
+    local rc=$?
+    printf '%s\n' "$before"
+    return "$rc"
+  }
+  printf '%s\n' "$before"
   DEPLOY_PHASE=migration
   timing part alembic
+  R_DB=attempted
   alembic upgrade head
   timing part schema_after
-  python ../scripts/verify_release.py after
+  after="$(python ../scripts/verify_release.py after)" || {
+    local rc=$?
+    printf '%s\n' "$after"
+    return "$rc"
+  }
+  printf '%s\n' "$after"
+  R_DB=verified
+  if [[ "$before" == *schema_before=* && "$after" == *schema_after=* ]]; then
+    if [[ "${before##*schema_before=}" == "${after##*schema_after=}" ]]; then
+      R_DB=unchanged
+    else
+      R_DB=upgraded
+    fi
+  fi
   timing part apk
   python ../scripts/verify_release.py apk || { timing part "" warning; warn "APK evidence unavailable; verify the Android release separately."; }
   deactivate
@@ -827,10 +880,13 @@ EOF
   timing part npm_ci
   if [[ "$FULL_RUN" == false && -n "$BUILD_SOURCE" ]] &&
      install_state restore-node && npm ls --depth=0 --include=dev >/dev/null 2>&1; then
+    R_NODE=cached
     log "dependencies=node action=reuse_verified_cache"
   else
+    R_NODE=attempted
     log "dependencies=node action=clean_install"
     npm ci --include=dev --no-fund --no-audit
+    R_NODE=clean
     install_state save-node || log "Node snapshot unavailable; next build will use npm ci"
   fi
 
@@ -840,6 +896,7 @@ EOF
   FRONTEND_STAGED_DIST="$(mktemp -d "$INSTALL_DIR/frontend/releases/.faipco-build/.staging.XXXXXXXX")"
   mark_build "$FRONTEND_STAGED_DIST"
   log "Building frontend to staging (live app stays untouched)..."
+  R_BUILD=attempted
   timing part vite_pwa
   if ! npm run build -- --outDir "$FRONTEND_STAGED_DIST" --no-emptyOutDir; then
     rm -rf -- "$FRONTEND_STAGED_DIST"
@@ -854,6 +911,7 @@ stage = Path(sys.argv[1])
 build = validate(stage)
 check_assets(stage, Path(sys.argv[2]))
 print(build)' "$FRONTEND_STAGED_DIST" "$INSTALL_DIR/frontend/dist")"
+  R_BUILD=validated
   log "validated_build=$STAGED_BUILD"
   cd "$INSTALL_DIR"
   if [[ -n "$BUILD_SOURCE" ]]; then
@@ -967,9 +1025,11 @@ publish_frontend_release() {
   [[ ! -e "$FRONTEND_STAGED_DIST" && -d "$ready" && ! -L "$ready" ]] || return 1
   FRONTEND_STAGED_DIST="$ready"
   own_frontend_shell "$FRONTEND_STAGED_DIST"
+  R_SWITCH=attempted
   log "Validating frontend and activating complete release..."
   "$INSTALL_DIR/backend/.venv/bin/python" \
     "$INSTALL_DIR/scripts/activate_frontend_release.py" "$INSTALL_DIR" "$FRONTEND_STAGED_DIST"
+  R_SWITCH=activated
   FRONTEND_STAGED_DIST=""
   # The backend edits index.html and assetlinks.json later from its www-data
   # account. The activation script may have copied files as root.
@@ -1068,6 +1128,7 @@ EOF
   chmod 440 /etc/sudoers.d/faipco-backend-restart
   visudo -c -f /etc/sudoers.d/faipco-backend-restart >/dev/null || {
     timing detail "" warning
+    report_warning sudoers
     err "sudoers rule for faipco-backend-restart failed validation — removing it (in-panel restore/update won't work; you'll need to restore/update manually via SSH)."
     rm -f /etc/sudoers.d/faipco-backend-restart
   }
@@ -1089,11 +1150,13 @@ EOF
     fi
   fi
   timing detail restart
+  R_RESTART=attempted
   systemctl restart faipco-backend || result=$?
   timing_read
   RESTART_RETURN="$TIMING_NOW"
   if [[ -n "$marker" ]]; then rmdir "$marker" || :; fi
   if (( result )); then return "$result"; fi
+  R_RESTART=done
   timing detail ""
   service_intervals
 }
@@ -1611,9 +1674,9 @@ print_summary() {
   echo ""
   echo -e "${GREEN}=============================================="
   if [[ "$IS_UPDATE" == "true" ]]; then
-    echo -e " FAIPCO Portal updated successfully  ✅"
+    echo " FAIPCO Portal | Deployment details"
   else
-    echo -e " FAIPCO Portal installed successfully  ✅"
+    echo " FAIPCO Portal | Installation details"
   fi
   echo -e "==============================================${NC}"
   echo -e "$domain_note Local/IP URL:    ${ip_url}"
@@ -1726,6 +1789,7 @@ release_ready() {
         log "repair=start unit=$unit"
         systemctl start "$unit" || return 1
         REPAIRED_UNIT=true
+        if [[ "$R_STARTED" == none ]]; then R_STARTED="$unit"; else R_STARTED=both; fi
       fi
     done
     if [[ "${REPAIRED_UNIT:-}" == true ]]; then
@@ -1775,8 +1839,58 @@ inspect_local() {
   log "mode=check status=healthy commit=$TARGET_SHA"
 }
 
+# Separate from the legacy completion marker. Best effort, never authorizes a release.
+report_run() {
+  local kind="$1" part="${2:-none}" code="${3:-0}" title previous="$PREVIOUS_HEAD" target="${TARGET_SHA:-}"
+  [[ "$previous" =~ ^[0-9a-f]{40}$ ]] || previous=na
+  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || target=na
+  case "$kind" in
+    unchanged) title="Installer checks passed - no installation needed" ;;
+    recovered) title="Stopped service(s) started and verified" ;;
+    repaired) title="Local release repaired and verified" ;;
+    reapplied) title="Same revision redeployed and verified" ;;
+    forced) title="Forced installation completed" ;;
+    installed) title="Portal installed" ;;
+    updated) title="Portal updated" ;;
+    failed) title="Installation failed at $DEPLOY_PHASE / $part (exit $code)" ;;
+  esac
+  if [[ "$R_WARN" != none && "$kind" != failed ]]; then title+=" (with installer warnings)"; fi
+  printf '\n=== FAIPCO | %s ===\n' "$title"
+  printf 'Frontend activation: %s\n' "$R_SWITCH"
+  if [[ "$kind" == failed ]]; then
+    case "$R_SWITCH" in
+      activated) echo "Frontend switched, but final checks did not complete successfully. Verify live state before retrying." ;;
+      attempted) echo "Frontend switch not confirmed. Check active release before retrying." ;;
+    esac
+    case "$part" in
+      credentials_*) echo "Stored credentials could not be verified." ;;
+      disk_*) echo "Storage space or inode check failed." ;;
+      npm_ci) echo "Node dependency setup failed." ;;
+      vite_pwa) echo "Frontend build failed." ;;
+      validate_assets) echo "Frontend validation failed." ;;
+      alembic) echo "Database upgrade did not complete." ;;
+      schema_*) echo "Database revision check failed." ;;
+      health) echo "Backend readiness check failed." ;;
+      restart) echo "Backend restart command failed." ;;
+      *) echo "Review the preceding error in the installer log." ;;
+    esac
+  fi
+  printf 'Mode: %s    Previous: %.12s    Target: %.12s\n' "$INSTALL_MODE" "$previous" "$target"
+  printf 'System packages: %s    Python: %s    Node packages: %s\n' "$R_SYSTEM" "$R_PYTHON" "$R_NODE"
+  printf 'Frontend build: %s    Schema migration: %s\n' "$R_BUILD" "$R_DB"
+  printf 'Backend restart: %s    Services started by repair: %s\n' "$R_RESTART" "$R_STARTED"
+  if [[ "$R_READY" != na ]]; then printf 'Restart return to API ready (s): %s\n' "$R_READY"; fi
+  printf 'Installer warnings: %s    Elapsed (s): %s\n' "$R_WARN" "$R_TOTAL"
+  if [[ "$TIMING_SCOPE" == target_only ]]; then echo "Time excludes bootstrap."; fi
+  printf '\n[FAIPCO-REPORT] v1 %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s\n' \
+    "$kind" "$INSTALL_MODE" "$previous" "$target" "$R_SYSTEM" "$R_PYTHON" "$R_NODE" \
+    "$R_BUILD" "$R_DB" "$R_RESTART" "$R_STARTED" "$R_READY" "$R_TOTAL" "$TIMING_SCOPE" \
+    "$R_WARN" "$DEPLOY_PHASE" "$part" "$code" "${EPOCHSECONDS:-0}" "$R_SWITCH" >> "$LOG_FILE" 2>/dev/null || :
+}
+
 finish_install() {
   timing finish
+  report_run "$R_KIND" || :
   local action=installed
   if [[ "$IS_UPDATE" == true ]]; then action=updated; fi
   printf '\n[FAIPCO-RESULT] FAIPCO Portal %s successfully\n' "$action" >> "$LOG_FILE" 2>/dev/null || true
@@ -1790,7 +1904,16 @@ main() {
     if [[ -d .git && -f backend/app/main.py && "$INSTALL_DIR" == /var/www/html ]]; then INSTALL_DIR="$(pwd)"; fi
     INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd -P)"
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$INSTALL_DIR"
-    if [[ "$INSTALL_MODE" == check ]]; then inspect_local; return 0; fi
+    if [[ "$INSTALL_MODE" == check ]]; then
+      timing_read
+      TIMING_START="$TIMING_NOW"
+      trap 'rc=$?; if (( rc != 0 )); then echo "Local check failed (exit $rc). No installation or restart." >&2; fi' EXIT
+      inspect_local
+      timing_read
+      timing_emit "total scope=check" "$TIMING_START" ok
+      printf 'Local checks passed. No installation or restart. Elapsed (s): %s\n' "$R_TOTAL"
+      return 0
+    fi
   fi
   if [[ -v 'FAIPCO_TARGET_CONTEXT[3]' ]]; then
     [[ /proc/$$/fd/9 -ef /run/lock/faipco-install.lock ]] && flock -n 9 ||
@@ -1910,8 +2033,10 @@ PYACTIVE
     source_clean || { err "Local source changes detected. Inspect before forcing a reinstall."; return 1; }
     if release_ready; then
       if [[ "${REPAIRED_UNIT:-}" == true ]]; then
+        R_KIND=recovered
         log "action=service_recovered verified=true build_skipped=true"
       else
+        R_KIND=unchanged
         log "action=unchanged verified=true build_skipped=true restart_skipped=true"
       fi
       IS_UPDATE=true
@@ -2037,6 +2162,10 @@ PYACTIVE
   if [[ "$RECORD_OK" != true ]] || ! install_state record "$TARGET_SHA" "$UPDATE_CHANNEL" "$TARGET_REF"; then
     warn "Unable to record verified installation; fast path disabled"
   fi
+  if [[ "$INSTALL_MODE" == force ]]; then R_KIND=forced
+  elif [[ "$INSTALL_MODE" == repair ]]; then R_KIND=repaired
+  elif [[ "$IS_UPDATE" == true && "$PREVIOUS_HEAD" == "$TARGET_SHA" ]]; then R_KIND=reapplied
+  elif [[ "$IS_UPDATE" == true ]]; then R_KIND=updated; fi
   print_summary
   finish_install
 }

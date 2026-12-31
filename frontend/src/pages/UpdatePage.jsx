@@ -19,6 +19,7 @@ import { applyUpdate, fetchDeploymentVersion, checkForUpdate, fetchUpdateStatus 
 import { monoFontSx } from "../theme";
 import AnnouncementSettings from "../components/AnnouncementSettings";
 import ProjectChecksCard from "../components/ProjectChecksCard";
+import InstallReport from "../components/InstallReport";
 import AppCacheCard from "../components/AppCacheCard";
 import { useAuth } from "../context/AuthContext";
 import { setPortalUpdateActivity } from "../utils/serviceWorker";
@@ -109,13 +110,15 @@ function UpdateAdminPage() {
           setIsUpdating(false);
           return;
         }
-        setUpdateResult({ success: true, message: "آپدیت با موفقیت انجام شد." });
+        const report = status.report?.target === active.commit ? status.report : null;
+        setUpdateResult({ success: true, report, message: "نسخهٔ فعال تأیید شد." });
         setIsUpdating(false);
         setTimeout(() => window.location.reload(), 2000);
         return;
       }
       if (status.is_failed) {
         const stage = {
+          disk_check: "فضای ذخیره‌سازی", credentials: "خوانایی اطلاعات رمزگذاری‌شده",
           direct_ssl: "بررسی گواهی HTTPS", selection: "انتخاب نسخه", prerequisites: "آماده‌سازی پیش‌نیازها",
           frontend_build: "ساخت و بررسی رابط کاربری", checkout: "تطبیق سورس",
           backend_setup: "آماده‌سازی بک‌اند", schema_check: "بررسی نسخه دیتابیس",
@@ -125,7 +128,7 @@ function UpdateAdminPage() {
         const detail = status.failed_phase === "frontend_build"
           ? "ارتقای دیتابیس در این اجرا شروع نشد و رابط جدید منتشر نشد."
           : "بازگشت کامل تأیید نشده است. قبل از اقدام مجدد، نسخه سورس، دیتابیس، سرویس و رابط فعال را در لاگ بررسی کنید.";
-        setUpdateResult({ success: false, message: `آپدیت${stage ? " در مرحله «" + stage + "»" : ""} متوقف شد. ${detail}` });
+        setUpdateResult({ success: false, report: status.report, message: `آپدیت${stage ? " در مرحله «" + stage + "»" : ""} متوقف شد. ${detail}` });
         setIsUpdating(false);
         return;
       }
@@ -243,24 +246,26 @@ function UpdateAdminPage() {
         )}
       </Card>
 
+      {!isUpdating && !updateResult && <InstallReport report={checkResult?.last_install} history />}
+      {updateResult?.report && <InstallReport report={updateResult.report} />}
+
       {/* کارت اعمال آپدیت؛ فقط وقتی نسخه‌ی جدید وجود دارد */}
       {checkResult?.has_update && (
         <Card variant="outlined" sx={{ p: 3, borderRadius: 3 }}>
-          {updateLog.includes("[FAIPCO-TLS] RENEWAL_FAILED") && (
+          {!updateResult?.report && updateLog.includes("[FAIPCO-TLS] RENEWAL_FAILED") && (
             <Alert severity="warning" sx={{ mb: 2 }}>
               تمدید گواهی HTTPS انجام نشد. گواهی فعلی هنوز معتبر است. پیش از انقضا، وضعیت تمدید خودکار را بررسی کنید.
             </Alert>
           )}
           {updateResult?.success && (
-            <Alert severity="success" sx={{ mb: 2 }}>
-              {updateResult.message} — اکنون صفحه به‌طور خودکار بازخوانی می‌شود.
+            <Alert severity={updateResult.report ? "info" : "success"} role="status" sx={{ mb: 2 }}>
+              {!updateResult.report && updateResult.message} صفحه به‌طور خودکار بازخوانی می‌شود.
             </Alert>
           )}
 
           {isUpdating && !updateResult && (
             <Alert severity="info" icon={<CircularProgress size={18} />} sx={{ mb: 2 }}>
-              در حال آپدیت — این بخش هر چند ثانیه یک‌بار به‌صورت خودکار به‌روزرسانی می‌شود. سرویس چند
-              لحظه در دسترس نخواهد بود.
+              در حال آپدیت — این بخش هر چند ثانیه یک‌بار به‌صورت خودکار به‌روزرسانی می‌شود. ممکن است سرویس چند لحظه در دسترس نباشد.
             </Alert>
           )}
 
